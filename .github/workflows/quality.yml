@@ -1,8 +1,12 @@
 name: quality
 
 on:
-  push:
   pull_request:
+    branches: [main]
+    types: [opened, reopened, ready_for_review, closed]
+  release:
+    types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
