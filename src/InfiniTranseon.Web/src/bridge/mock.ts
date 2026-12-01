@@ -459,6 +459,11 @@ export function createMockTransport(): Transport {
       if (!findProvider(p.providerId).ready) throw new MockError('runtime.provider.notReady');
       setRuntime({ phase: 'starting', profileId, profileName: p.name, errorCode: null, paused: false });
       await delay(500);
+      const startFail = query.get('startFail');
+      if (startFail) {
+        setRuntime({ phase: 'faulted', profileId: null, profileName: null, errorCode: startFail });
+        throw new MockError(startFail);
+      }
       return setRuntime({ phase: 'running' });
     },
     'runtime.stop': async () => {

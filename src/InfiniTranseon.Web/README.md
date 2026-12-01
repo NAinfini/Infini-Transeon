@@ -11,7 +11,7 @@ npm run test:e2e   # Playwright: the three-step main flow against the mock
 ```
 
 Mock switches: `?profiles=1` (saved games), `?update=1` / `?update=unsigned` (update prompt),
-`?lang=zh-CN`, `?theme=dark`.
+`?lang=zh-CN`, `?theme=dark`, `?startFail=engine.protocol.mismatch` (every start fails with that code).
 
 Attach Playwright to the real app: start a Debug build with
 `set WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` (Release builds also need

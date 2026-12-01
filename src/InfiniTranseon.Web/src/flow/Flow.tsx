@@ -43,14 +43,35 @@ export function Flow({ openRequest }: { openRequest: { profileId: string; start:
     if (openRequest?.start) void startProfile(openRequest.profileId);
   }, [openRequest, startProfile]);
 
-  if (isActive(app.runtime)) return <Running />;
+  // The setup stays mounted (hidden) while the engine starts, so a failed start returns the player to
+  // step 3 with every choice intact. Only a run that actually started begins the next setup afresh.
+  const [setupKey, setSetupKey] = useState(0);
+  const [setupFailed, setSetupFailed] = useState(false);
+  const ran = useRef(false);
+  const active = isActive(app.runtime);
+  useEffect(() => {
+    if (app.runtime.phase === 'running') ran.current = true;
+    else if (!active && ran.current) {
+      ran.current = false;
+      setSetupFailed(false);
+      setSetupKey((key) => key + 1);
+    }
+  }, [app.runtime.phase, active]);
 
   return (
-    <div style={{ display: 'grid', gap: 24 }}>
-      {profiles.length > 0 && <Recent profiles={profiles} onStart={startProfile} />}
-      <ErrorNotice code={startError ?? (app.runtime.phase === 'faulted' ? app.runtime.errorCode ?? 'engine.runtime.faulted' : null)} />
-      <Setup onStarted={loadProfiles} />
-    </div>
+    <>
+      {active && <Running />}
+      <div style={{ display: active ? 'none' : 'grid', gap: 24 }}>
+        {profiles.length > 0 && <Recent profiles={profiles} onStart={startProfile} />}
+        <ErrorNotice
+          code={
+            startError ??
+            (app.runtime.phase === 'faulted' && !setupFailed ? app.runtime.errorCode ?? 'engine.runtime.faulted' : null)
+          }
+        />
+        <Setup key={setupKey} onStarted={loadProfiles} onStartFailed={setSetupFailed} />
+      </div>
+    </>
   );
 }
 
@@ -96,7 +117,7 @@ function Recent({ profiles, onStart }: { profiles: ProfileSummary[]; onStart: (i
   );
 }
 
-function Setup({ onStarted }: { onStarted: () => void }) {
+function Setup({ onStarted, onStartFailed }: { onStarted: () => void; onStartFailed: (failed: boolean) => void }) {
   const t = useT();
   const app = useApp();
   const [step, setStep] = useState<Step>(1);
@@ -165,6 +186,7 @@ function Setup({ onStarted }: { onStarted: () => void }) {
             triggerMode={triggerMode}
             onBack={() => setStep(2)}
             onStarted={onStarted}
+            onStartFailed={onStartFailed}
           />
         )}
       </div>
@@ -455,10 +477,13 @@ function StepStart(props: {
   triggerMode: TriggerMode;
   onBack: () => void;
   onStarted: () => void;
+  onStartFailed: (failed: boolean) => void;
 }) {
   const t = useT();
   const app = useApp();
   const { source, target: targets } = app.languages;
+  // A retry after a failed start updates the profile the first attempt saved instead of adding another.
+  const [savedProfileId, setSavedProfileId] = useState<string | null>(null);
   const [sourceLanguage, setSourceLanguage] = useState(
     source.some((l) => l.code === 'auto') ? 'auto' : source[0]?.code ?? 'auto',
   );
@@ -496,9 +521,10 @@ function StepStart(props: {
     if (!provider) return;
     setBusy(true);
     setError(null);
+    props.onStartFailed(false);
     try {
       const { profileId } = await call('profiles.saveQuick', {
-        profileId: null,
+        profileId: savedProfileId,
         name: props.target.name,
         targetId: props.target.id,
         regions: props.regions,
@@ -507,10 +533,12 @@ function StepStart(props: {
         targetLanguage,
         triggerMode: props.triggerMode,
       });
+      setSavedProfileId(profileId);
       props.onStarted();
       app.setRuntime(await call('runtime.start', { profileId }));
     } catch (e) {
       setError(errorCode(e));
+      props.onStartFailed(true);
     } finally {
       setBusy(false);
     }
@@ -632,7 +660,7 @@ function StepStart(props: {
           {provider && !provider.ready && <span className="subtle">{t('step3.notReady')}</span>}
           <button className="btn btn-primary btn-large" disabled={!provider?.ready || busy} onClick={start}>
             {busy ? <Spinner /> : Icon.play}
-            {busy ? t('step3.starting') : t('step3.start')}
+            {busy ? t('step3.starting') : error ? t('retry') : t('step3.start')}
           </button>
         </div>
       </div>
