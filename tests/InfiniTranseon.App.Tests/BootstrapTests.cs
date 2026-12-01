@@ -23,9 +23,10 @@ public sealed class BootstrapTests : IDisposable
     /// every service it maps onto, so a missing registration fails here instead of at startup.
     /// </summary>
     [Fact]
-    public void Production_composition_supplies_the_bridge()
+    public async Task Production_composition_supplies_the_bridge()
     {
-        using ServiceProvider provider = Build();
+        // The runtime control service is only async-disposable, as when the app shuts down.
+        await using ServiceProvider provider = Build();
         Assert.NotNull(provider.GetRequiredService<AppBridgeServices>());
     }
 
