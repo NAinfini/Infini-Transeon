@@ -13,6 +13,7 @@ public sealed class AppStatusLog : IAsyncDisposable
     private readonly StatusEventLog _log;
     private readonly Channel<StatusEvent> _events;
     private readonly Task _writer;
+    private const int MaximumBatch = 256;
     private int _disposed;
 
     public AppStatusLog(AppDataOptions options)
@@ -61,8 +62,14 @@ public sealed class AppStatusLog : IAsyncDisposable
     /// </summary>
     private async Task WriteLoopAsync()
     {
-        await foreach (StatusEvent statusEvent in
-            _events.Reader.ReadAllAsync().ConfigureAwait(false))
-            await _log.WriteAsync(statusEvent, CancellationToken.None).ConfigureAwait(false);
+        var batch = new List<StatusEvent>(MaximumBatch);
+        while (await _events.Reader.WaitToReadAsync().ConfigureAwait(false))
+        {
+            batch.Clear();
+            while (batch.Count < MaximumBatch && _events.Reader.TryRead(out StatusEvent? statusEvent))
+                batch.Add(statusEvent);
+            if (batch.Count > 0)
+                await _log.WriteBatchAsync(batch, CancellationToken.None).ConfigureAwait(false);
+        }
     }
 }

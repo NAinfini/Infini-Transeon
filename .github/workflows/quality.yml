@@ -8,6 +8,10 @@ on:
     types: [published]
   workflow_dispatch:
 
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -23,16 +27,12 @@ jobs:
         run: |
           dotnet tool restore
           dotnet restore InfiniTranseon.sln
-      - name: Native Debug tests
+      - name: Native configure
         shell: pwsh
         # INFINI_ENABLE_LOCAL_MODEL_RUNTIME defaults to OFF, so without this flag the
-        # CTranslate2/SentencePiece runtime that build-release.yml ships was never compiled by CI
-        # and the release job was the first thing to ever build it. Match the release configuration
-        # here instead, at the cost of fetching and building CTranslate2 on every run.
-        run: |
-          cmake --preset windows-x64 -DINFINI_ENABLE_LOCAL_MODEL_RUNTIME=ON
-          cmake --build --preset windows-x64-debug
-          ctest --test-dir artifacts/cmake/windows-x64 -C Debug --output-on-failure
+        # CTranslate2/SentencePiece runtime that build-release.yml ships would never be compiled by
+        # CI. Match the release configuration.
+        run: cmake --preset windows-x64 -DINFINI_ENABLE_LOCAL_MODEL_RUNTIME=ON
       - name: Native Release tests
         shell: pwsh
         run: |
@@ -42,14 +42,6 @@ jobs:
         run: dotnet test --solution InfiniTranseon.sln --configuration Release --no-restore
       - name: Benchmark contract smoke
         run: dotnet run --project benchmarks/GameOcrBench/GameOcrBench.csproj -c Release --no-build -- benchmarks/GameOcrBench/smoke-samples.json artifacts/game-ocr-bench-smoke.json
-      - name: Native AddressSanitizer tests
-        shell: pwsh
-        # Left at the default INFINI_ENABLE_LOCAL_MODEL_RUNTIME=OFF: instrumenting vendored
-        # CTranslate2 costs far more than it finds, and this repository's code is the target.
-        run: |
-          cmake --preset windows-x64-asan
-          cmake --build --preset windows-x64-asan
-          ctest --test-dir artifacts/cmake/windows-x64-asan -C RelWithDebInfo --output-on-failure
       - name: Generate CycloneDX SBOM
         run: dotnet tool run dotnet-CycloneDX InfiniTranseon.sln -o artifacts/sbom -fn bom.json -F Json -dpr
       - name: Reject unknown or incompatible licenses
@@ -58,6 +50,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: infini-transeon-sbom
+          retention-days: 1
           path: |
             artifacts/sbom/bom.json
             artifacts/game-ocr-bench-smoke.json

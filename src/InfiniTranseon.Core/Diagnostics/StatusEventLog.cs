@@ -111,41 +111,84 @@ public sealed class StatusEventLog : IAsyncDisposable
         _maximumFiles = maximumFiles;
     }
 
-    public async ValueTask WriteAsync(StatusEvent statusEvent, CancellationToken cancellationToken)
+    public ValueTask WriteAsync(StatusEvent statusEvent, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(statusEvent);
+        return WriteBatchAsync([statusEvent], cancellationToken);
+    }
+
+    /// <summary>
+    /// Appends several events with one write-through per log file touched. A write-through open,
+    /// write and close per event costs milliseconds on a runner disk, so a queue behind a slow disk
+    /// fills and blocks the synchronous caller that records into it.
+    /// </summary>
+    public async ValueTask WriteBatchAsync(IReadOnlyList<StatusEvent> statusEvents, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(statusEvents);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        Validate(statusEvent);
-        byte[] line = JsonSerializer.SerializeToUtf8Bytes(new StatusEventLine(
-            statusEvent.OccurredAtUtc,
-            statusEvent.Category,
-            statusEvent.ErrorCode,
-            statusEvent.MessageKey,
-            statusEvent.Severity,
-            LogRedactor.RedactArguments(statusEvent.Arguments.ToDictionary(
-                argument => argument.Key,
-                argument => argument.Value.Value,
-                StringComparer.Ordinal))));
-        if (line.Length > 64 * 1024 || line.Length + 1 > _maximumFileBytes)
-            throw new ArgumentOutOfRangeException(
-                nameof(statusEvent), "Serialized status event exceeds the configured log file budget.");
+        var lines = new List<byte[]>(statusEvents.Count);
+        foreach (StatusEvent statusEvent in statusEvents)
+        {
+            ArgumentNullException.ThrowIfNull(statusEvent);
+            Validate(statusEvent);
+            byte[] json = JsonSerializer.SerializeToUtf8Bytes(new StatusEventLine(
+                statusEvent.OccurredAtUtc,
+                statusEvent.Category,
+                statusEvent.ErrorCode,
+                statusEvent.MessageKey,
+                statusEvent.Severity,
+                LogRedactor.RedactArguments(statusEvent.Arguments.ToDictionary(
+                    argument => argument.Key,
+                    argument => argument.Value.Value,
+                    StringComparer.Ordinal))));
+            if (json.Length > 64 * 1024 || json.Length + 1 > _maximumFileBytes)
+                throw new ArgumentOutOfRangeException(
+                    nameof(statusEvents), "Serialized status event exceeds the configured log file budget.");
+            byte[] line = new byte[json.Length + 1];
+            json.CopyTo(line, 0);
+            line[^1] = (byte)'
+';
+            lines.Add(line);
+        }
+
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             Directory.CreateDirectory(_directory);
             string current = Path.Combine(_directory, "status-0.jsonl");
-            if (File.Exists(current) && new FileInfo(current).Length + line.Length + 1 > _maximumFileBytes)
-                Rotate();
-            await using var stream = new FileStream(
-                current,
-                FileMode.Append,
-                FileAccess.Write,
-                FileShare.Read,
-                4096,
-                FileOptions.Asynchronous | FileOptions.WriteThrough);
-            await stream.WriteAsync(line, cancellationToken).ConfigureAwait(false);
-            await stream.WriteAsync("\n"u8.ToArray(), cancellationToken).ConfigureAwait(false);
-            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            int index = 0;
+            while (index < lines.Count)
+            {
+                long size = File.Exists(current) ? new FileInfo(current).Length : 0;
+                if (size > 0 && size + lines[index].Length > _maximumFileBytes)
+                {
+                    Rotate();
+                    size = 0;
+                }
+
+                // The first line always fits: either the file is empty or it was just checked.
+                int end = index;
+                while (end < lines.Count && size + lines[end].Length <= _maximumFileBytes)
+                    size += lines[end++].Length;
+                byte[] chunk = new byte[lines.Skip(index).Take(end - index).Sum(line => line.Length)];
+                int offset = 0;
+                for (int position = index; position < end; position++)
+                {
+                    lines[position].CopyTo(chunk, offset);
+                    offset += lines[position].Length;
+                }
+
+                await using var stream = new FileStream(
+                    current,
+                    FileMode.Append,
+                    FileAccess.Write,
+                    FileShare.Read,
+                    4096,
+                    FileOptions.Asynchronous | FileOptions.WriteThrough);
+                await stream.WriteAsync(chunk, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                index = end;
+            }
         }
         finally
         {
