@@ -38,6 +38,8 @@ for (const theme of ['light', 'dark'] as const) {
     await page.locator('.topbar .btn').click();
     await page.locator('.region-card').first().waitFor();
     await page.screenshot({ path: path.join(outDir, `advanced-profiles-${suffix}.png`), fullPage: true });
+    await page.locator('.region-card select').filter({ has: page.locator('option[value=Solid]') }).first().selectOption('Solid');
+    await page.screenshot({ path: path.join(outDir, `advanced-profiles-solid-${suffix}.png`), fullPage: true });
 
     await page.goto(`/?mock=1&update=unsigned&lang=${lang}`);
     await page.getByTestId('update-prompt').locator('h2').waitFor();

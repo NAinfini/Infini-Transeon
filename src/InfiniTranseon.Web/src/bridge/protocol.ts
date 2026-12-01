@@ -162,7 +162,21 @@ export interface RegionSettings {
   triggerMode: TriggerMode;
   translationEnabled: boolean;
   providerId: string;
-  overlayMode: 'Replace' | 'Below' | 'Floating' | 'SidePanel' | string;
+  /** Profile overlay mode name, e.g. 'Replace' (in-place replacement). */
+  overlayMode: string;
+  /**
+   * Background under in-place replacement ('Replace'): restore the game's own background (default),
+   * translucent blur, or a solid colour. Other stored modes round-trip unchanged.
+   */
+  backgroundMode: 'Restore' | 'Translucent' | 'Solid' | string;
+  blurRadius: number;
+  /** #AARRGGBB or #RRGGBB; null = engine default. */
+  backgroundColor: string | null;
+  opacity: number;
+  /** Ignored by Restore (taken from the original text). */
+  outlineColor: string | null;
+  outlineWidth: number;
+  preferredFontSize: number;
   lockDegradation: boolean;
   visionFallbackEnabled: boolean;
   visionFallbackProviderId: string;

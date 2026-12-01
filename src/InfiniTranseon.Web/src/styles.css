@@ -1088,3 +1088,21 @@ dialog.modal::backdrop {
     background: Highlight;
   }
 }
+
+/* ---- overlay appearance inputs ---- */
+.colour {
+  width: 44px;
+  height: 36px;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  cursor: pointer;
+  flex: none;
+}
+.range {
+  width: 100%;
+  height: 36px;
+  accent-color: var(--accent);
+}
+

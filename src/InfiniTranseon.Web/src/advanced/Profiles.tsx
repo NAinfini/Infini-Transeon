@@ -48,7 +48,169 @@ export function ProfilesSection() {
   );
 }
 
-const overlayModes = ['Replace', 'Below', 'Floating', 'SidePanel'] as const;
+// Only the Core values the page offers; any other stored value is shown raw and kept unchanged.
+const overlayModes = ['Replace', 'TranslucentOrBlurred', 'NoCover'] as const;
+const backgroundModes = ['Restore', 'Translucent', 'Solid'] as const;
+
+/** A raw stored value the page does not offer stays selectable so it round-trips unchanged. */
+function KnownOrRawOptions(props: { known: readonly string[]; value: string; label: (value: string) => string }) {
+  return (
+    <>
+      {!props.known.includes(props.value) && <option value={props.value}>{props.value}</option>}
+      {props.known.map((v) => (
+        <option key={v} value={v}>
+          {props.label(v)}
+        </option>
+      ))}
+    </>
+  );
+}
+
+function ColourField(props: { label: string; value: string | null; fallback: string; onChange: (value: string | null) => void }) {
+  const t = useT();
+  return (
+    <Field label={props.label}>
+      {(id) => (
+        <div className="row-actions" style={{ alignItems: 'center', flexWrap: 'nowrap' }}>
+          <input
+            id={id}
+            type="color"
+            className="colour"
+            value={props.value ?? props.fallback}
+            onChange={(e) => props.onChange(e.target.value)}
+          />
+          {props.value === null ? (
+            <span className="subtle">{t('overlay.automatic')}</span>
+          ) : (
+            <button type="button" className="btn btn-quiet btn-small" onClick={() => props.onChange(null)}>
+              {t('overlay.useAutomatic')}
+            </button>
+          )}
+        </div>
+      )}
+    </Field>
+  );
+}
+
+function OverlayAppearance({ region, onChange }: { region: RegionSettings; onChange: (next: Partial<RegionSettings>) => void }) {
+  const t = useT();
+  const replace = region.overlayMode === 'Replace';
+  const restore = replace && region.backgroundMode === 'Restore';
+  return (
+    <div className="toggle-card" style={{ display: 'grid', gap: 16 }}>
+      <div className="form-grid">
+        <Field label={t('region.overlay')}>
+          {(id) => (
+            <select id={id} className="select" value={region.overlayMode} onChange={(e) => onChange({ overlayMode: e.target.value })}>
+              <KnownOrRawOptions
+                known={overlayModes}
+                value={region.overlayMode}
+                label={(v) => t(`region.overlay.${v}` as MessageKey)}
+              />
+            </select>
+          )}
+        </Field>
+        {replace && (
+          <Field label={t('overlay.background')}>
+            {(id) => (
+              <select
+                id={id}
+                className="select"
+                value={region.backgroundMode}
+                onChange={(e) => onChange({ backgroundMode: e.target.value })}
+              >
+                <KnownOrRawOptions
+                  known={backgroundModes}
+                  value={region.backgroundMode}
+                  label={(v) => t(`overlay.background.${v}` as MessageKey)}
+                />
+              </select>
+            )}
+          </Field>
+        )}
+      </div>
+      {replace && region.backgroundMode === 'Translucent' && (
+        <Field label={t('overlay.blur', { value: region.blurRadius })}>
+          {(id) => (
+            <input
+              id={id}
+              type="range"
+              className="range"
+              min={0}
+              max={32}
+              step={1}
+              value={region.blurRadius}
+              onChange={(e) => onChange({ blurRadius: Number(e.target.value) })}
+            />
+          )}
+        </Field>
+      )}
+      {replace && region.backgroundMode === 'Solid' && (
+        <div className="form-grid">
+          <ColourField
+            label={t('overlay.backgroundColour')}
+            value={region.backgroundColor}
+            fallback="#101218"
+            onChange={(v) => onChange({ backgroundColor: v })}
+          />
+          <Field label={t('overlay.opacity', { value: Math.round(region.opacity * 100) })}>
+            {(id) => (
+              <input
+                id={id}
+                type="range"
+                className="range"
+                min={0.1}
+                max={1}
+                step={0.05}
+                value={region.opacity}
+                onChange={(e) => onChange({ opacity: Number(e.target.value) })}
+              />
+            )}
+          </Field>
+        </div>
+      )}
+      {restore ? (
+        <p className="subtle">{t('overlay.restoreHint')}</p>
+      ) : (
+        <div className="grid-3">
+          <ColourField
+            label={t('overlay.outlineColour')}
+            value={region.outlineColor}
+            fallback="#000000"
+            onChange={(v) => onChange({ outlineColor: v })}
+          />
+          <Field label={t('overlay.outlineWidth')}>
+            {(id) => (
+              <input
+                id={id}
+                className="input"
+                type="number"
+                min={0}
+                max={8}
+                step={0.5}
+                value={region.outlineWidth}
+                onChange={(e) => onChange({ outlineWidth: Number(e.target.value) })}
+              />
+            )}
+          </Field>
+          <Field label={t('overlay.fontSize')}>
+            {(id) => (
+              <input
+                id={id}
+                className="input"
+                type="number"
+                min={8}
+                max={96}
+                value={region.preferredFontSize}
+                onChange={(e) => onChange({ preferredFontSize: Number(e.target.value) })}
+              />
+            )}
+          </Field>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function ProfileEditor(props: { profileId: string; onDeleted: () => void; onSaved: () => void }) {
   const t = useT();
@@ -285,25 +447,6 @@ function ProfileEditor(props: { profileId: string; onDeleted: () => void; onSave
                     </select>
                   )}
                 </Field>
-                <Field label={t('region.overlay')}>
-                  {(id) => (
-                    <select
-                      id={id}
-                      className="select"
-                      value={region.overlayMode}
-                      onChange={(e) => patchRegion(ti, ri, { overlayMode: e.target.value })}
-                    >
-                      {!overlayModes.includes(region.overlayMode as (typeof overlayModes)[number]) && (
-                        <option value={region.overlayMode}>{region.overlayMode}</option>
-                      )}
-                      {overlayModes.map((m) => (
-                        <option key={m} value={m}>
-                          {t(`region.overlay.${m}` as MessageKey)}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </Field>
                 <div style={{ display: 'grid', gap: 8, alignContent: 'end' }}>
                   <Check
                     checked={region.translationEnabled}
@@ -317,6 +460,7 @@ function ProfileEditor(props: { profileId: string; onDeleted: () => void; onSave
                   />
                 </div>
               </div>
+              <OverlayAppearance region={region} onChange={(next) => patchRegion(ti, ri, next)} />
               <div className="toggle-card" style={{ display: 'grid', gap: 12 }}>
                 <Check
                   checked={region.visionFallbackEnabled}
