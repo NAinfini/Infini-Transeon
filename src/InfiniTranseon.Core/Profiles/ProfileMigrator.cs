@@ -71,6 +71,7 @@ public sealed class ProfileMigrator
                 root["schemaVersion"] = 2;
             }
 
+            MigrateSupersededBackgroundMode(root);
             return ProfileJson.Deserialize(root.ToJsonString(ProfileJson.Options));
         }
         catch (ProfileMigrationException)
@@ -80,6 +81,32 @@ public sealed class ProfileMigrator
         catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException)
         {
             throw new ProfileMigrationException("Profile document is corrupt or has invalid field types.", error);
+        }
+    }
+
+    /// <summary>
+    /// The flat-colour "automaticContrastBlur" background was superseded by "restore", which erases
+    /// the original glyphs and inpaints the game background. Saved profiles move to it on load.
+    /// </summary>
+    private static void MigrateSupersededBackgroundMode(JsonObject root)
+    {
+        if (root["targets"] is not JsonArray targets) return;
+        foreach (JsonNode? target in targets)
+        {
+            if (target is null) continue;
+            var regions = new List<JsonNode?>();
+            if (target["regions"] is JsonArray explicitRegions) regions.AddRange(explicitRegions);
+            if (target["remainingAreaRegion"] is JsonNode remainingArea) regions.Add(remainingArea);
+            foreach (JsonNode? region in regions)
+            {
+                if (region?["overlay"] is JsonObject overlay &&
+                    overlay["backgroundMode"] is JsonValue mode &&
+                    mode.TryGetValue(out string? value) &&
+                    string.Equals(value, "automaticContrastBlur", StringComparison.Ordinal))
+                {
+                    overlay["backgroundMode"] = "restore";
+                }
+            }
         }
     }
 }

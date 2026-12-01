@@ -69,7 +69,6 @@ public enum OverlayMode
 
 public enum OverlayBackgroundMode
 {
-    AutomaticContrastBlur,
     Solid,
     Transparent,
     Translucent,

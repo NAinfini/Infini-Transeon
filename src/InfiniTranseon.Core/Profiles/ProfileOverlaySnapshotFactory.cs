@@ -25,7 +25,6 @@ public static class ProfileOverlaySnapshotFactory
             OverlayMode.NoCover => OverlayBackgroundTreatment.NoCover,
             OverlayMode.Replace => region.Overlay.BackgroundMode switch
             {
-                OverlayBackgroundMode.AutomaticContrastBlur => OverlayBackgroundTreatment.AutomaticContrast,
                 OverlayBackgroundMode.Solid => OverlayBackgroundTreatment.Opaque,
                 OverlayBackgroundMode.Transparent => OverlayBackgroundTreatment.NoCover,
                 OverlayBackgroundMode.Translucent => OverlayBackgroundTreatment.Translucent,

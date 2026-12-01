@@ -133,6 +133,13 @@ public sealed class ProfileTests
         Assert.Empty(migrated.Targets);
         Assert.Throws<ProfileMigrationException>(() => migrator.Migrate(
             "{\"schemaVersion\":999}"));
+
+        const string supersededBackground = """
+            {"schemaVersion":2,"profileId":"11111111-1111-1111-1111-111111111111","name":"Game","sourceLanguage":"ja","targetLanguage":"en","targets":[{"targetId":"22222222-2222-2222-2222-222222222222","name":"Game","kind":"window","regions":[{"regionId":"33333333-3333-3333-3333-333333333333","name":"Dialog","overlay":{"mode":"replace","backgroundMode":"automaticContrastBlur"}}]}],"hotkeys":[],"history":{"enabled":false}}
+            """;
+        Assert.Equal(
+            OverlayBackgroundMode.Restore,
+            migrator.Migrate(supersededBackground).Targets[0].Regions[0].Overlay.BackgroundMode);
     }
 
     [Fact]
