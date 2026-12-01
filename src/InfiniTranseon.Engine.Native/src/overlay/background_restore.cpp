@@ -34,6 +34,13 @@ struct box_i final {
     }
 };
 
+[[nodiscard]] float hash01(const int x, const int y, const int seed) noexcept {
+    std::uint32_t h = static_cast<std::uint32_t>(x) * 374761393U + static_cast<std::uint32_t>(y) * 668265263U +
+        static_cast<std::uint32_t>(seed) * 2246822519U;
+    h = (h ^ (h >> 13U)) * 1274126177U;
+    return static_cast<float>((h ^ (h >> 16U)) & 0xFFFFU) / 65535.0F;
+}
+
 [[nodiscard]] box_i expand(const box_i value, const int by, const int width, const int height) noexcept {
     return {(std::max)(0, value.left - by), (std::max)(0, value.top - by),
         (std::min)(width, value.right + by), (std::min)(height, value.bottom + by)};
@@ -182,6 +189,81 @@ private:
     for (int y{}; y < height; ++y)
         for (int x{}; x < width; ++x)
             result[static_cast<std::size_t>(y) * width + x] = read(smooth->pixels, smooth->stride, x, y);
+    return result;
+}
+
+// Median coverage-weighted length of the ink runs along rows (the width of vertical stems) or
+// columns (the thickness of horizontal strokes) inside span. ink is indexed in area coordinates.
+[[nodiscard]] float median_run(const std::vector<float>& ink, const box_i area, const box_i span, const bool rows) {
+    std::vector<float> runs;
+    const int outer = rows ? span.height() : span.width(), inner = rows ? span.width() : span.height();
+    for (int a{}; a < outer; ++a) {
+        float sum{}, peak{};
+        for (int b{}; b <= inner; ++b) {
+            float value{};
+            if (b < inner) {
+                const int x = rows ? span.left + b : span.left + a, y = rows ? span.top + a : span.top + b;
+                value = ink[static_cast<std::size_t>(y - area.top) * area.width() + static_cast<std::size_t>(x - area.left)];
+            }
+            if (value > 0.02F) {
+                sum += value;
+                peak = (std::max)(peak, value);
+                continue;
+            }
+            if (peak >= 0.5F) runs.push_back(sum);
+            sum = peak = 0.0F;
+        }
+    }
+    if (runs.empty()) return 0.0F;
+    const auto middle = runs.begin() + static_cast<std::ptrdiff_t>(runs.size() / 2U);
+    std::nth_element(runs.begin(), middle, runs.end());
+    return *middle;
+}
+
+// Type of the captured text from its glyph coverage, in frame pixels. Per line band: the ink top,
+// the baseline (lowest row as dense as the x-height band) and the x-height band give the em - Latin
+// ascenders reach about 0.73 em above the baseline, ideographs fill about 0.88 em with no separate
+// x-height. Descenders are ignored, so lines with and without them measure alike. Stem width over
+// em is the weight; stems much thicker than horizontal strokes are a serif (or Song/Ming) face.
+[[nodiscard]] glyph_metrics measure_glyphs(const std::vector<float>& ink, const box_i area, const box_i zone,
+    const box_i text, const std::uint32_t line_count) {
+    const int lines = static_cast<int>((std::max)(1U, line_count));
+    std::vector<float> ems;
+    float middle{};
+    std::vector<float> weights;
+    for (int band{}; band < lines; ++band) {
+        const int top = band == 0 ? zone.top : text.top + text.height() * band / lines;
+        const int bottom = band + 1 == lines ? zone.bottom : text.top + text.height() * (band + 1) / lines;
+        weights.assign(static_cast<std::size_t>((std::max)(0, bottom - top)), 0.0F);
+        for (int y = top; y < bottom; ++y)
+            for (int x = zone.left; x < zone.right; ++x)
+                weights[static_cast<std::size_t>(y - top)] +=
+                    ink[static_cast<std::size_t>(y - area.top) * area.width() + static_cast<std::size_t>(x - area.left)];
+        const float peak = weights.empty() ? 0.0F : *std::ranges::max_element(weights);
+        if (peak < 2.0F) continue;
+        const auto first = [&](const float share) {
+            return static_cast<int>(std::ranges::find_if(weights, [&](const float w) { return w >= share * peak; }) -
+                weights.begin());
+        };
+        const int ink_top = first(0.1F), dense_top = first(0.35F);
+        int baseline = static_cast<int>(weights.size());
+        while (baseline > dense_top && weights[static_cast<std::size_t>(baseline - 1)] < 0.35F * peak) --baseline;
+        const float ascent = static_cast<float>(baseline - ink_top);
+        if (ascent < 3.0F) continue;
+        const float x_height = static_cast<float>(baseline - dense_top);
+        ems.push_back(x_height > 0.82F * ascent ? ascent / 0.88F : ascent / 0.73F);
+        if (ems.size() == 1U) middle = static_cast<float>(top) + static_cast<float>(ink_top + baseline) * 0.5F;
+    }
+    if (ems.empty()) return {};
+    std::ranges::sort(ems);
+    glyph_metrics result;
+    result.em = ems[ems.size() / 2U];
+    result.middle = middle;
+    const float stem = median_run(ink, area, zone, true), bar = median_run(ink, area, zone, false);
+    result.stroke = stem / result.em;
+    result.modulation = bar > 0.0F ? stem / bar : 0.0F;
+    result.serif = result.modulation >= 1.35F;
+    result.bold = result.stroke >= 0.15F;
     return result;
 }
 
@@ -392,6 +474,26 @@ restore_result restore_text_background(
                 }
             }
 
+            // Glyph coverage for measuring the type: fractional across anti-aliasing, zero on an
+            // outline or shadow (pixels that moved away from the text colour).
+            {
+                std::vector<float> ink(count);
+                const std::optional<rgb> glyph = box.text_color.has_value()
+                    ? std::optional<rgb>{rgb{box.text_color->red * 255.0F, box.text_color->green * 255.0F,
+                        box.text_color->blue * 255.0F}} : std::nullopt;
+                for (std::size_t index{}; index < count; ++index) {
+                    if (mask[index] == 0U) continue;
+                    if (!glyph) { ink[index] = 1.0F; continue; }
+                    const rgb value = source[index], base = estimate[index];
+                    const rgb span{glyph->r - base.r, glyph->g - base.g, glyph->b - base.b};
+                    const float length = span.r * span.r + span.g * span.g + span.b * span.b;
+                    ink[index] = length < 1.0F ? 1.0F : std::clamp(((value.r - base.r) * span.r +
+                        (value.g - base.g) * span.g + (value.b - base.b) * span.b) / length, 0.0F, 1.0F);
+                }
+                report.glyphs = measure_glyphs(ink, area, zone, text,
+                    static_cast<std::uint32_t>((std::max)(1L, std::lround(bounds.height / line_height))));
+            }
+
             const int dilation = std::clamp(static_cast<int>(std::lround(line_height / 24.0F)), 1, 3);
             for (int step{}; step < dilation; ++step) {
                 next = mask;
@@ -458,6 +560,9 @@ restore_result restore_text_background(
                 if (report.source != restore_source::translucent) report.source = restore_source::inpainted;
             }
 
+            // A box whose restoration is not trusted has no trusted glyph mask to measure either.
+            if (report.source == restore_source::translucent) report.glyphs = {};
+
             std::vector<float> alpha(count);
             if (report.source == restore_source::translucent) {
                 // Translucent blurred backing over the whole box, fading out across the ring.
@@ -473,8 +578,38 @@ restore_result restore_text_background(
             } else {
                 if (report.source == restore_source::inpainted) {
                     const std::vector<rgb> smooth = blurred(source, pw, ph, 1U, maximum_bytes);
+                    // Inpainting is smooth and the game's surface rarely is. Its fine grain - the
+                    // residual of the unmasked zone over the light blur - is copied back tile by tile
+                    // from nearby unmasked pixels, clipped so an edge in the zone is not smeared in.
+                    double deviation{};
+                    std::size_t samples{};
                     for (std::size_t index{}; index < count; ++index)
-                        if (mask[index] != 0U) source[index] = smooth[index];
+                        if (in_zone[index] != 0U && mask[index] == 0U) {
+                            deviation += (std::abs(source[index].r - smooth[index].r) +
+                                std::abs(source[index].g - smooth[index].g) + std::abs(source[index].b - smooth[index].b)) / 3.0;
+                            ++samples;
+                        }
+                    const float limit = samples == 0U ? 0.0F : 2.5F * static_cast<float>(deviation / samples);
+                    const int tile = std::clamp(static_cast<int>(std::lround(line_height / 4.0F)), 4, 16);
+                    const float reach = (std::max)(static_cast<float>(tile), line_height * 0.6F);
+                    for (int y = area.top; y < area.bottom; ++y)
+                        for (int x = area.left; x < area.right; ++x) {
+                            const std::size_t index = local(x, y);
+                            if (mask[index] == 0U) continue;
+                            rgb grain{};
+                            const int tx = (x - area.left) / tile, ty = (y - area.top) / tile;
+                            for (int attempt{}; attempt < 4 && limit > 0.0F; ++attempt) {
+                                const int sx = x + static_cast<int>(std::lround((hash01(tx, ty, 2 * attempt) * 2.0F - 1.0F) * reach));
+                                const int sy = y + static_cast<int>(std::lround((hash01(tx, ty, 2 * attempt + 1) * 2.0F - 1.0F) * reach * 0.5F));
+                                if (!zone.contains(sx, sy) || mask[local(sx, sy)] != 0U) continue;
+                                const std::size_t from = local(sx, sy);
+                                grain = {std::clamp(source[from].r - smooth[from].r, -limit, limit),
+                                    std::clamp(source[from].g - smooth[from].g, -limit, limit),
+                                    std::clamp(source[from].b - smooth[from].b, -limit, limit)};
+                                break;
+                            }
+                            source[index] = {smooth[index].r + grain.r, smooth[index].g + grain.g, smooth[index].b + grain.b};
+                        }
                 }
                 // Full coverage on the mask, then two feather steps into the live game.
                 for (std::size_t index{}; index < count; ++index) alpha[index] = mask[index] != 0U ? 1.0F : 0.0F;
@@ -582,6 +717,50 @@ std::vector<restored_box> restore_region_background(
         if (!restored.patch || restored.boxes.size() != unique.size()) return {};
         value.background_pixels = std::move(restored.patch);
         value.background_extent = crop;
+        std::vector<glyph_metrics> glyphs;
+        for (const restored_box& report : restored.boxes) {
+            glyph_metrics item = report.glyphs;
+            item.em /= scale_y;
+            item.middle = crop.y + item.middle / scale_y;
+            glyphs.push_back(item);
+        }
+        // One captured block is drawn at one size and type: lines stacked within an em of each
+        // other, overlapping horizontally and measuring within a fifth of each other share the
+        // block's median size and its majority weight and face.
+        std::vector<std::size_t> order(unique.size());
+        for (std::size_t index{}; index < order.size(); ++index) order[index] = index;
+        std::ranges::sort(order, {}, [&](const std::size_t index) { return unique[index].y; });
+        std::vector<std::vector<std::size_t>> blocks;
+        for (const std::size_t index : order) {
+            if (glyphs[index].em <= 0.0F) continue;
+            if (!blocks.empty()) {
+                const std::size_t last = blocks.back().back();
+                const rect_f &above = unique[last], &below = unique[index];
+                const float larger = (std::max)(glyphs[index].em, glyphs[last].em);
+                if (std::abs(glyphs[index].em - glyphs[last].em) <= 0.2F * larger &&
+                    below.y - (above.y + above.height) < larger &&
+                    below.x < above.x + above.width && above.x < below.x + below.width) {
+                    blocks.back().push_back(index);
+                    continue;
+                }
+            }
+            blocks.push_back({index});
+        }
+        for (const auto& block : blocks) {
+            std::vector<float> ems;
+            std::size_t serif{}, bold{};
+            for (const std::size_t index : block) {
+                ems.push_back(glyphs[index].em);
+                serif += glyphs[index].serif ? 1U : 0U;
+                bold += glyphs[index].bold ? 1U : 0U;
+            }
+            std::ranges::sort(ems);
+            for (const std::size_t index : block) {
+                glyphs[index].em = ems[ems.size() / 2U];
+                glyphs[index].serif = 2U * serif > block.size();
+                glyphs[index].bold = 2U * bold > block.size();
+            }
+        }
         for (std::size_t index{}; index < unique.size(); ++index) {
             const restored_box& report = restored.boxes[index];
             text_decoration decoration = report.decoration;
@@ -590,6 +769,7 @@ std::vector<restored_box> restore_region_background(
             for (slot_line* line : lines) {
                 if (line->bounds != unique[index]) continue;
                 line->source_decoration = decoration;
+                line->source_glyphs = glyphs[index];
                 if (!line->source_color.has_value()) line->source_color = contrast_text_color(report.background);
             }
         }
@@ -623,6 +803,7 @@ std::vector<restored_box> background_restore_cache::apply(
                         if (known.bounds == line.bounds) {
                             line.source_color = known.color;
                             line.source_decoration = known.decoration;
+                            line.source_glyphs = known.glyphs;
                         }
         };
         {
@@ -644,7 +825,7 @@ std::vector<restored_box> background_restore_cache::apply(
         entry stored{live, clean, geometry, std::move(sources), value.background_pixels, value.background_extent, {}, reports};
         for (const slot& item : value.ordered_slots)
             for (const slot_line& line : item.lines)
-                stored.lines.push_back({line.bounds, line.source_color, line.source_decoration});
+                stored.lines.push_back({line.bounds, line.source_color, line.source_decoration, line.source_glyphs});
         std::scoped_lock lock(gate_);
         entries_.insert_or_assign(value.id, std::move(stored));
         return reports;

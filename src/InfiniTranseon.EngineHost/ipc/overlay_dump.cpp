@@ -296,6 +296,15 @@ void OverlayDump::write(
                     json += ",\"fallbackReason\":";
                     if (report && report->fallback_reason) append_string(json, report->fallback_reason);
                     else json += "null";
+                    const overlay::glyph_metrics& glyphs = line.source_glyphs;
+                    json += ",\"glyphs\":{\"em\":";
+                    append_number(json, glyphs.em);
+                    json += ",\"stroke\":";
+                    append_number(json, glyphs.stroke);
+                    json += ",\"modulation\":";
+                    append_number(json, glyphs.modulation);
+                    json += glyphs.serif ? ",\"serif\":true" : ",\"serif\":false";
+                    json += glyphs.bold ? ",\"bold\":true}" : ",\"bold\":false}";
                     json.push_back('}');
                 }
             json += "]}";

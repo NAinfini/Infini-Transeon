@@ -73,6 +73,19 @@ struct text_decoration final {
     [[nodiscard]] friend bool operator==(const text_decoration&, const text_decoration&) = default;
 };
 
+// Type measured from the captured glyphs, in target pixels. em is zero when nothing was measured.
+// Lines of one captured text block carry the same values, so they are drawn at one size.
+struct glyph_metrics final {
+    float em{};         // font size of the captured text
+    float middle{};     // vertical centre of its cap band (ink top to baseline), target y
+    float stroke{};     // vertical stem width / em
+    float modulation{}; // vertical stem width / horizontal stroke thickness
+    bool serif{};
+    bool bold{};
+
+    [[nodiscard]] friend bool operator==(const glyph_metrics&, const glyph_metrics&) = default;
+};
+
 struct background_frame final {
     ~background_frame() noexcept;
 
@@ -91,6 +104,7 @@ struct slot_line final {
     std::uint32_t source_line_count{1U};
     std::optional<color_rgba> source_color;
     text_decoration source_decoration;
+    glyph_metrics source_glyphs;
 
     [[nodiscard]] friend bool operator==(const slot_line&, const slot_line&) = default;
 };

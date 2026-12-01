@@ -35,6 +35,7 @@ struct restored_box final {
     float texture{};
     color_rgba background{};
     text_decoration decoration{}; // frame pixels
+    glyph_metrics glyphs{};       // frame pixels; em is zero when not measured or not trusted
     const char* fallback_reason{};
 };
 
@@ -54,8 +55,9 @@ struct restore_result final {
     std::size_t maximum_bytes) noexcept;
 
 // Region glue: crops the frames around the region, restores every distinct line of its slots, and
-// stores the patch (background_pixels + background_extent) and each line's colour and decoration
-// in target pixels. Returns one report per restored box; empty when nothing could be cropped.
+// stores the patch (background_pixels + background_extent) and each line's colour, decoration and
+// glyph metrics in target pixels; lines of one captured block share their metrics. Returns one
+// report per restored box; empty when nothing could be cropped.
 [[nodiscard]] std::vector<restored_box> restore_region_background(
     region& value,
     const background_frame& live,
@@ -88,6 +90,7 @@ private:
         rect_f bounds{};
         std::optional<color_rgba> color;
         text_decoration decoration{};
+        glyph_metrics glyphs{};
     };
     struct entry final {
         std::weak_ptr<const background_frame> live;

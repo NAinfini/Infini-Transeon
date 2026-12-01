@@ -11,6 +11,11 @@
 
 #include <windows.h>
 
+#include <d2d1.h>
+#include <dwrite.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -368,6 +373,28 @@ struct scene_line final {
     std::u16string translation;
 };
 
+[[nodiscard]] region region_for(const std::vector<scene_line>& lines, const background_frame& live) {
+    const rect_f extent{0, 0, static_cast<float>(live.width), static_cast<float>(live.height)};
+    region value{};
+    value.id[0] = std::byte{1};
+    value.style.background = background_mode::restore;
+    value.bounds = {lines.front().bounds.x, lines.front().bounds.y, 0, 0};
+    float right{}, bottom{};
+    slot item{};
+    item.id[0] = std::byte{2};
+    for (const scene_line& line : lines) {
+        item.lines.push_back({line.translation, line.bounds, 1U, sample_text_color(live, extent, line.bounds), {}, {}});
+        value.bounds.x = (std::min)(value.bounds.x, line.bounds.x);
+        value.bounds.y = (std::min)(value.bounds.y, line.bounds.y);
+        right = (std::max)(right, line.bounds.x + line.bounds.width);
+        bottom = (std::max)(bottom, line.bounds.y + line.bounds.height);
+    }
+    value.bounds.width = right - value.bounds.x;
+    value.bounds.height = bottom - value.bounds.y;
+    value.ordered_slots.push_back(item);
+    return value;
+}
+
 void evidence_scene(const std::filesystem::path& directory, const std::string& name_prefix, const image& clean,
     const std::vector<scene_line>& lines, const styled_text& style) {
     image live = clean;
@@ -378,24 +405,7 @@ void evidence_scene(const std::filesystem::path& directory, const std::string& n
     }
     const auto live_frame = to_frame(live);
     const rect_f extent{0, 0, static_cast<float>(live.width), static_cast<float>(live.height)};
-    region value{};
-    value.id[0] = std::byte{1};
-    value.style.background = background_mode::restore;
-    value.bounds = {lines.front().bounds.x, lines.front().bounds.y, 0, 0};
-    float right{}, bottom{};
-    slot item{};
-    item.id[0] = std::byte{2};
-    for (const scene_line& line : lines) {
-        slot_line piece{line.translation, line.bounds, 1U, sample_text_color(*live_frame, extent, line.bounds), {}};
-        item.lines.push_back(piece);
-        value.bounds.x = (std::min)(value.bounds.x, line.bounds.x);
-        value.bounds.y = (std::min)(value.bounds.y, line.bounds.y);
-        right = (std::max)(right, line.bounds.x + line.bounds.width);
-        bottom = (std::max)(bottom, line.bounds.y + line.bounds.height);
-    }
-    value.bounds.width = right - value.bounds.x;
-    value.bounds.height = bottom - value.bounds.y;
-    value.ordered_slots.push_back(item);
+    region value = region_for(lines, *live_frame);
     const auto reports = restore_region_background(value, *live_frame, extent, nullptr, {}, 64U * 1024U * 1024U);
     assert(value.background_pixels && value.background_extent && reports.size() == lines.size());
     // Place the patch (cropped around the region) back into the full frame for viewing.
@@ -427,6 +437,154 @@ void evidence_scene(const std::filesystem::path& directory, const std::string& n
         if (report.fallback_reason) std::cout << " reason=\"" << report.fallback_reason << '"';
         std::cout << '\n';
     }
+}
+
+// ---- Type measurement and grain on real text ----
+
+// Draws text with DirectWrite at the layout origin (x, y); returns the ink bounds, as OCR reports.
+rect_f draw_font_text(image& target, const std::wstring& text, const wchar_t* family, const DWRITE_FONT_WEIGHT weight,
+    const float size, const float x, const float y, const rgb8 color) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmap> bitmap;
+    ComPtr<ID2D1Factory> factory;
+    ComPtr<IDWriteFactory> write;
+    ComPtr<ID2D1RenderTarget> render;
+    ComPtr<IDWriteTextFormat> format;
+    ComPtr<ID2D1SolidColorBrush> brush;
+    const auto width = static_cast<UINT>(target.width), height = static_cast<UINT>(target.height);
+    const bool created = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+        SUCCEEDED(wic->CreateBitmap(width, height, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)) &&
+        SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())) &&
+        SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+            reinterpret_cast<IUnknown**>(write.GetAddressOf()))) &&
+        SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(), D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.0F, 96.0F), &render)) &&
+        SUCCEEDED(write->CreateTextFormat(family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+            size, L"en-us", &format)) &&
+        SUCCEEDED(render->CreateSolidColorBrush(D2D1::ColorF(1.0F, 1.0F, 1.0F, 1.0F), &brush));
+    assert(created);
+    render->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    render->BeginDraw();
+    render->Clear(D2D1::ColorF(0.0F, 0.0F, 0.0F, 0.0F));
+    render->DrawText(text.c_str(), static_cast<UINT32>(text.size()), format.Get(),
+        D2D1::RectF(x, y, static_cast<float>(width), static_cast<float>(height)), brush.Get());
+    assert(SUCCEEDED(render->EndDraw()));
+    std::vector<BYTE> bytes(static_cast<std::size_t>(width) * height * 4U);
+    assert(SUCCEEDED(bitmap->CopyPixels(nullptr, width * 4U, static_cast<UINT>(bytes.size()), bytes.data())));
+    std::vector<float> amount(target.pixels.size());
+    float left = static_cast<float>(width), top = static_cast<float>(height), right{}, bottom{};
+    for (std::size_t index{}; index < amount.size(); ++index) {
+        amount[index] = static_cast<float>(bytes[index * 4U + 3U]) / 255.0F;
+        if (amount[index] < 0.1F) continue;
+        const auto px = static_cast<float>(index % width), py = static_cast<float>(index / width);
+        left = (std::min)(left, px);
+        top = (std::min)(top, py);
+        right = (std::max)(right, px + 1.0F);
+        bottom = (std::max)(bottom, py + 1.0F);
+    }
+    paint(target, amount, color);
+    return {left - 2.0F, top - 2.0F, right - left + 4.0F, bottom - top + 4.0F};
+}
+
+// Fine high-frequency energy: mean absolute difference from the 3x3 mean, over the given pixels.
+[[nodiscard]] double grain(const image& source, const std::vector<std::uint8_t>& where) {
+    double total{};
+    std::size_t count{};
+    for (int y = 1; y + 1 < source.height; ++y)
+        for (int x = 1; x + 1 < source.width; ++x) {
+            if (where[static_cast<std::size_t>(y) * source.width + x] == 0U) continue;
+            rgb8 mean{};
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const rgb8 p = source.at(x + dx, y + dy);
+                    mean = {mean.r + p.r / 9.0F, mean.g + p.g / 9.0F, mean.b + p.b / 9.0F};
+                }
+            const rgb8 p = source.at(x, y);
+            total += (std::abs(p.r - mean.r) + std::abs(p.g - mean.g) + std::abs(p.b - mean.b)) / 3.0;
+            ++count;
+        }
+    return count == 0U ? 0.0 : total / static_cast<double>(count);
+}
+
+// A parchment dialog in a serif face - a bold name plate over two body lines, one with descenders
+// and one without - plus a sans line elsewhere. The measured type must give both body lines one
+// size close to the drawn one, mark the plate bold and the body regular, tell serif from sans,
+// and the restored patch must carry the parchment's grain rather than a smooth smudge.
+int typeface_and_grain(const std::filesystem::path* const evidence_directory) {
+    assert(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)));
+    const int width = 1100, height = 420;
+    const image clean = make_background(width, height, [](int x, int y) {
+        const float soft = value_noise(static_cast<float>(x), static_cast<float>(y), 40.0F, 6) - 0.5F;
+        const float fine = hash01(x, y, 8) - 0.5F;
+        return rgb8{226.0F + 18.0F * soft + 16.0F * fine, 208.0F + 16.0F * soft + 16.0F * fine,
+            160.0F + 12.0F * soft + 14.0F * fine};
+    });
+    image live = clean;
+    const rgb8 brown{59, 38, 16};
+    const float body = 44.0F, plate = 34.0F, sans = 40.0F;
+    const std::vector<scene_line> lines{
+        {draw_font_text(live, L"Elric", L"Georgia", DWRITE_FONT_WEIGHT_BOLD, plate, 80.0F, 20.0F, brown), u"\u827e\u5c14\u91cc\u514b"},
+        {draw_font_text(live, L"The old bridge has collapsed again.", L"Georgia", DWRITE_FONT_WEIGHT_NORMAL, body, 60.0F, 100.0F, brown),
+            u"\u90a3\u5ea7\u65e7\u6865\u53c8\u584c\u4e86\u3002"},
+        {draw_font_text(live, L"We will have to take the forest road.", L"Georgia", DWRITE_FONT_WEIGHT_NORMAL, body, 60.0F, 170.0F, brown),
+            u"\u6211\u4eec\u53ea\u80fd\u8d70\u68ee\u6797\u5c0f\u8def\u4e86\u3002"},
+        {draw_font_text(live, L"Press any key to continue", L"Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, sans, 60.0F, 320.0F, brown),
+            u"\u6309\u4efb\u610f\u952e\u7ee7\u7eed"},
+    };
+    const auto live_frame = to_frame(live);
+    region value = region_for(lines, *live_frame);
+    const rect_f extent{0, 0, static_cast<float>(width), static_cast<float>(height)};
+    const auto reports = restore_region_background(value, *live_frame, extent, nullptr, {}, 64U * 1024U * 1024U);
+    assert(reports.size() == lines.size() && value.background_pixels);
+    const auto& placed = value.ordered_slots.front().lines;
+    for (std::size_t index{}; index < placed.size(); ++index) {
+        const glyph_metrics& g = placed[index].source_glyphs;
+        std::cout << "type line " << index << ": source=" << name(reports[index].source) << " em=" << g.em
+                  << " stroke=" << g.stroke << " modulation=" << g.modulation << " serif=" << g.serif
+                  << " bold=" << g.bold << std::endl;
+    }
+    const glyph_metrics &name_plate = placed[0].source_glyphs, &first = placed[1].source_glyphs,
+        &second = placed[2].source_glyphs, &plain = placed[3].source_glyphs;
+    // One block, one size, although the first line's box is taller by its descenders.
+    assert(first.em == second.em && std::abs(first.em - body) <= 0.12F * body);
+    assert(std::abs(name_plate.em - plate) <= 0.15F * plate && name_plate.em < first.em);
+    assert(name_plate.bold && !first.bold && !plain.bold);
+    assert(name_plate.serif && first.serif && !plain.serif);
+
+    // Grain: the restored glyph pixels keep most of the parchment's fine texture.
+    image restored = live;
+    const background_frame& patch = *value.background_pixels;
+    const int ox = static_cast<int>(std::lround(value.background_extent->x));
+    const int oy = static_cast<int>(std::lround(value.background_extent->y));
+    std::vector<std::uint8_t> covered(restored.pixels.size());
+    for (std::uint32_t y{}; y < patch.height; ++y)
+        for (std::uint32_t x{}; x < patch.width; ++x) {
+            const std::size_t p = static_cast<std::size_t>(y) * patch.stride + x * 4U;
+            const auto v = [&](const std::size_t i) { return static_cast<float>(std::to_integer<std::uint8_t>(patch.pixels[p + i])); };
+            const float a = v(3U) / 255.0F;
+            const int tx = ox + static_cast<int>(x), ty = oy + static_cast<int>(y);
+            if (a >= 1.0F) covered[static_cast<std::size_t>(ty) * width + tx] = 1U;
+            rgb8& d = restored.at(tx, ty);
+            d = {v(2U) + d.r * (1 - a), v(1U) + d.g * (1 - a), v(0U) + d.b * (1 - a)};
+        }
+    const double kept = grain(restored, covered) / grain(clean, covered);
+    std::cout << "grain kept under restored glyphs: " << kept << std::endl;
+    assert(kept >= 0.6 && kept <= 1.5);
+
+    if (evidence_directory != nullptr) {
+        write_png(live, *evidence_directory / "parchment_serif_before.png");
+        write_png(restored, *evidence_directory / "parchment_serif_restored.png");
+        desired_state state{};
+        state.regions.push_back(value);
+        const auto after = compose_over_frame(state, 1.0F, *live_frame);
+        assert(after);
+        write_png(*after, *evidence_directory / "parchment_serif_after.png");
+    }
+    CoUninitialize();
+    std::cout << "Type measurement and grain checks passed\n";
+    return 0;
 }
 
 void timing(const int box_width, const int box_height) {
@@ -496,6 +654,8 @@ int evidence(const std::filesystem::path& directory) {
             {{{120, 90, 1000, 56}, u"Watch out! Something is moving in the forest."}},
             {{250, 250, 250}, std::nullopt, 0.0F, rgb8{0, 0, 0}, 3.0F});
     }
+    const std::filesystem::path parchment = directory;
+    static_cast<void>(typeface_and_grain(&parchment));
     timing(600, 60);
     timing(1200, 200);
     CoUninitialize();
@@ -506,5 +666,6 @@ int evidence(const std::filesystem::path& directory) {
 
 int main(const int argc, char** argv) {
     if (argc > 2 && std::string_view(argv[1]) == "--evidence") return evidence(argv[2]);
-    return core_algorithm();
+    const int failed = core_algorithm();
+    return failed != 0 ? failed : typeface_and_grain(nullptr);
 }
