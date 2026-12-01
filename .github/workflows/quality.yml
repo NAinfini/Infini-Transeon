@@ -40,6 +40,12 @@ jobs:
           ctest --test-dir artifacts/cmake/windows-x64 -C Release --output-on-failure
       - name: Managed tests
         run: dotnet test --solution InfiniTranseon.sln --configuration Release --no-restore
+      - name: Web UI main-flow test
+        # npm ci already ran inside the managed build (App project target).
+        working-directory: src/InfiniTranseon.Web
+        run: |
+          npx playwright install chromium
+          npm run test:e2e
       - name: Benchmark contract smoke
         run: dotnet run --project benchmarks/GameOcrBench/GameOcrBench.csproj -c Release --no-build -- benchmarks/GameOcrBench/smoke-samples.json artifacts/game-ocr-bench-smoke.json
       - name: Generate CycloneDX SBOM
