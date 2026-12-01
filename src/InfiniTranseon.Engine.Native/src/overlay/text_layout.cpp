@@ -1,31 +1,95 @@
 #include "infini/overlay/text_layout.hpp"
 
+#include "infini/overlay/background_restore.hpp"
+
 #include <windows.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
+#include <vector>
 
 namespace infini::overlay {
 namespace {
 
+// Stem over em of a face, measured on a rendered sample line the way the captured glyphs are.
+[[nodiscard]] float regular_stem(IDWriteFactory* const factory, IDWriteFontFace* const face) {
+    static constexpr wchar_t sample[] = L"\x90A3\x5EA7\x65E7\x6865\x53C8\x584C\x4E86\x6211\x4EEC\x53EA\x80FD\x8D70";
+    constexpr float em = 64.0F;
+    std::array<UINT32, std::size(sample) - 1U> points{};
+    std::array<UINT16, points.size()> glyphs{};
+    std::array<DWRITE_GLYPH_METRICS, points.size()> metrics{};
+    std::array<FLOAT, points.size()> advances{};
+    for (std::size_t index{}; index < points.size(); ++index) points[index] = sample[index];
+    DWRITE_FONT_METRICS font{};
+    face->GetMetrics(&font);
+    if (font.designUnitsPerEm == 0U ||
+        FAILED(face->GetGlyphIndices(points.data(), static_cast<UINT32>(points.size()), glyphs.data())) ||
+        FAILED(face->GetDesignGlyphMetrics(glyphs.data(), static_cast<UINT32>(glyphs.size()), metrics.data(), FALSE)))
+        return 0.0F;
+    for (std::size_t index{}; index < glyphs.size(); ++index)
+        advances[index] = static_cast<float>(metrics[index].advanceWidth) * em / static_cast<float>(font.designUnitsPerEm);
+    const DWRITE_GLYPH_RUN run{face, em, static_cast<UINT32>(glyphs.size()), glyphs.data(), advances.data(), nullptr, FALSE, 0U};
+    Microsoft::WRL::ComPtr<IDWriteGlyphRunAnalysis> analysis;
+    RECT bounds{};
+    if (FAILED(factory->CreateGlyphRunAnalysis(&run, 1.0F, nullptr, DWRITE_RENDERING_MODE_ALIASED,
+            DWRITE_MEASURING_MODE_NATURAL, 0.0F, em, &analysis)) ||
+        FAILED(analysis->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &bounds)) ||
+        bounds.right <= bounds.left || bounds.bottom <= bounds.top) return 0.0F;
+    const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+    std::vector<BYTE> alpha(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
+    if (FAILED(analysis->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, alpha.data(),
+            static_cast<UINT32>(alpha.size())))) return 0.0F;
+    std::vector<float> ink(alpha.size());
+    for (std::size_t index{}; index < alpha.size(); ++index) ink[index] = static_cast<float>(alpha[index]) / 255.0F;
+    return stem_width(ink, width, height) / em;
+}
+
+struct serif_face final {
+    const wchar_t* family{L"Segoe UI"};
+    bool real_bold{true};
+    float stem{}; // regular vertical stem over em; zero when unknown
+};
+
 // The face for text measured as serif: a CJK serif (Song/Ming) face among the installed system
-// fonts, first found wins; Segoe UI (with the system's sans fallback) when none is installed.
-[[nodiscard]] const wchar_t* serif_family(IDWriteFactory* const factory) {
-    static const wchar_t* const chosen = [factory]() -> const wchar_t* {
+// fonts, those with real weights first; Segoe UI (with the system's sans fallback) when none is
+// installed. A single-weight face also reports its stem (the ink width of the vertical stroke U+4E28 over the em), so the
+// measured weight is drawn as a stroke of the text colour instead of DirectWrite's simulated bold.
+[[nodiscard]] const serif_face& serif(IDWriteFactory* const factory) {
+    static const serif_face chosen = [factory] {
         static constexpr std::array candidates{L"Noto Serif CJK SC", L"Source Han Serif SC", L"Noto Serif SC",
-            L"SimSun", L"Yu Mincho", L"MS Mincho"};
+            L"SimSun", L"STSong", L"Yu Mincho", L"MS Mincho"};
         Microsoft::WRL::ComPtr<IDWriteFontCollection> fonts;
         if (SUCCEEDED(factory->GetSystemFontCollection(&fonts, FALSE)))
             for (const wchar_t* name : candidates) {
                 UINT32 index{};
                 BOOL exists{};
-                if (SUCCEEDED(fonts->FindFamilyName(name, &index, &exists)) && exists) return name;
+                Microsoft::WRL::ComPtr<IDWriteFontFamily> family;
+                if (FAILED(fonts->FindFamilyName(name, &index, &exists)) || !exists ||
+                    FAILED(fonts->GetFontFamily(index, &family))) continue;
+                serif_face result{name, true, 0.0F};
+                Microsoft::WRL::ComPtr<IDWriteFont> bold, regular;
+                Microsoft::WRL::ComPtr<IDWriteFontFace> face;
+                if (SUCCEEDED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STRETCH_NORMAL,
+                        DWRITE_FONT_STYLE_NORMAL, &bold)))
+                    result.real_bold = (bold->GetSimulations() & DWRITE_FONT_SIMULATIONS_BOLD) == 0;
+                if (result.real_bold) return result;
+                if (SUCCEEDED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                        DWRITE_FONT_STYLE_NORMAL, &regular)) && SUCCEEDED(regular->CreateFontFace(&face)))
+                    result.stem = regular_stem(factory, face.Get());
+                wchar_t message[200]{};
+                swprintf_s(message, result.stem > 0.0F
+                        ? L"InfiniTranseon overlay: CJK serif face %s has one weight (stem %.3f em); measured weights get extra stroke\n"
+                        : L"InfiniTranseon overlay: CJK serif face %s has one weight and no measurable stem (%.3f); measured weights are not drawn\n",
+                    name, static_cast<double>(result.stem));
+                OutputDebugStringW(message);
+                return result;
             }
         OutputDebugStringA("InfiniTranseon overlay: no CJK serif font installed; serif text is drawn in Segoe UI\n");
-        return nullptr;
+        return serif_face{};
     }();
-    return chosen != nullptr ? chosen : L"Segoe UI";
+    return chosen;
 }
 
 } // namespace
@@ -80,8 +144,10 @@ std::vector<line_layout> layout_slot_lines(
         placed.bounds = bounds;
         placed.font_size = preferred;
         Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
-        if (FAILED(factory->CreateTextFormat(measured && glyphs.serif ? serif_family(factory) : L"Segoe UI", nullptr,
-                measured && glyphs.bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+        const bool serif_text = measured && glyphs.serif;
+        if (FAILED(factory->CreateTextFormat(serif_text ? serif(factory).family : L"Segoe UI", nullptr,
+                measured && glyphs.bold && (!serif_text || serif(factory).real_bold)
+                    ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, preferred, L"", &format))) return {};
         if (FAILED(format->SetWordWrapping(single ? DWRITE_WORD_WRAPPING_NO_WRAP : DWRITE_WORD_WRAPPING_WRAP))) return {};
         const std::wstring text(line.text.begin(), line.text.end());
@@ -157,6 +223,12 @@ std::vector<line_layout> layout_slot_lines(
         // even a one-pixel outline fills the counters and joins neighboring strokes.
         placed.outline_width = ink_height < 16.0F ? 0.0F
             : (std::min)({value.style.outline_width * pixels_per_dip, .75F, placed.font_size / 40.0F});
+        // A single-weight serif face gets the measured stem as extra stroke of the text colour, up
+        // to an eighth of the em: beyond it the strokes of dense CJK glyphs merge.
+        const serif_face* face = measured && line.source_glyphs.serif ? &serif(factory) : nullptr;
+        if (face != nullptr && !face->real_bold && face->stem > 0.0F)
+            placed.embolden = (std::max)(0.0F,
+                ((std::min)(line.source_glyphs.stroke, 0.125F) - face->stem) * placed.font_size);
     }
     return result;
 }

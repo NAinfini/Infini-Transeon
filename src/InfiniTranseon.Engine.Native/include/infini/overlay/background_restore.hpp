@@ -46,6 +46,10 @@ struct restore_result final {
     std::vector<restored_box> boxes;
 };
 
+// Median width in pixels of the vertical stems in a row-major ink coverage image (0 to 1), measured
+// as the captured glyphs' weight is; zero when there is no ink.
+[[nodiscard]] float stem_width(std::span<const float> ink, int width, int height) noexcept;
+
 // Core algorithm: glyph mask per box, push-pull inpainting (or the clean frame when it agrees with
 // the live frame around the box), light blur inside the mask, feathered coverage, confidence.
 [[nodiscard]] restore_result restore_text_background(

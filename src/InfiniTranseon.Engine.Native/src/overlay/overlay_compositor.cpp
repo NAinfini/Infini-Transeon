@@ -176,17 +176,22 @@ using com_ptr = Microsoft::WRL::ComPtr<T>;
                                 placed.text.Get(), outline_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
                         }
                     }
-                    if (outline_brush && outline > 0.0F) {
+                    // The glyphs drawn at four offsets: an outline around them, or (in the text
+                    // colour) the extra stroke of a weight the face does not have.
+                    const auto draw_around = [&](const float by, ID2D1SolidColorBrush* const brush) {
                         for (const D2D1_POINT_2F offset : {
-                                D2D1::Point2F(-outline, 0.0F),
-                                D2D1::Point2F(outline, 0.0F),
-                                D2D1::Point2F(0.0F, -outline),
-                                D2D1::Point2F(0.0F, outline)}) {
+                                D2D1::Point2F(-by, 0.0F),
+                                D2D1::Point2F(by, 0.0F),
+                                D2D1::Point2F(0.0F, -by),
+                                D2D1::Point2F(0.0F, by)}) {
                             context->DrawTextLayout(
                                 D2D1::Point2F(placed.origin.x + offset.x, placed.origin.y + offset.y),
-                                placed.text.Get(), outline_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                                placed.text.Get(), brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
                         }
-                    }
+                    };
+                    const float embolden = placed.embolden * .5F;
+                    if (outline_brush && outline > 0.0F) draw_around(outline + embolden, outline_brush.Get());
+                    if (embolden > 0.0F) draw_around(embolden, text_brush.Get());
                     context->DrawTextLayout(
                         D2D1::Point2F(placed.origin.x, placed.origin.y), placed.text.Get(),
                         text_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);

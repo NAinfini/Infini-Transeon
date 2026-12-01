@@ -194,7 +194,7 @@ private:
 
 // Median coverage-weighted length of the ink runs along rows (the width of vertical stems) or
 // columns (the thickness of horizontal strokes) inside span. ink is indexed in area coordinates.
-[[nodiscard]] float median_run(const std::vector<float>& ink, const box_i area, const box_i span, const bool rows) {
+[[nodiscard]] float median_run(const std::span<const float> ink, const box_i area, const box_i span, const bool rows) {
     std::vector<float> runs;
     const int outer = rows ? span.height() : span.width(), inner = rows ? span.width() : span.height();
     for (int a{}; a < outer; ++a) {
@@ -268,6 +268,17 @@ private:
 }
 
 } // namespace
+
+float stem_width(const std::span<const float> ink, const int width, const int height) noexcept {
+    try {
+        if (width <= 0 || height <= 0 || ink.size() != static_cast<std::size_t>(width) * static_cast<std::size_t>(height))
+            return 0.0F;
+        const box_i area{0, 0, width, height};
+        return median_run(ink, area, area, true);
+    } catch (...) {
+        return 0.0F;
+    }
+}
 
 restore_result restore_text_background(
     const background_frame& live,

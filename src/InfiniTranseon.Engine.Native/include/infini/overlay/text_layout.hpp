@@ -14,6 +14,7 @@ struct line_layout final {
     point_f origin{};
     Microsoft::WRL::ComPtr<IDWriteTextLayout> text;
     float outline_width{};
+    float embolden{}; // stroke width added to the glyphs in their own colour, pixels
 };
 
 // Returns one entry per slot line, in the slot's own order, empty when the region has no drawable
