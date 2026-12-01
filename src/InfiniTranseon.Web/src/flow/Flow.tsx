@@ -587,7 +587,10 @@ function StepStart(props: {
           <>
             {!providers.some((p) => p.ready) && <p className="muted">{t('step3.serviceSetupHint')}</p>}
             {SERVICE_GROUPS.map((group) => {
-              const members = providers.filter((p) => serviceGroup(p) === group);
+              // Ready first within the group, including services added or set up on this page.
+              const members = providers
+                .filter((p) => serviceGroup(p) === group)
+                .sort((a, b) => Number(b.ready) - Number(a.ready));
               if (members.length === 0) return null;
               return (
                 <div key={group} className="service-group">
