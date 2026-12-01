@@ -403,6 +403,8 @@ struct RuntimeCaptureController::Implementation final
         std::map<target_key, std::chrono::steady_clock::time_point> next_due;
         std::map<target_key, OcrRegionState> ocr_regions;
         std::map<target_key, std::uint8_t> policy_actions;
+        // Latest recognised lines per user region, kept only while overlay dumping is active.
+        OverlayDump::source_lines dump_sources;
         std::map<std::uint64_t, AdapterBinding> bindings;
         std::uint64_t last_frame_sequence{};
         std::uint64_t last_device_epoch{};
@@ -619,6 +621,28 @@ struct RuntimeCaptureController::Implementation final
                 processing_busy = false;
                 ++processing_failures;
             }
+        }
+
+        void remember_dump_sources(const OcrResultCommand& result) noexcept
+        {
+            if (OverlayDump::active() == nullptr || result.token.area_kind != 0U) return;
+            try
+            {
+                std::scoped_lock lock(gate);
+                std::vector<std::u16string>& lines = dump_sources[result.token.region_id];
+                lines.clear();
+                for (const OcrResultLine& line : result.lines) lines.push_back(line.text);
+            }
+            catch (...)
+            {
+                OutputDebugStringA("InfiniTranseon overlay: dump source lines not recorded\n");
+            }
+        }
+
+        [[nodiscard]] OverlayDump::source_lines dump_source_lines() const
+        {
+            std::scoped_lock lock(gate);
+            return dump_sources;
         }
 
         struct TargetFrameReadback final
@@ -1161,6 +1185,7 @@ struct RuntimeCaptureController::Implementation final
                             fail("ocr.result.encodingFailed");
                             continue;
                         }
+                        remember_dump_sources(result);
                         bool sent{};
                         try { sent = ocr_result && ocr_result(result); }
                         catch (...) { sent = false; }
@@ -1314,8 +1339,6 @@ struct RuntimeCaptureController::Implementation final
         std::map<OcrTrackKey, AcceptedOcrResult> accepted_ocr_results;
         // Regions whose restored background already reported a translucent fallback.
         std::set<overlay::identity> restore_fallback_logged;
-        // Latest recognised lines per region, kept only while overlay dumping is active.
-        OverlayDump::source_lines dump_sources;
     };
 
     struct OverlayStatus final
@@ -1919,8 +1942,11 @@ struct RuntimeCaptureController::Implementation final
             OutputDebugStringA("InfiniTranseon overlay: dump skipped, frame copy failed\n");
             return;
         }
+        OverlayDump::source_lines sources;
+        try { sources = value.processing_state->dump_source_lines(); }
+        catch (...) { OutputDebugStringA("InfiniTranseon overlay: dump written without source lines\n"); }
         dump.write(state, value.overlay_runtime ? value.overlay_runtime->dpi_scale() : 1.0F,
-            *frame, reports, value.dump_sources);
+            *frame, reports, sources);
     }
 
     [[nodiscard]] bool contains_target(const target_key& target_instance_id) const noexcept
@@ -2211,12 +2237,7 @@ struct RuntimeCaptureController::Implementation final
             command.token.source_generation,
             command.token.result_sequence,
         });
-        if (OverlayDump::active() != nullptr && command.token.area_kind == 0U)
-        {
-            std::vector<std::u16string>& lines = value.dump_sources[command.token.region_id];
-            lines.clear();
-            for (const OcrResultLine& line : command.lines) lines.push_back(line.text);
-        }
+        value.processing_state->remember_dump_sources(command);
         return {true, applied, {}};
     }
 
