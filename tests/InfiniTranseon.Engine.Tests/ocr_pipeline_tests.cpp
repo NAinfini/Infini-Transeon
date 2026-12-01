@@ -79,6 +79,12 @@ int main()
     windows_media_ocr windows_ocr;
     const windows_media_ocr_result unavailable = windows_ocr.recognize(crop, "zz-ZZ");
     require(unavailable.status == windows_media_ocr_status::language_unavailable);
+    // Scenery read as punctuation is not text; words, numbers and ideographs are.
+    require(readable_characters("The old bridge") == 12U);
+    require(readable_characters("0 / 3") == 2U);
+    require(readable_characters("\xE9\x82\xA3\xE5\xBA\xA7") == 2U);
+    require(readable_characters("r' -|") == 0U);
+    require(readable_characters("-- ~ .") == 0U);
 
     rgba_image source{};
     source.width = 2;

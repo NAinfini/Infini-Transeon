@@ -109,19 +109,26 @@ namespace {
 
 std::optional<color_rgba> sample_text_color(
     const background_frame& source, const rect_f extent, const rect_f bounds) noexcept {
+    const std::vector<color_rgba> candidates = text_color_candidates(source, extent, bounds);
+    if (candidates.empty()) return std::nullopt;
+    return candidates.front();
+}
+
+std::vector<color_rgba> text_color_candidates(
+    const background_frame& source, const rect_f extent, const rect_f bounds) noexcept {
     if (!valid_dimensions(source.width, source.height, source.stride, source.pixels.size(),
             source.pixels.size()) || !std::isfinite(extent.x) || !std::isfinite(extent.y) ||
         !std::isfinite(extent.width) || !std::isfinite(extent.height) ||
         extent.width <= 0 || extent.height <= 0 || !std::isfinite(bounds.x) || !std::isfinite(bounds.y) ||
         !std::isfinite(bounds.width) || !std::isfinite(bounds.height) || bounds.width <= 0 || bounds.height <= 0)
-        return std::nullopt;
+        return {};
     const auto map_x = [&](float x) { return static_cast<int>(std::clamp(
         (x - extent.x) / extent.width * source.width, 0.0F, static_cast<float>(source.width))); };
     const auto map_y = [&](float y) { return static_cast<int>(std::clamp(
         (y - extent.y) / extent.height * source.height, 0.0F, static_cast<float>(source.height))); };
     const int left = map_x(bounds.x), right = map_x(bounds.x + bounds.width);
     const int top = map_y(bounds.y), bottom = map_y(bounds.y + bounds.height);
-    if (right <= left || bottom <= top) return std::nullopt;
+    if (right <= left || bottom <= top) return {};
     struct bin { std::uint32_t count{}, red{}, green{}, blue{}; };
     std::array<bin, 4096> colors{};
     std::array<std::uint32_t, 4096> border{};
@@ -139,26 +146,63 @@ std::optional<color_rgba> sample_text_color(
     const int border_left = (std::max)(0, left - 2), border_right = (std::min)(static_cast<int>(source.width) - 1, right + 1);
     for (int x = left; x < right; ++x) { sample(x, border_top, true); sample(x, border_bottom, true); }
     for (int y = top; y < bottom; ++y) { sample(border_left, y, true); sample(border_right, y, true); }
-    const auto background = static_cast<unsigned>(std::max_element(border.begin(), border.end()) - border.begin());
     // Bound work for large OCR bands; colors are estimated, never used to change text or geometry.
     const int step = (std::max)(1, static_cast<int>(std::sqrt(static_cast<double>(right - left) * (bottom - top) / 16384.0)));
     for (int y = top; y < bottom; y += step)
         for (int x = left; x < right; x += step) sample(x, y, false);
-    const bin* best = nullptr;
-    float best_score{};
+    std::uint64_t inside_total{}, border_total{};
     for (unsigned key = 0; key < colors.size(); ++key) {
-        const auto& candidate = colors[key];
-        if (candidate.count < 3U) continue;
-        const float dr = static_cast<float>((key >> 8U) & 15U) - static_cast<float>((background >> 8U) & 15U);
-        const float dg = static_cast<float>((key >> 4U) & 15U) - static_cast<float>((background >> 4U) & 15U);
-        const float db = static_cast<float>(key & 15U) - static_cast<float>(background & 15U);
-        const float distance = dr * dr + dg * dg + db * db;
-        const float score = distance * candidate.count;
-        if (distance >= 16.0F && score > best_score) { best = &candidate; best_score = score; }
+        inside_total += colors[key].count;
+        border_total += border[key];
     }
-    if (!best) return std::nullopt;
-    const float divisor = 255.0F * best->count;
-    return color_rgba{best->red / divisor, best->green / divisor, best->blue / divisor, 1.0F};
+    if (inside_total == 0U) return {};
+    // Share inside the bounds beyond the share on their border: glyph colours are common inside
+    // and rare on the border, while a busy background shows its colours on both.
+    const auto excess = [&](const unsigned key) {
+        return static_cast<float>(colors[key].count) / static_cast<float>(inside_total) -
+            (border_total == 0U ? 0.0F : static_cast<float>(border[key]) / static_cast<float>(border_total));
+    };
+    // The background is the commonest border colour that is not more common inside: tight OCR
+    // bounds can cut through the glyphs.
+    unsigned background{};
+    std::uint32_t background_count{};
+    for (unsigned key = 0; key < border.size(); ++key)
+        if (border[key] > background_count && excess(key) <= 0.0F) {
+            background = key;
+            background_count = border[key];
+        }
+    const auto color_of = [](const bin& value) {
+        const float divisor = 255.0F * value.count;
+        return color_rgba{value.red / divisor, value.green / divisor, value.blue / divisor, 1.0F};
+    };
+    const auto luminance = [](const color_rgba value) {
+        return 0.2126F * value.red + 0.7152F * value.green + 0.0722F * value.blue;
+    };
+    std::vector<color_rgba> result;
+    try {
+        // Pass 0 picks the contrasting colour with the largest excess; pass 1 the largest of the
+        // other polarity.
+        for (int pass{}; pass < 2; ++pass) {
+            const bin* best = nullptr;
+            float best_score{};
+            for (unsigned key = 0; key < colors.size(); ++key) {
+                const auto& candidate = colors[key];
+                if (candidate.count < 3U) continue;
+                if (pass == 1 && std::abs(luminance(color_of(candidate)) - luminance(result.front())) < 0.3F) continue;
+                const float dr = static_cast<float>((key >> 8U) & 15U) - static_cast<float>((background >> 8U) & 15U);
+                const float dg = static_cast<float>((key >> 4U) & 15U) - static_cast<float>((background >> 4U) & 15U);
+                const float db = static_cast<float>(key & 15U) - static_cast<float>(background & 15U);
+                const float distance = dr * dr + dg * dg + db * db;
+                const float score = excess(key);
+                if (distance >= 16.0F && score > best_score) { best = &candidate; best_score = score; }
+            }
+            if (!best) break;
+            result.push_back(color_of(*best));
+        }
+    } catch (...) {
+        return {};
+    }
+    return result;
 }
 
 std::shared_ptr<const background_frame> make_background_frame(

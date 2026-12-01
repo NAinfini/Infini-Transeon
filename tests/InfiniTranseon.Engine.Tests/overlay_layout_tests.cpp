@@ -232,6 +232,34 @@ int main(int argc, char** argv) {
             {100, 50, 128, 64}, source.size());
         assert(text_crop && text_crop->width == 40U && text_crop->height == 12U);
     }
+    {
+        // White glyphs with a thinner black shadow over busy stripes, mostly light yellow: the
+        // glyph fill leads, and the shadow is the candidate of the other polarity.
+        std::vector<std::byte> source(64U * 32U * 4U);
+        const auto paint = [&](const std::size_t x, const std::size_t y, const int red, const int green, const int blue) {
+            const auto pixel = y * 256U + x * 4U;
+            source[pixel] = static_cast<std::byte>(blue);
+            source[pixel + 1U] = static_cast<std::byte>(green);
+            source[pixel + 2U] = static_cast<std::byte>(red);
+            source[pixel + 3U] = std::byte{255};
+        };
+        for (std::size_t y = 0; y < 32U; ++y)
+            for (std::size_t x = 0; x < 64U; ++x) {
+                if ((x / 2U) % 4U < 2U) paint(x, y, 240, 230, 120);
+                else if ((x / 2U) % 4U == 2U) paint(x, y, 150, 40, 160);
+                else paint(x, y, 60, 160, 200);
+            }
+        for (std::size_t y = 10; y < 22; ++y)
+            for (std::size_t x = 12; x < 48; ++x) {
+                if (x % 6U < 3U) paint(x, y, 255, 255, 255);
+                else if (x % 6U == 3U) paint(x, y, 0, 0, 0);
+            }
+        const auto busy = make_background_frame(source, 64U, 32U, 256U, source.size());
+        const auto candidates = text_color_candidates(*busy, {100, 50, 128, 64}, {120, 70, 80, 24});
+        assert(candidates.size() == 2U);
+        assert(candidates[0].red > .99F && candidates[0].green > .99F && candidates[0].blue > .99F);
+        assert(candidates[1].red < .01F && candidates[1].green < .01F && candidates[1].blue < .01F);
+    }
 
     // Large labels can retain a fine outline; a high-DPI preference cannot turn it into bold text.
     for (const float dpi : {1.0F, 1.75F, 3.0F}) {

@@ -9,6 +9,7 @@
 #include <mutex>
 #include <span>
 #include <tuple>
+#include <vector>
 
 namespace infini::overlay {
 
@@ -29,6 +30,11 @@ struct background_result final {
 
 // Dominant contrasting glyph color, sampled from the unblurred capture in source coordinates.
 [[nodiscard]] std::optional<color_rgba> sample_text_color(
+    const background_frame& source, rect_f source_extent, rect_f text_bounds) noexcept;
+
+// The dominant contrasting color first, then the strongest one of the other polarity (lighter
+// against darker), if any: of a glyph fill and its outline or shadow either may dominate.
+[[nodiscard]] std::vector<color_rgba> text_color_candidates(
     const background_frame& source, rect_f source_extent, rect_f text_bounds) noexcept;
 
 [[nodiscard]] std::shared_ptr<const background_frame> make_background_frame(

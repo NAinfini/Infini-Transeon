@@ -14,6 +14,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <vector>
 
 namespace infini::ocr
 {
@@ -24,6 +25,33 @@ struct __declspec(uuid("905a0fef-bc53-11df-8c49-001e4fc686da"))
 {
     virtual HRESULT __stdcall Buffer(BYTE** value) = 0;
 };
+}
+
+std::size_t readable_characters(const std::string_view utf8) noexcept
+{
+    if (utf8.empty() || utf8.size() > 65'536U) return 0U;
+    const int length = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (length <= 0) return 0U;
+    try
+    {
+        std::wstring text(static_cast<std::size_t>(length), L'\0');
+        std::vector<WORD> types(text.size());
+        if (MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), text.data(), length) != length ||
+            GetStringTypeW(CT_CTYPE1, text.data(), length, types.data()) == FALSE)
+            return 0U;
+        std::size_t readable{};
+        std::size_t other{};
+        for (const WORD type : types)
+        {
+            if ((type & (C1_ALPHA | C1_DIGIT)) != 0U) ++readable;
+            else if ((type & (C1_SPACE | C1_CNTRL)) == 0U) ++other;
+        }
+        return readable > other ? readable : 0U;
+    }
+    catch (...)
+    {
+        return 0U;
+    }
 }
 
 windows_media_ocr_result windows_media_ocr::recognize(

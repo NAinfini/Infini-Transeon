@@ -181,6 +181,88 @@ constexpr std::uint64_t ocr_request_lifetime_ticks = 150'000'000ULL;
     }
 }
 
+[[nodiscard]] std::size_t readable_characters(const ocr::windows_media_ocr_result& value) noexcept
+{
+    std::size_t total{};
+    for (const ocr::ocr_line& line : value.lines) total += ocr::readable_characters(line.text);
+    return total;
+}
+
+// Windows OCR often reads the scenery behind game text drawn over a busy picture and misses the
+// text. The crop is read again with each candidate glyph colour (sampled where the first read
+// found lines, else over the whole crop) isolated as dark text on white, and the read with the most
+// readable characters wins: at most two more reads. Lines that are not text are then dropped.
+[[nodiscard]] ocr::windows_media_ocr_result recognize_game_text(
+    const ocr::bgra_image& image,
+    const std::string_view language,
+    const overlay::background_frame* const colors) noexcept
+{
+    ocr::windows_media_ocr_result recognized = ocr::windows_media_ocr{}.recognize(image, language);
+    if (recognized.status != ocr::windows_media_ocr_status::succeeded) return recognized;
+    try
+    {
+        if (colors != nullptr)
+        {
+            const float width = static_cast<float>(image.width), height = static_cast<float>(image.height);
+            float left = width, top = height, right{}, bottom{};
+            for (const ocr::ocr_line& line : recognized.lines)
+            {
+                left = (std::min)(left, static_cast<float>(line.bounds.x) * width);
+                top = (std::min)(top, static_cast<float>(line.bounds.y) * height);
+                right = (std::max)(right, static_cast<float>(line.bounds.x + line.bounds.width) * width);
+                bottom = (std::max)(bottom, static_cast<float>(line.bounds.y + line.bounds.height) * height);
+            }
+            const overlay::rect_f sampled = right > left && bottom > top
+                ? overlay::rect_f{left, top, right - left, bottom - top}
+                : overlay::rect_f{0.0F, 0.0F, width, height};
+            std::size_t best = readable_characters(recognized);
+            for (const overlay::color_rgba color :
+                overlay::text_color_candidates(*colors, {0.0F, 0.0F, width, height}, sampled))
+            {
+                const auto channel = [](const float value)
+                {
+                    return static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0F, 1.0F) * 255.0F));
+                };
+                ocr::preprocessing_options options{};
+                options.color_isolation = ocr::color_isolation_options{
+                    channel(color.red), channel(color.green), channel(color.blue), 48U};
+                options.alpha_threshold = 0U;
+                options.invert = true;
+                ocr::bgra_image isolated = image;
+                if (!preprocess_crop(isolated, options))
+                {
+                    static std::atomic<bool> logged{};
+                    if (!logged.exchange(true))
+                        OutputDebugStringA("InfiniTranseon OCR: isolating a glyph colour failed; "
+                            "the crop is read without it\n");
+                    SecureZeroMemory(isolated.pixels.data(), isolated.pixels.size());
+                    continue;
+                }
+                ocr::windows_media_ocr_result again = ocr::windows_media_ocr{}.recognize(isolated, language);
+                SecureZeroMemory(isolated.pixels.data(), isolated.pixels.size());
+                const std::size_t readable = again.status == ocr::windows_media_ocr_status::succeeded
+                    ? readable_characters(again) : 0U;
+                if (readable > best)
+                {
+                    best = readable;
+                    recognized = std::move(again);
+                }
+            }
+        }
+        const auto dropped = std::erase_if(recognized.lines, [](const ocr::ocr_line& line)
+            { return ocr::readable_characters(line.text) == 0U; });
+        static std::atomic<bool> logged{};
+        if (dropped != 0U && !logged.exchange(true))
+            OutputDebugStringA("InfiniTranseon OCR: dropped recognised lines that are mostly not letters "
+                "or digits; they are not translated\n");
+    }
+    catch (...)
+    {
+        OutputDebugStringA("InfiniTranseon OCR: the isolated reads failed; the plain read is used\n");
+    }
+    return recognized;
+}
+
 struct TargetKeyHash final
 {
     [[nodiscard]] std::size_t operator()(const target_key& value) const noexcept
@@ -282,16 +364,27 @@ struct AdapterAndMonitor final
     return outputs;
 }
 
+// Window capture delivers the window's visible bounds (the DWM extended frame: title bar included,
+// invisible resize borders excluded), not its client area. The overlay covers exactly that
+// rectangle, so overlay pixels are captured-frame pixels.
+[[nodiscard]] std::optional<RECT> captured_window_bounds(const HWND window) noexcept
+{
+    RECT client{};
+    RECT bounds{};
+    if (GetClientRect(window, &client) == FALSE ||
+        client.right <= client.left || client.bottom <= client.top ||
+        FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) ||
+        bounds.right <= bounds.left || bounds.bottom <= bounds.top)
+        return std::nullopt;
+    return bounds;
+}
+
 [[nodiscard]] std::optional<overlay::overlay_target_state> observe_window_target(
     const HWND window) noexcept
 {
     if (window == nullptr || IsWindow(window) == FALSE) return std::nullopt;
-    RECT client{};
-    POINT origin{};
-    if (GetClientRect(window, &client) == FALSE ||
-        ClientToScreen(window, &origin) == FALSE ||
-        client.right <= client.left || client.bottom <= client.top)
-        return std::nullopt;
+    const std::optional<RECT> bounds = captured_window_bounds(window);
+    if (!bounds) return std::nullopt;
     DWORD cloaked{};
     const bool is_cloaked = SUCCEEDED(DwmGetWindowAttribute(
         window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0U;
@@ -313,7 +406,7 @@ struct AdapterAndMonitor final
     const bool foreground_match = foreground != nullptr &&
         GetAncestor(foreground, GA_ROOT) == GetAncestor(window, GA_ROOT);
     return overlay::overlay_target_state{
-        {origin.x, origin.y, origin.x + client.right, origin.y + client.bottom},
+        *bounds,
         {
             IsWindowVisible(window) != FALSE && foreground_match,
             IsIconic(window) != FALSE,
@@ -420,6 +513,7 @@ struct RuntimeCaptureController::Implementation final
         local_ocr_callback local_ocr;
         ocr_result_callback ocr_result;
         bool processing_supported{};
+        std::atomic<bool> reduced_background_logged{};
         std::optional<capture::pixel_rect> target_crop;
         std::shared_ptr<capture::captured_frame> latest_frame;
         bool processing_busy{};
@@ -792,10 +886,26 @@ struct RuntimeCaptureController::Implementation final
                 if (frame && configuration)
                     for (const auto& configured : configuration->regions)
                         if (configured.region_id == region_id && configured.area_mode == 0U)
-                            extent = {static_cast<float>(configured.x * target_width),
-                                static_cast<float>(configured.y * target_height),
-                                static_cast<float>(configured.width * target_width),
-                                static_cast<float>(configured.height * target_height)};
+                        {
+                            // The stored pixels are the whole-pixel crop process() read, so they
+                            // cover exactly those target pixels, not the fractional region.
+                            try
+                            {
+                                const capture::pixel_rect pixels = capture::map_normalized_region_to_source(
+                                    {0, 0, static_cast<std::int32_t>(target_width),
+                                        static_cast<std::int32_t>(target_height)},
+                                    configured.x, configured.y, configured.width, configured.height);
+                                extent = {static_cast<float>(pixels.left), static_cast<float>(pixels.top),
+                                    static_cast<float>(pixels.right - pixels.left),
+                                    static_cast<float>(pixels.bottom - pixels.top)};
+                            }
+                            catch (...)
+                            {
+                                OutputDebugStringA("InfiniTranseon overlay: a region does not map onto the "
+                                    "target; its captured background is not used\n");
+                                frame.reset();
+                            }
+                        }
                 if (!frame && non_user_background_key.has_value())
                 {
                     frame = background_cache.snapshot(
@@ -1081,6 +1191,14 @@ struct RuntimeCaptureController::Implementation final
                         readback.image.pixels.size());
                     continue;
                 }
+                // The background is drawn back over the game pixel for pixel, so it keeps the
+                // captured resolution; only the OCR input is reduced to the detection edge.
+                auto background = overlay::make_background_frame(
+                    readback.image.pixels,
+                    readback.image.width,
+                    readback.image.height,
+                    readback.image.stride,
+                    background_frame_bytes);
                 const std::uint32_t requested_edge = static_cast<std::uint32_t>((std::clamp)(
                     std::lround(active_configuration->detection_long_edge *
                         work.region.detection_scale), 1L, 1920L));
@@ -1098,12 +1216,19 @@ struct RuntimeCaptureController::Implementation final
                     continue;
                 }
                 SecureZeroMemory(readback.image.pixels.data(), readback.image.pixels.size());
-                const auto background = overlay::make_background_frame(
-                    scaled.pixels,
-                    scaled.width,
-                    scaled.height,
-                    scaled.stride,
-                    background_frame_bytes);
+                if (!background)
+                {
+                    if (!reduced_background_logged.exchange(true))
+                        OutputDebugStringA("InfiniTranseon capture: a region is larger than the "
+                            "background frame bound; its background is kept at the OCR resolution "
+                            "and drawn resampled\n");
+                    background = overlay::make_background_frame(
+                        scaled.pixels,
+                        scaled.width,
+                        scaled.height,
+                        scaled.stride,
+                        background_frame_bytes);
+                }
                 store_background(work.region, background, false);
                 if (work.region.area_mode == 2U)
                 {
@@ -1141,9 +1266,10 @@ struct RuntimeCaptureController::Implementation final
                 bool vision_crop{};
                 if (work.region.ocr_backend == ProcessingRegion::OcrBackend::windows)
                 {
-                    const ocr::windows_media_ocr_result recognized =
-                        ocr::windows_media_ocr{}.recognize(
-                            scaled, work.region.recognition_language);
+                    // A player's own preprocessing replaced the colours the isolated reads need.
+                    const ocr::windows_media_ocr_result recognized = recognize_game_text(
+                        scaled, work.region.recognition_language,
+                        preprocessing.enabled ? nullptr : background.get());
                     if (recognized.status == ocr::windows_media_ocr_status::succeeded &&
                         recognized.lines.empty())
                         store_background(work.region, background, true);
@@ -1576,19 +1702,14 @@ struct RuntimeCaptureController::Implementation final
                     &AdapterAndMonitor::monitor);
                 if (output == outputs.end())
                     return {false, state_unsupported, "capture.adapterUnavailable"};
-                RECT client{};
-                if (GetClientRect(window, &client) == FALSE ||
-                    client.right <= client.left || client.bottom <= client.top)
-                    return {false, state_closed, "capture.targetUnavailable"};
-                POINT origin{};
-                if (ClientToScreen(window, &origin) == FALSE)
+                const std::optional<RECT> bounds = captured_window_bounds(window);
+                if (!bounds)
                     return {false, state_closed, "capture.targetUnavailable"};
                 overlay_adapter_key = output->adapter_key;
-                overlay_bounds = {origin.x, origin.y,
-                    origin.x + client.right, origin.y + client.bottom};
+                overlay_bounds = *bounds;
                 target_window = window;
-                status->pixel_width.store(static_cast<std::uint32_t>(client.right - client.left));
-                status->pixel_height.store(static_cast<std::uint32_t>(client.bottom - client.top));
+                status->pixel_width.store(static_cast<std::uint32_t>(bounds->right - bounds->left));
+                status->pixel_height.store(static_cast<std::uint32_t>(bounds->bottom - bounds->top));
                 status->dpi.store(GetDpiForWindow(window));
                 const capture::capture_source_descriptor descriptor{
                     command.native_handle,
@@ -1854,15 +1975,11 @@ struct RuntimeCaptureController::Implementation final
 
         if (value.target_window != nullptr)
         {
-            RECT client{};
-            POINT origin{};
-            if (IsWindow(value.target_window) == FALSE ||
-                GetClientRect(value.target_window, &client) == FALSE ||
-                ClientToScreen(value.target_window, &origin) == FALSE ||
-                client.right <= client.left || client.bottom <= client.top)
+            const std::optional<RECT> bounds = IsWindow(value.target_window) == FALSE
+                ? std::nullopt : captured_window_bounds(value.target_window);
+            if (!bounds)
                 return {false, status_invalid, "overlay.targetUnavailable"};
-            value.overlay_bounds = {origin.x, origin.y,
-                origin.x + client.right, origin.y + client.bottom};
+            value.overlay_bounds = *bounds;
         }
         const overlay::target_visibility visibility{
             value.target_window == nullptr || IsWindowVisible(value.target_window) != FALSE,

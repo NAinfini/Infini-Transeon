@@ -3,6 +3,7 @@
 #include <infini/ocr/cloud_crop_encoder.hpp>
 #include <infini/ocr/ocr_engine.hpp>
 
+#include <cstddef>
 #include <string_view>
 #include <vector>
 
@@ -23,6 +24,10 @@ struct windows_media_ocr_result final
     std::vector<ocr_line> lines;
     std::string error_code;
 };
+
+// Letters of any script and digits in a recognised UTF-8 line; zero when they are not the majority
+// of its visible characters, which is scenery read as punctuation rather than text.
+[[nodiscard]] std::size_t readable_characters(std::string_view utf8) noexcept;
 
 class windows_media_ocr final
 {
