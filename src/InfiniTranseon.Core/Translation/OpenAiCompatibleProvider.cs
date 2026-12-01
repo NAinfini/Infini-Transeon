@@ -60,6 +60,21 @@ public sealed class OpenAiCompatibleProvider : ITranslationProvider
         _options = options;
         _httpClient = httpClient;
         _credentialStore = credentialStore;
+        RequestUri = ChatCompletionsUri(options.Endpoint);
+    }
+
+    /// <summary>
+    /// The URI every request is posted to. Servers document a base URL (".../v1"), so the chat
+    /// route is appended unless the configured path already ends with it.
+    /// </summary>
+    public Uri RequestUri { get; }
+
+    private static Uri ChatCompletionsUri(Uri endpoint)
+    {
+        const string route = "/chat/completions";
+        string path = endpoint.AbsolutePath.TrimEnd('/');
+        if (path.EndsWith(route, StringComparison.OrdinalIgnoreCase)) return endpoint;
+        return new UriBuilder(endpoint) { Path = path + route }.Uri;
     }
 
     public CredentialBinding CreateCredentialBinding() => CreateCredentialBinding(_options);
@@ -182,7 +197,7 @@ public sealed class OpenAiCompatibleProvider : ITranslationProvider
         if (secret is null)
             return new SendResult(null, new ProviderWireFailure("provider.credentialMissing", false));
 
-        using var message = new HttpRequestMessage(HttpMethod.Post, _options.Endpoint);
+        using var message = new HttpRequestMessage(HttpMethod.Post, RequestUri);
         message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
         message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
         message.Headers.TryAddWithoutValidation("Idempotency-Key", request.IdempotencyKey);

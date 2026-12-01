@@ -353,6 +353,14 @@ public sealed class ProviderCompositionTests
                 (localProvider.CreateCredentialBinding().Scheme,
                     localProvider.CreateCredentialBinding().Host,
                     localProvider.CreateCredentialBinding().Port));
+            // A documented base URL reaches the chat route; a full route is kept as written.
+            Assert.Equal(
+                new Uri("http://127.0.0.1:18080/v1/chat/completions"),
+                localProvider.RequestUri);
+            Assert.True(registry.TryGet(first.Id, out Core.Translation.ProviderRegistration? remote));
+            Assert.Equal(
+                new Uri("https://first.example.test/v1/chat/completions"),
+                Assert.IsType<Core.Translation.OpenAiCompatibleProvider>(remote!.Factory()).RequestUri);
             // Fixed-vendor adapters stay HTTPS-only.
             await Assert.ThrowsAsync<InvalidOperationException>(() => settings.ConfigureProviderAsync(
                 "llm.anthropic",
