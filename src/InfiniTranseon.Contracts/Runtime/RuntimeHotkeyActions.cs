@@ -17,4 +17,7 @@ public static class RuntimeHotkeyActions
 
     /// <summary><see cref="IEngineRuntime.ToggleHistoryPanelAsync"/>: shows or hides the in-game history panel.</summary>
     public const string ToggleHistoryPanel = "ToggleHistoryPanel";
+
+    /// <summary><see cref="IEngineRuntime.ReplaySpeechAsync"/>: reads the last spoken translation again.</summary>
+    public const string ReplaySpeech = "ReplaySpeech";
 }

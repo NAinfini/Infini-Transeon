@@ -152,6 +152,22 @@ public sealed class RuntimeContractsTests
     }
 
     [Fact]
+    public void SpeechPayloadMatchesTheEngineHostWireLayout()
+    {
+        // The same bytes runtime_protocol_tests.cpp hands to parse_speech_request.
+        Assert.Equal(
+            new byte[] { 2, 0, 0, 0, 2, 0, 2, 0, 2, 0, 0, 0, (byte)'v', (byte)'1', (byte)'H', (byte)'i' },
+            RuntimeSpeechPayloadCodec.EncodeRequest(new RuntimeSpeechRequest("Hi", "v1")));
+
+        byte[] started = [2, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0];
+        Assert.Null(RuntimeSpeechPayloadCodec.DecodeAcknowledgement(started));
+        byte[] failed = [2, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, (byte)'a', (byte)'.', (byte)'b'];
+        Assert.Equal("a.b", RuntimeSpeechPayloadCodec.DecodeAcknowledgement(failed));
+        Assert.Throws<InvalidDataException>(() =>
+            RuntimeSpeechPayloadCodec.DecodeAcknowledgement(failed.AsSpan(0, 14)));
+    }
+
+    [Fact]
     public void ManualOcrPayloadRejectsMalformedOrInconsistentData()
     {
         Assert.Throws<ArgumentException>(() => RuntimeManualOcrRequest.Explicit([]));

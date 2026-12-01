@@ -173,6 +173,13 @@ public interface IEngineRuntime : IAsyncDisposable
     ValueTask<IReadOnlyList<string>> GetRecentSourceTextAsync(Guid profileId, CancellationToken cancellationToken) =>
         ValueTask.FromException<IReadOnlyList<string>>(new NotSupportedException("engine.runtime.unsupported.recentSourceText"));
 
+    /// <summary>
+    /// Read the last spoken translation aloud again (<see cref="RuntimeHotkeyActions.ReplaySpeech"/>);
+    /// returns false when nothing was spoken yet or the host could not speak.
+    /// </summary>
+    ValueTask<bool> ReplaySpeechAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException<bool>(new NotSupportedException("engine.runtime.unsupported.replaySpeech"));
+
     /// <summary>Request one bounded preview frame for a running target.</summary>
     ValueTask<RuntimeThumbnail> RequestThumbnailAsync(
         TargetInstanceId targetInstanceId,

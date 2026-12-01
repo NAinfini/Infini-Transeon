@@ -469,6 +469,25 @@ int main()
     explicit_manual_ocr.push_back(std::byte{});
     require(!infini::runtime::parse_manual_ocr_request(explicit_manual_ocr).has_value());
 
+    // Control operation 2 (speech): the same bytes RuntimeSpeechPayloadCodec writes.
+    std::vector<std::byte> speech_payload(16U);
+    write_u32(speech_payload, 0U, 2U);
+    speech_payload[4U] = std::byte{2};
+    write_u16(speech_payload, 6U, 2U);
+    write_u32(speech_payload, 8U, 2U);
+    speech_payload[12U] = std::byte{'v'};
+    speech_payload[13U] = std::byte{'1'};
+    speech_payload[14U] = std::byte{'H'};
+    speech_payload[15U] = std::byte{'i'};
+    const auto speech = infini::runtime::parse_speech_request(speech_payload);
+    require(speech.has_value() && speech->voice_id == "v1" && speech->text == "Hi");
+    require(!infini::runtime::parse_manual_ocr_request(speech_payload).has_value());
+    write_u32(speech_payload, 8U, 3U);
+    require(!infini::runtime::parse_speech_request(speech_payload).has_value());
+    write_u16(speech_payload, 6U, 4U);
+    write_u32(speech_payload, 8U, 0U);
+    require(!infini::runtime::parse_speech_request(speech_payload).has_value());
+
     std::array<std::byte, 24U> thumbnail_payload{};
     write_u32(thumbnail_payload, 0U, 1U);
     write_u32(thumbnail_payload, 4U, 960U);

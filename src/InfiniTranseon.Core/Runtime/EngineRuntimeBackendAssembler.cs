@@ -147,7 +147,8 @@ public static class EngineRuntimeBackendAssembler
                         progress: progress => publisher.PublishDiagnostic(new EngineDiagnostic(
                             "pipeline.translation.progress", "pipeline.translation.progress",
                             RuntimeDiagnosticSeverity.Information, DateTimeOffset.UtcNow)
-                            { TranslationProgress = progress })),
+                            { TranslationProgress = progress }),
+                        speech: new RuntimeEngineHostSpeechSink(session, options.CommandTimeout)),
                     publisher);
                 coordinator = new RuntimeBackendCoordinator(
                     session: session,

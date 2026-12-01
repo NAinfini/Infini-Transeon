@@ -66,6 +66,7 @@
     "shutdownResponse": "ShutdownAcknowledgement",
     "supportedCommands": [
       "ControlRequest(manualOcr)",
+      "ControlRequest(speech)",
       "CaptureTargetCommand",
       "OverlayDesiredState",
       "PolicyRevision",

@@ -14,6 +14,12 @@ public interface IRuntimeOverlaySink
     ValueTask ApplyAsync(OverlayDesiredState state, CancellationToken cancellationToken);
 }
 
+public interface IRuntimeSpeechSink
+{
+    /// <summary>Starts reading the line aloud; throws with the host's error code when it cannot.</summary>
+    ValueTask SpeakAsync(RuntimeSpeechRequest request, CancellationToken cancellationToken);
+}
+
 public interface IRuntimeTranslationRecordSink
 {
     /// <summary>
@@ -65,6 +71,14 @@ public interface IRuntimeTranslationPipeline : IAsyncDisposable
     /// <summary>The running profile's recent translated source texts, newest first.</summary>
     IReadOnlyList<string> RecentSourceText(Guid profileId) =>
         throw new EngineRuntimeUnsupportedOperationException("recentSourceText");
+
+    /// <summary>
+    /// Reads the last spoken translation aloud again. Returns false when no line was spoken yet
+    /// or the host could not speak (that failure is reported like any other).
+    /// </summary>
+    ValueTask<bool> ReplaySpeechAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException<bool>(
+            new EngineRuntimeUnsupportedOperationException("replaySpeech"));
 }
 
 /// <summary>
@@ -118,6 +132,27 @@ public sealed class RuntimeEngineHostOverlaySink : IRuntimeOverlaySink
         if (!acknowledgement.Accepted)
             throw new InvalidOperationException(
                 acknowledgement.ErrorCode ?? "overlay.runtime.rejected");
+    }
+}
+
+public sealed class RuntimeEngineHostSpeechSink : IRuntimeSpeechSink
+{
+    private readonly IRuntimeEngineHostSession _session;
+    private readonly TimeSpan _timeout;
+
+    public RuntimeEngineHostSpeechSink(IRuntimeEngineHostSession session, TimeSpan timeout)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(timeout));
+        _session = session;
+        _timeout = timeout;
+    }
+
+    public async ValueTask SpeakAsync(RuntimeSpeechRequest request, CancellationToken cancellationToken)
+    {
+        string? errorCode = await _session.SpeakAsync(request, _timeout, cancellationToken)
+            .ConfigureAwait(false);
+        if (errorCode is not null) throw new InvalidOperationException(errorCode);
     }
 }
 
@@ -220,6 +255,9 @@ public sealed class RuntimeTranslationPipeline :
     private readonly RuntimeTranslationContextLedger _contextLedger = new();
     private readonly RecentTranslationBuffer _recent = new();
     private bool _historyPanelVisible;
+    private readonly IRuntimeSpeechSink? _speech;
+    private RuntimeSpeechRequest? _lastSpeech;
+    private string? _speechFailure;
     private int _disposed;
 
     public RuntimeTranslationPipeline(
@@ -231,7 +269,8 @@ public sealed class RuntimeTranslationPipeline :
         TimeProvider? timeProvider = null,
         ITranslationDegradationPolicy? degradationPolicy = null,
         Action<string>? activity = null,
-        Action<RuntimeTranslationProgress>? progress = null)
+        Action<RuntimeTranslationProgress>? progress = null,
+        IRuntimeSpeechSink? speech = null)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(overlay);
@@ -246,6 +285,7 @@ public sealed class RuntimeTranslationPipeline :
         _degradationPolicy = degradationPolicy;
         _activity = activity;
         _progress = progress;
+        _speech = speech;
     }
 
     public void Register(RuntimeTranslationTarget target)
@@ -921,6 +961,12 @@ public sealed class RuntimeTranslationPipeline :
                             cancellationToken).ConfigureAwait(false);
                     }
                 }
+                if (target.Profile.Speech.Enabled)
+                {
+                    var speech = new RuntimeSpeechRequest(latestTranslation, target.Profile.Speech.VoiceId);
+                    Volatile.Write(ref _lastSpeech, speech);
+                    await SpeakAsync(speech, cancellationToken).ConfigureAwait(false);
+                }
                 _activity?.Invoke("pipeline.translation.completed");
             }
         }
@@ -1058,6 +1104,32 @@ public sealed class RuntimeTranslationPipeline :
 
     public IReadOnlyList<string> RecentSourceText(Guid profileId) =>
         _recent.Snapshot(profileId).Select(entry => entry.SourceText).ToArray();
+
+    public async ValueTask<bool> ReplaySpeechAsync(CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        RuntimeSpeechRequest? last = Volatile.Read(ref _lastSpeech);
+        return last is not null && await SpeakAsync(last, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<bool> SpeakAsync(RuntimeSpeechRequest request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (_speech is null) throw new InvalidOperationException("speech.unavailable");
+            await _speech.SpeakAsync(request, cancellationToken).ConfigureAwait(false);
+            Volatile.Write(ref _speechFailure, null);
+            return true;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // A host without the voice fails every line the same way: report each new reason once.
+            if (Interlocked.Exchange(ref _speechFailure, exception.Message) != exception.Message)
+                await _failure(new RuntimePipelineFailure("pipeline.speechFailed", null, null, exception),
+                    cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+    }
 
     public async ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken)
     {

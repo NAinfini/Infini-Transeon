@@ -3,6 +3,7 @@
 #include "infini_runtime_protocol.h"
 #include "runtime_capture_controller.h"
 #include <infini_engine.h>
+#include <infini/speech/windows_speech.hpp>
 
 #include <sddl.h>
 #include <objbase.h>
@@ -431,6 +432,45 @@ bool write_manual_ocr_response(
     const bool written = write_exact(pipe, response) && FlushFileBuffers(pipe) != FALSE;
     SecureZeroMemory(response.data(), response.size());
     return written;
+}
+
+bool write_speech_response(
+    HANDLE pipe,
+    const std::span<const std::byte> request,
+    const std::string& error_code,
+    std::mutex& write_gate) noexcept
+{
+    constexpr std::size_t fixed_payload_bytes = 12U;
+    const std::size_t error_bytes = (std::min)(error_code.size(), std::size_t{128U});
+    const std::size_t payload_bytes = fixed_payload_bytes + error_bytes;
+    try
+    {
+        std::vector<std::byte> response(
+            sizeof(std::uint32_t) + wire_header_bytes + payload_bytes);
+        const auto bytes = std::span<std::byte>(response);
+        write_u32(bytes, 0U, static_cast<std::uint32_t>(wire_header_bytes + payload_bytes));
+        write_u32(bytes, 4U, wire_magic);
+        write_u32(bytes, 8U, protocol_version);
+        write_u32(bytes, 12U, control_response_kind);
+        std::ranges::copy(request.subspan(12U, 40U), response.begin() + 16U);
+        write_u64(bytes, 48U, utc_ticks() + response_lifetime_ticks);
+        write_u32(bytes, 56U, static_cast<std::uint32_t>(payload_bytes));
+        constexpr std::size_t payload_offset = sizeof(std::uint32_t) + wire_header_bytes;
+        write_u32(bytes, payload_offset, 2U);
+        response[payload_offset + 4U] = std::byte{2U};
+        write_u32(bytes, payload_offset + 8U, static_cast<std::uint32_t>(error_bytes));
+        std::transform(
+            error_code.begin(),
+            error_code.begin() + static_cast<std::ptrdiff_t>(error_bytes),
+            response.begin() + payload_offset + fixed_payload_bytes,
+            [](const char value) { return static_cast<std::byte>(value); });
+        std::scoped_lock lock(write_gate);
+        return write_exact(pipe, response) && FlushFileBuffers(pipe) != FALSE;
+    }
+    catch (...)
+    {
+        return false;
+    }
 }
 
 bool write_thumbnail_response(
@@ -1062,6 +1102,8 @@ ServerExitCode process_messages(HANDLE pipe, const BootstrapConfig& config) noex
             return write_native_ocr_result_event(
                 pipe, config, result, write_gate);
         });
+    // Declared after write_gate so its thread is joined before the gate goes away.
+    std::unique_ptr<infini::speech::windows_speech> speech;
     std::uint64_t budget_revision{1U};
     std::uint64_t last_budget_ticks = utc_ticks();
     if (!write_runtime_budget_event(
@@ -1108,6 +1150,9 @@ ServerExitCode process_messages(HANDLE pipe, const BootstrapConfig& config) noex
         const auto manual_ocr_request = request_kind == control_request_kind && valid_header
             ? parse_manual_ocr_request(body_span.subspan(wire_header_bytes))
             : std::nullopt;
+        auto speech_request = request_kind == control_request_kind && valid_header
+            ? parse_speech_request(body_span.subspan(wire_header_bytes))
+            : std::nullopt;
         const auto capture_command = request_kind == capture_target_command_kind &&
             valid_header
             ? parse_capture_target_command(body_span.subspan(wire_header_bytes))
@@ -1133,7 +1178,7 @@ ServerExitCode process_messages(HANDLE pipe, const BootstrapConfig& config) noex
         const bool ocr_epoch_valid = !ocr_result.has_value() ||
             std::ranges::equal(ocr_result->token.runtime_epoch, config.runtime_epoch);
         const bool supported = empty_control || manual_ocr_request.has_value() ||
-            capture_command.has_value() ||
+            speech_request.has_value() || capture_command.has_value() ||
             overlay_command.has_value() || policy_command.has_value() ||
             processing_command.has_value() || ocr_result.has_value() ||
             thumbnail_request.has_value();
@@ -1150,6 +1195,31 @@ ServerExitCode process_messages(HANDLE pipe, const BootstrapConfig& config) noex
                 capture_controller.request_manual_ocr(*manual_ocr_request);
             sent = write_manual_ocr_response(
                 pipe, body_span, result, write_gate);
+        }
+        else if (speech_request.has_value())
+        {
+            // Synthesis runs on the speech thread, which answers the request when playback starts.
+            try
+            {
+                if (!speech) speech = std::make_unique<infini::speech::windows_speech>();
+                std::vector<std::byte> header(
+                    body_span.begin(), body_span.begin() + wire_header_bytes);
+                speech->speak(
+                    std::move(speech_request->text),
+                    std::move(speech_request->voice_id),
+                    [pipe, &write_gate, header = std::move(header)](
+                        const std::string& error_code) noexcept
+                    {
+                        static_cast<void>(write_speech_response(
+                            pipe, header, error_code, write_gate));
+                    });
+                sent = true;
+            }
+            catch (...)
+            {
+                sent = write_speech_response(
+                    pipe, body_span, "speech.unavailable", write_gate);
+            }
         }
         else if (capture_command.has_value())
         {

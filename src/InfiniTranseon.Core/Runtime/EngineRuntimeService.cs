@@ -37,6 +37,9 @@ public interface IEngineRuntimeControl
         Guid profileId, CancellationToken cancellationToken) =>
         ValueTask.FromException<IReadOnlyList<string>>(
             new EngineRuntimeUnsupportedOperationException("recentSourceText"));
+    ValueTask<bool> ReplaySpeechAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException<bool>(
+            new EngineRuntimeUnsupportedOperationException("replaySpeech"));
     ValueTask<RuntimeThumbnail> RequestThumbnailAsync(
         TargetInstanceId targetInstanceId,
         int maximumLongEdge,
@@ -331,6 +334,9 @@ public sealed class EngineRuntimeService :
     public ValueTask<IReadOnlyList<string>> GetRecentSourceTextAsync(
         Guid profileId, CancellationToken cancellationToken) =>
         WithControlAsync(control => control.GetRecentSourceTextAsync(profileId, cancellationToken));
+
+    public ValueTask<bool> ReplaySpeechAsync(CancellationToken cancellationToken) =>
+        WithControlAsync(control => control.ReplaySpeechAsync(cancellationToken));
 
     public ValueTask SetTargetsPausedAsync(
         IReadOnlyCollection<TargetInstanceId> targetInstanceIds,

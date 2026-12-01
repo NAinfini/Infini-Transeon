@@ -25,6 +25,7 @@ add_library(InfiniTranseon.Engine.Native STATIC
     src/overlay/overlay_window.cpp
     src/scheduling/generation_registry.cpp
     src/scheduling/region_scheduler.cpp
+    src/speech/windows_speech.cpp
 )
 
 target_include_directories(InfiniTranseon.Engine.Native PUBLIC

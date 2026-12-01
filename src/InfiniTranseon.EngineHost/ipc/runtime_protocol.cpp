@@ -393,6 +393,39 @@ std::optional<ManualOcrRequest> parse_manual_ocr_request(
     }
 }
 
+std::optional<SpeechRequest> parse_speech_request(
+    const std::span<const std::byte> bytes) noexcept
+{
+    // schema u32 = 2, operation u8 = 2, reserved u8, voice id bytes u16, text bytes u32,
+    // then the voice id and the text, both UTF-8.
+    constexpr std::size_t header_bytes = 12U;
+    constexpr std::uint32_t schema_version = 2U;
+    constexpr std::byte speech_operation{2U};
+    if (bytes.size() < header_bytes || read_u32(bytes, 0U) != schema_version ||
+        bytes[4U] != speech_operation || bytes[5U] != std::byte{})
+        return std::nullopt;
+    const std::size_t voice_bytes = read_u16(bytes, 6U);
+    const std::size_t text_bytes = read_u32(bytes, 8U);
+    if (text_bytes == 0U || bytes.size() != header_bytes + voice_bytes + text_bytes)
+        return std::nullopt;
+
+    try
+    {
+        const auto as_string = [](const std::span<const std::byte> value)
+        {
+            return std::string(reinterpret_cast<const char*>(value.data()), value.size());
+        };
+        return SpeechRequest{
+            as_string(bytes.subspan(header_bytes + voice_bytes, text_bytes)),
+            as_string(bytes.subspan(header_bytes, voice_bytes)),
+        };
+    }
+    catch (...)
+    {
+        return std::nullopt;
+    }
+}
+
 std::optional<overlay::desired_state> parse_overlay_desired_state(
     const std::span<const std::byte> bytes) noexcept
 {

@@ -93,6 +93,14 @@ struct ManualOcrRequest final
     std::vector<std::array<std::byte, 16U>> target_instance_ids;
 };
 
+/// Control operation 2: read one line aloud. Both strings are UTF-8; an empty voice id
+/// selects the system default voice.
+struct SpeechRequest final
+{
+    std::string text;
+    std::string voice_id;
+};
+
 struct PolicyRegionState final
 {
     std::array<std::byte, 16U> region_id{};
@@ -240,6 +248,9 @@ private:
     std::span<const std::byte> bytes) noexcept;
 
 [[nodiscard]] std::optional<ManualOcrRequest> parse_manual_ocr_request(
+    std::span<const std::byte> bytes) noexcept;
+
+[[nodiscard]] std::optional<SpeechRequest> parse_speech_request(
     std::span<const std::byte> bytes) noexcept;
 
 [[nodiscard]] std::optional<overlay::desired_state> parse_overlay_desired_state(

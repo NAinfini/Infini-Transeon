@@ -174,6 +174,17 @@ public sealed record ProfileHistorySettings
     public int PanelEntryCount { get; init; } = 8;
 }
 
+/// <summary>
+/// Reads each new translation aloud with a Windows OneCore voice (EngineHost,
+/// Windows.Media.SpeechSynthesis). An empty <see cref="VoiceId"/> uses the system default voice;
+/// otherwise it is a <c>VoiceInformation.Id</c> from <c>SpeechSynthesizer.AllVoices</c>.
+/// </summary>
+public sealed record ProfileSpeechSettings
+{
+    public bool Enabled { get; init; }
+    public string VoiceId { get; init; } = string.Empty;
+}
+
 public sealed record ProfileHotkey
 {
     public Guid HotkeyId { get; init; } = Guid.NewGuid();
@@ -299,6 +310,7 @@ public sealed record ProfileDocument
     public List<ProfileTarget> Targets { get; init; } = [];
     public List<ProfileHotkey> Hotkeys { get; init; } = [];
     public ProfileHistorySettings History { get; init; } = new();
+    public ProfileSpeechSettings Speech { get; init; } = new();
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement> ExtensionData { get; init; } = new(StringComparer.Ordinal);
