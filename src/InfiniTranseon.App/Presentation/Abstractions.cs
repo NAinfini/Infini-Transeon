@@ -221,19 +221,23 @@ public interface IRuntimeControlService
     Task RequestManualOcrAsync(CancellationToken cancellationToken = default);
 
     // Clears the held results of on-hotkey regions.
-    Task DismissOnDemandAsync(CancellationToken cancellationToken = default);
+    Task DismissOnDemandAsync(CancellationToken cancellationToken = default) =>
+        Task.FromException(new NotSupportedException("engine.runtime.unsupported.dismissOnDemand"));
 
     // Shows or hides the in-game history panel; returns whether it is now shown.
-    Task<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken = default);
+    Task<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken = default) =>
+        Task.FromException<bool>(new NotSupportedException("engine.runtime.unsupported.toggleHistoryPanel"));
 
     // Reads the last spoken translation aloud again; false when nothing was spoken yet.
-    Task<bool> ReplaySpeechAsync(CancellationToken cancellationToken = default);
+    Task<bool> ReplaySpeechAsync(CancellationToken cancellationToken = default) =>
+        Task.FromException<bool>(new NotSupportedException("engine.runtime.unsupported.replaySpeech"));
 
     // Source text the running profile translated this session, newest first; empty when the
     // profile is not running.
     Task<IReadOnlyList<string>> GetRecentSourceTextAsync(
         Guid profileId,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default) =>
+        Task.FromException<IReadOnlyList<string>>(new NotSupportedException("engine.runtime.unsupported.recentSourceText"));
 
     Task<RuntimeScopedControlResult> TogglePausedAsync(
         RuntimeTargetSelection selection,

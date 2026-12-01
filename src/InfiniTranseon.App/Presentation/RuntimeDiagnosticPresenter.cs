@@ -25,7 +25,8 @@ public static class RuntimeDiagnosticPresenter
         return
             (errorCode.StartsWith("pipeline.", StringComparison.Ordinal) ||
                 errorCode.StartsWith("provider.", StringComparison.Ordinal) ||
-                errorCode.StartsWith("ocr.", StringComparison.Ordinal))
+                errorCode.StartsWith("ocr.", StringComparison.Ordinal) ||
+                errorCode.StartsWith("overlay.", StringComparison.Ordinal))
                 ? "RuntimeDiagnosticCategoryPipeline" :
             errorCode.StartsWith("performance.", StringComparison.Ordinal)
                 ? "RuntimeDiagnosticCategoryPerformance" :
@@ -62,6 +63,7 @@ public static class RuntimeDiagnosticPresenter
             "pipeline.translationFailed" => "RuntimeDiagnosticTranslationFailed",
             "pipeline.speechFailed" => "RuntimeDiagnosticSpeechFailed",
             "ocr.visionFallback.failed" => "RuntimeDiagnosticVisionFallbackFailed",
+            "overlay.backgroundRestoreFailed" or "overlay.capturedBackgroundUnavailable" => "RuntimeDiagnosticBackgroundRestoreFailed",
             "engine.runtime.restarting" => "RuntimeDiagnosticEngineRestarting",
             "engine.runtime.restartFailed" => "RuntimeDiagnosticEngineRestartFailed",
             "engine.runtime.stopTeardownFailed" => "RuntimeDiagnosticEngineStopTeardownFailed",
@@ -92,6 +94,7 @@ public static class RuntimeDiagnosticPresenter
         "RuntimeDiagnosticTranslationFailed",
         "RuntimeDiagnosticSpeechFailed",
         "RuntimeDiagnosticVisionFallbackFailed",
+        "RuntimeDiagnosticBackgroundRestoreFailed",
         "RuntimeDiagnosticTranslationLineCountMismatch",
         "RuntimeDiagnosticTranslationIncompleteBatch",
         "RuntimeDiagnosticTranslationInvalidBatch",

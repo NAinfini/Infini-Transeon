@@ -1,7 +1,6 @@
 using InfiniTranseon.App.Presentation;
 using InfiniTranseon.App.Presentation.Fakes;
 using InfiniTranseon.App.Presentation.Services;
-using InfiniTranseon.App.Presentation.ViewModels;
 using InfiniTranseon.App.Controls;
 using InfiniTranseon.Core.Privacy;
 using InfiniTranseon.Core.Profiles;
@@ -50,9 +49,9 @@ public sealed class RealServiceIntegrationTests
         try
         {
             var profiles = new ProfileRepository(options.DatabasePath);
-            ProfileDocument profile = ProfileDocumentData.WithGlossary(
+            ProfileDocument profile = ProfileGlossary.With(
                 ProfileDocument.Create("Game", "en", "zh-Hans"),
-                [new GlossaryEntry("Sword", "旧术语", "Profile", true, true, "")]);
+                [new ProfileGlossaryEntry("Sword", "旧术语", "Profile", true, true, "")]);
             await profiles.SaveAsync(profile, ct);
             var history = new RealHistoryService(options, profiles,
                 new FakeSettingsService(), new FakeRuntimeControlService());
@@ -64,10 +63,9 @@ public sealed class RealServiceIntegrationTests
                 GlossaryProcessor.ComputeVersion(ProfileDocumentData.ReadTranslationGlossary(document)));
 
             Assert.Equal("手动纠正", (await store.FindAsync(Scope(profile), item.SourceText, ct))?.Corrected);
-            var glossary = new RealGlossaryService(profiles);
-            glossary.SelectProfile(profile.ProfileId);
-            await glossary.AddOrUpdateAsync(
-                new GlossaryEntry("Sword", "新术语", "Profile", true, true, ""), "Sword", ct);
+            var glossary = new RealGlossaryService(profiles, new FakeRuntimeControlService());
+            await glossary.UpsertAsync(profile.ProfileId,
+                new ProfileGlossaryEntry("Sword", "新术语", "Profile", true, true, ""), "Sword", ct);
             ProfileDocument changed = (await profiles.LoadAsync(profile.ProfileId, ct))!;
             Assert.Null(await store.FindAsync(Scope(changed), item.SourceText, ct));
             await history.SaveCorrectionAsync(item, "新纠正", ct);
@@ -932,7 +930,7 @@ public sealed class RealServiceIntegrationTests
     }
 
     [Fact]
-    public async Task Glossary_entry_persists_into_active_profile_and_survives_reopen()
+    public async Task Glossary_edits_persist_across_reopen_and_rename_replaces_the_original_term()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         string root = NewTempRoot();
@@ -940,120 +938,23 @@ public sealed class RealServiceIntegrationTests
         try
         {
             var profiles = new RealProfileService(new ProfileRepository(options.DatabasePath), new FakeCaptureProbe(), TestResourceText.Lookup, options.DatabasePath);
-            await profiles.SaveAsync(NewDraft(), ct);
+            Guid profileId = await profiles.SaveAsync(NewDraft(), ct);
 
-            var glossary = new RealGlossaryService(new ProfileRepository(options.DatabasePath));
-            var entry = new GlossaryEntry("term-src", "term-dst", "Profile", CaseSensitive: false, Protected: true, "item");
-            await glossary.AddOrUpdateAsync(entry, replacingSourceTerm: null, ct);
+            var glossary = new RealGlossaryService(new ProfileRepository(options.DatabasePath), new FakeRuntimeControlService());
+            await glossary.UpsertAsync(profileId,
+                new ProfileGlossaryEntry("old-src", "old-dst", "Profile", false, false, ""), null, ct);
+            await glossary.UpsertAsync(profileId,
+                new ProfileGlossaryEntry("new-src", "new-dst", "Profile", false, true, "renamed"), "old-src", ct);
 
-            var reopened = new RealGlossaryService(new ProfileRepository(options.DatabasePath));
-            GlossarySnapshot snapshot = await reopened.GetEntriesAsync(ct);
-            Assert.True(snapshot.HasActiveProfile);
-            Assert.Contains(snapshot.Entries, e => e.SourceTerm == "term-src" && e.Protected);
-
-            await reopened.RemoveAsync("term-src", ct);
-            Assert.DoesNotContain((await reopened.GetEntriesAsync(ct)).Entries, e => e.SourceTerm == "term-src");
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
-    }
-
-    // Covers the Glossary inline-edit rename path (spec 5.7): editing a row calls AddOrUpdateAsync with
-    // replacingSourceTerm set to the original source term, so the old entry is actually removed instead
-    // of leaving a duplicate behind (the audited "only delete-then-readd" defect).
-    [Fact]
-    public async Task Glossary_rename_via_replacingSourceTerm_removes_the_original_term()
-    {
-        CancellationToken ct = TestContext.Current.CancellationToken;
-        string root = NewTempRoot();
-        var options = new AppDataOptions(root);
-        try
-        {
-            var profiles = new RealProfileService(new ProfileRepository(options.DatabasePath), new FakeCaptureProbe(), TestResourceText.Lookup, options.DatabasePath);
-            await profiles.SaveAsync(NewDraft(), ct);
-
-            var glossary = new RealGlossaryService(new ProfileRepository(options.DatabasePath));
-            var original = new GlossaryEntry("old-src", "old-dst", "Profile", CaseSensitive: false, Protected: false, "");
-            await glossary.AddOrUpdateAsync(original, replacingSourceTerm: null, ct);
-
-            var renamed = new GlossaryEntry("new-src", "new-dst", "Profile", CaseSensitive: false, Protected: true, "renamed");
-            await glossary.AddOrUpdateAsync(renamed, replacingSourceTerm: "old-src", ct);
-
-            GlossarySnapshot snapshot = await glossary.GetEntriesAsync(ct);
-            Assert.DoesNotContain(snapshot.Entries, e => e.SourceTerm == "old-src");
-            GlossaryEntry kept = Assert.Single(snapshot.Entries, e => e.SourceTerm == "new-src");
-            Assert.Equal("new-dst", kept.TargetTerm);
+            var reopened = new RealGlossaryService(new ProfileRepository(options.DatabasePath), new FakeRuntimeControlService());
+            GlossaryState state = await reopened.GetAsync(profileId, ct);
+            ProfileGlossaryEntry kept = Assert.Single(state.Entries);
+            Assert.Equal("new-src", kept.Source);
+            Assert.Equal("new-dst", kept.Target);
             Assert.True(kept.Protected);
 
-            var reopened = new RealGlossaryService(new ProfileRepository(options.DatabasePath));
-            GlossarySnapshot afterReopen = await reopened.GetEntriesAsync(ct);
-            Assert.Single(afterReopen.Entries);
-            Assert.DoesNotContain(afterReopen.Entries, e => e.SourceTerm == "old-src");
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
-    }
-
-    [Fact]
-    public async Task Glossary_edit_without_a_profile_fails_loudly()
-    {
-        CancellationToken ct = TestContext.Current.CancellationToken;
-        string root = NewTempRoot();
-        var options = new AppDataOptions(root);
-        try
-        {
-            var glossary = new RealGlossaryService(new ProfileRepository(options.DatabasePath));
-            var entry = new GlossaryEntry("x", "y", "Profile", CaseSensitive: false, Protected: false, "");
-
-            await Assert.ThrowsAsync<InvalidOperationException>(
-                () => glossary.AddOrUpdateAsync(entry, replacingSourceTerm: null, ct));
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
-    }
-
-    [Fact]
-    public async Task Style_prompt_versions_persist_and_active_version_changes()
-    {
-        CancellationToken ct = TestContext.Current.CancellationToken;
-        string root = NewTempRoot();
-        var options = new AppDataOptions(root);
-        try
-        {
-            var profiles = new RealProfileService(
-                new ProfileRepository(options.DatabasePath), new FakeCaptureProbe(), TestResourceText.Lookup,
-                options.DatabasePath);
-            Guid profileId = await profiles.SaveAsync(NewDraft(), ct);
-            var glossary = new RealGlossaryService(
-                new ProfileRepository(options.DatabasePath));
-            glossary.SelectProfile(profileId);
-
-            await glossary.SaveStylePromptVersionAsync(
-                "Natural",
-                "Use short, natural game dialogue.",
-                ct);
-            await glossary.SaveStylePromptVersionAsync(
-                "Literal",
-                "Prefer literal terminology.",
-                ct);
-            GlossarySnapshot snapshot = await glossary.GetEntriesAsync(ct);
-            Assert.Equal(2, snapshot.ActiveStylePromptVersion);
-            Assert.Equal(2, snapshot.StylePromptVersions.Count);
-
-            await glossary.ActivateStylePromptVersionAsync(1, ct);
-            GlossarySnapshot reopened = await new RealGlossaryService(
-                    new ProfileRepository(options.DatabasePath))
-                .GetEntriesAsync(ct);
-            Assert.Equal(1, reopened.ActiveStylePromptVersion);
-            Assert.Equal(
-                "Use short, natural game dialogue.",
-                reopened.StylePromptVersions.Single(item => item.Version == 1).Template);
+            Assert.Empty((await reopened.RemoveAsync(profileId, "new-src", ct)).Entries);
+            await Assert.ThrowsAsync<KeyNotFoundException>(() => reopened.GetAsync(Guid.NewGuid(), ct));
         }
         finally
         {
@@ -1177,83 +1078,6 @@ public sealed class RealServiceIntegrationTests
     }
 
     [Fact]
-    public async Task Profile_center_reports_empty_state_on_fresh_database()
-    {
-        CancellationToken ct = TestContext.Current.CancellationToken;
-        string root = NewTempRoot();
-        var options = new AppDataOptions(root);
-        try
-        {
-            var service = new RealProfileService(new ProfileRepository(options.DatabasePath), new FakeCaptureProbe(), TestResourceText.Lookup, options.DatabasePath);
-            var viewModel = new ProfileCenterViewModel(service);
-
-            await viewModel.InitializeAsync(ct);
-
-            Assert.False(viewModel.HasError);
-            Assert.Empty(viewModel.Profiles);
-            Assert.True(viewModel.IsEmpty);
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
-    }
-
-    [Fact]
-    public async Task Glossary_reports_no_active_profile_on_fresh_database()
-    {
-        CancellationToken ct = TestContext.Current.CancellationToken;
-        string root = NewTempRoot();
-        var options = new AppDataOptions(root);
-        try
-        {
-            var viewModel = new GlossaryViewModel(new RealGlossaryService(new ProfileRepository(options.DatabasePath)));
-
-            await viewModel.InitializeAsync(ct);
-
-            Assert.False(viewModel.HasError);
-            Assert.False(viewModel.HasActiveProfile);
-            Assert.True(viewModel.NoActiveProfile);
-            Assert.Empty(viewModel.Entries);
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
-    }
-
-    [Fact]
-    public async Task Setup_wizard_saves_a_profile_built_from_the_selected_target_and_regions()
-    {
-        CancellationToken ct = TestContext.Current.CancellationToken;
-        var spy = new SpyProfileService();
-        var wizard = new SetupWizardViewModel(
-            new FakeCaptureProbe(), new FakeOcrProbe(), new FakeTranslationProbe(),
-            new FakeSettingsService(), new FakeSecretReferenceService(), spy);
-        await wizard.InitializeAsync(ct);
-
-        wizard.ProfileName = "My profile";
-        CaptureProbeTarget secondTarget = wizard.Targets[1];
-        wizard.SetSelectedTargets([wizard.Targets[0], secondTarget]);
-        wizard.AddRegion("HUD", RegionPriorityLevel.P1);
-        Assert.True(wizard.CanSave);
-
-        await wizard.SaveCommand.ExecuteAsync(null);
-
-        Assert.False(wizard.HasError);
-        Assert.NotEqual(Guid.Empty, wizard.SavedProfileId);
-        Assert.NotNull(spy.LastSaved);
-        Assert.Equal("My profile", spy.LastSaved!.Name);
-        // The profile is named after its first capture target; the wizard previews the one the user
-        // checked last, so the two are deliberately not the same target here.
-        Assert.Equal(wizard.SelectedTargets[0].DisplayName, spy.LastSaved.TargetName);
-        Assert.Equal(2, spy.LastSaved.EffectiveCaptureTargets.Count);
-        Assert.Contains(spy.LastSaved.EffectiveCaptureTargets,
-            target => target.Name == secondTarget.DisplayName);
-        Assert.Contains(spy.LastSaved.Regions, region => region.Name == "HUD");
-    }
-
-    [Fact]
     public async Task Secret_reference_service_round_trips_through_credential_store_with_test_prefix()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
@@ -1329,41 +1153,5 @@ public sealed class RealServiceIntegrationTests
 
         await service.ClearSecretAsync(providerId, firstReference, ct);
         Assert.False(await service.HasSecretAsync(providerId, ct));
-    }
-
-    private sealed class SpyProfileService : IProfileService
-    {
-        public ProfileEditModel? LastSaved { get; private set; }
-
-        public Task<IReadOnlyList<ProfileCard>> GetProfilesAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<ProfileCard>>([]);
-
-        public Task<ProfileEditModel?> LoadForEditAsync(Guid profileId, CancellationToken cancellationToken = default) =>
-            Task.FromResult<ProfileEditModel?>(null);
-
-        public Task<IReadOnlyList<string>> GetRequiredProviderIdsAsync(
-            Guid profileId,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<string>>([]);
-
-        public Task<Guid> SaveAsync(ProfileEditModel profile, CancellationToken cancellationToken = default)
-        {
-            LastSaved = profile;
-            return Task.FromResult(Guid.NewGuid());
-        }
-
-        public Task DeleteAsync(Guid profileId, CancellationToken cancellationToken = default) =>
-            Task.CompletedTask;
-
-        public Task ExportAsync(
-            Guid profileId,
-            Stream destination,
-            CancellationToken cancellationToken = default) =>
-            Task.CompletedTask;
-
-        public Task<Guid> ImportAsync(
-            Stream source,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult(Guid.NewGuid());
     }
 }

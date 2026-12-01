@@ -423,6 +423,7 @@ internal static class BuiltInProviderSpecs
             CanOverrideEndpoint = true,
             CanOverrideModel = true,
             CanOverrideReasoningEffort = true,
+            AcceptsImageInput = true,
             IsCustom = isCustom,
         };
         CatalogCredential credential = AssertSingleCredential(catalog) with

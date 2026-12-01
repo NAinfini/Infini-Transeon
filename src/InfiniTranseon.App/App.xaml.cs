@@ -4,8 +4,6 @@ using InfiniTranseon.App.Deployment;
 using InfiniTranseon.App.Hotkeys;
 using InfiniTranseon.App.Presentation;
 using InfiniTranseon.App.Presentation.Services;
-using InfiniTranseon.App.State;
-using InfiniTranseon.App.Theme;
 using InfiniTranseon.Core.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
@@ -15,7 +13,6 @@ namespace InfiniTranseon.App;
 public partial class App : Application
 {
     private Window? _window;
-    private static bool _replacingShell;
 
     public App()
     {
@@ -40,74 +37,14 @@ public partial class App : Application
     /// process start.
     ///
     /// The override only governs resource contexts created after it changes, so the cached loader is
-    /// discarded here as well. Strings that XAML resolved through <c>x:Uid</c> are fixed in the
-    /// element tree that loaded them; <see cref="ReloadShellForLanguageChangeAsync"/> rebuilds that
-    /// tree.
+    /// discarded here as well. The web UI localizes itself; this keeps service-produced text (provider
+    /// states, activity messages, the tray menu) in the same language.
     /// </summary>
     internal static void ApplyUiLanguage(string language)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(language);
         Microsoft.Windows.Globalization.ApplicationLanguages.PrimaryLanguageOverride = language;
         Localization.AppStrings.Reload();
-    }
-
-    /// <summary>
-    /// Rebuilds the main window so every <c>x:Uid</c> re-resolves in the language now in effect.
-    ///
-    /// XAML applies <c>x:Uid</c> strings when an element tree is loaded and never revisits them, so
-    /// the navigation labels and page content of an open shell keep their original language however
-    /// the resource context changes. Replacing the window is the only way to re-run that step. The
-    /// service provider, runtime and view models are untouched: they are singletons the new shell
-    /// resolves exactly as the old one did, so an unsaved workbench draft survives the swap.
-    /// </summary>
-    internal static async Task ReloadShellForLanguageChangeAsync()
-    {
-        // Read live rather than reusing a launch-time snapshot: hotkeys the user edited since startup
-        // would otherwise be silently reverted to what they were when the process began.
-        ApplicationSettings settings = await Services
-            .GetRequiredService<ISettingsService>()
-            .GetSettingsAsync();
-
-        if (MainWindow is not Shell.AppShell current)
-        {
-            return;
-        }
-
-        if (Current is not App application)
-        {
-            return;
-        }
-
-        Windows.Graphics.PointInt32 position = current.AppWindow.Position;
-        Windows.Graphics.SizeInt32 size = current.AppWindow.Size;
-        AppNavigationRequest route = current.DescribeCurrentRoute();
-
-        Shell.AppShell replacement;
-        _replacingShell = true;
-        try
-        {
-            current.CloseForShellReplacement();
-            replacement = new Shell.AppShell();
-            application.AttachShell(replacement, settings);
-        }
-        finally
-        {
-            _replacingShell = false;
-        }
-
-        replacement.AppWindow.Move(position);
-        replacement.AppWindow.Resize(size);
-        replacement.Activate();
-
-        var navigation = Services.GetRequiredService<AppNavigationState>();
-        if (route.IsWorkspace)
-        {
-            navigation.NavigateToProfile(route.ProfileId, route.WorkspaceSection!.Value);
-        }
-        else if (route.GlobalDestination is GlobalDestination destination)
-        {
-            navigation.Navigate(destination);
-        }
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -175,9 +112,8 @@ public partial class App : Application
                 .GetSettingsAsync()
                 .GetAwaiter()
                 .GetResult();
-            // Applied before the shell exists so the first frame already resolves resources in the
-            // stored language. Without this the language setting persisted and displayed correctly
-            // while never changing a single string.
+            // Applied before the window exists so service text and the tray menu resolve in the
+            // stored language from the first frame.
             ApplyUiLanguage(settings.UiLanguage);
         }
         catch (Exception exception)
@@ -187,22 +123,16 @@ public partial class App : Application
             return;
         }
 
-        Shell.AppShell shell;
+        Shell.MainWindow window;
         try
         {
-            shell = new Shell.AppShell();
-        }
-        catch (Exception exception)
-        {
-            ShowCompositionError(exception);
-            return;
-        }
-        try
-        {
-            AttachShell(shell, settings);
-            shell.Activate();
-            shell.ApplyActivationRoute(Program.LaunchActivation);
-            _ = CheckForUpdatesAfterLaunchAsync();
+            window = new Shell.MainWindow(
+                Services,
+                Services.GetRequiredService<Bridge.AppBridgeServices>(),
+                DisplayVersion(ReleaseUpdateComposition.CurrentApplicationVersion()));
+            AttachWindow(window, settings);
+            window.Activate();
+            ApplyActivationRoute(window, Program.LaunchActivation);
         }
         catch (Exception exception)
         {
@@ -210,29 +140,21 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// Makes <paramref name="shell"/> the live main window: hotkeys, theme, and the single graceful
-    /// shutdown path. Runs for the launch shell and again for the one that replaces it on a language
-    /// change, so the two can never drift apart.
-    /// </summary>
-    private void AttachShell(Shell.AppShell shell, ApplicationSettings settings)
-    {
-        _window = shell;
-        MainWindow = shell;
+    private static string DisplayVersion(Version version) =>
+        version.Build >= 0 ? $"{version.Major}.{version.Minor}.{version.Build}" : $"{version.Major}.{version.Minor}";
 
-        // The service owns a message-only window and holds the process-wide RegisterHotKey claims, so
-        // a second one attaching while the first is alive loses every gesture to its own predecessor:
-        // Apply would report "conflict" for each binding. Ownership transfers with the shell.
-        GlobalHotkeys?.Dispose();
-        GlobalHotkeys = null;
-        HotkeyInitializationError = null;
+    /// <summary>Makes <paramref name="window"/> the live main window: hotkeys and the single graceful shutdown path.</summary>
+    private void AttachWindow(Shell.MainWindow window, ApplicationSettings settings)
+    {
+        _window = window;
+        MainWindow = window;
 
         try
         {
             GlobalHotkeys = new GlobalHotkeyService(
                 Services.GetRequiredService<IRuntimeControlService>(),
                 Services.GetRequiredService<AppStatusLog>());
-            GlobalHotkeys.Initialize(shell.DispatcherQueue);
+            GlobalHotkeys.Initialize(window.DispatcherQueue);
             GlobalHotkeys.Apply(settings.EffectiveHotkeys);
         }
         catch (Exception exception)
@@ -252,17 +174,10 @@ public partial class App : Application
             GlobalHotkeys = null;
         }
 
-        // AppShell cancels ordinary close requests and hides to the notification area. This handler
-        // therefore runs only for an explicit Exit action and remains the single graceful shutdown
-        // path for the runtime and service provider — except when the shell is being replaced, where
-        // tearing the provider down would take the application with it.
-        shell.Closed += async (_, _) =>
+        // The window hides to the notification area on an ordinary close, so this runs only for an
+        // explicit exit and is the single graceful shutdown path for the runtime and service provider.
+        window.Closed += async (_, _) =>
         {
-            if (_replacingShell)
-            {
-                return;
-            }
-
             GlobalHotkeys?.Dispose();
             GlobalHotkeys = null;
             var runtime = Services.GetRequiredService<IRuntimeControlService>();
@@ -290,19 +205,35 @@ public partial class App : Application
                 {
                     disposableServices.Dispose();
                 }
+                Exit();
             }
         };
+    }
 
-        ThemeMode mode = settings.Theme switch
+    /// <summary>
+    /// Applies a deep link (protocol or command line): raise the window and open the requested
+    /// profile in the page, starting it when the link asked for that. A malformed link is reported
+    /// as an error event rather than being treated as a plain launch.
+    /// </summary>
+    private static void ApplyActivationRoute(Shell.MainWindow window, AppActivationParseResult activation)
+    {
+        if (activation.Status == AppActivationParseStatus.None)
         {
-            UiThemePreference.Light => ThemeMode.Light,
-            UiThemePreference.Dark => ThemeMode.Dark,
-            _ => ThemeMode.System,
-        };
-        if (shell.Content is FrameworkElement root)
-        {
-            ThemeService.Instance.Apply(mode, root);
+            return;
         }
+
+        window.ShowAndActivate();
+        if (activation.Status == AppActivationParseStatus.Invalid ||
+            activation.Route is not AppActivationRoute route)
+        {
+            RecordActivationEvent(
+                "app.activation.rejected",
+                StatusEventSeverity.Error,
+                activation.ErrorCode ?? "activation.unknown");
+            return;
+        }
+
+        window.OpenProfile(route.ProfileId, route.StartRequested);
     }
 
     /// <summary>
@@ -312,7 +243,7 @@ public partial class App : Application
     /// </summary>
     internal static void HandleActivation(AppActivationParseResult activation)
     {
-        if (MainWindow is not Shell.AppShell shell)
+        if (MainWindow is not Shell.MainWindow window)
         {
             // The recovery window is showing: there is no shell to route into. Recorded rather than
             // dropped so the lost deep link is visible in the activity feed.
@@ -323,7 +254,7 @@ public partial class App : Application
             return;
         }
 
-        shell.DispatcherQueue.TryEnqueue(() => shell.ApplyActivationRoute(activation));
+        window.DispatcherQueue.TryEnqueue(() => ApplyActivationRoute(window, activation));
     }
 
     /// <summary>
@@ -382,13 +313,4 @@ public partial class App : Application
             // last reporting path when the local data directory itself is unavailable.
         }
     }
-
-    private static async Task CheckForUpdatesAfterLaunchAsync()
-    {
-        IAppUpdateService updates = Services.GetRequiredService<IAppUpdateService>();
-        await updates.CheckAsync(
-            explicitUserAction: false,
-            mainUiVisible: true);
-    }
-
 }

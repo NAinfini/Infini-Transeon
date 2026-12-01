@@ -1,65 +1,32 @@
+using InfiniTranseon.App.Bridge;
 using InfiniTranseon.App.Composition;
-using InfiniTranseon.App.Presentation;
 using InfiniTranseon.App.Presentation.Services;
-using InfiniTranseon.App.Presentation.ViewModels;
-using InfiniTranseon.App.State;
-using InfiniTranseon.Contracts.Probes;
 using InfiniTranseon.Contracts.Runtime;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace InfiniTranseon.App.Tests;
 
-public sealed class BootstrapTests
+public sealed class BootstrapTests : IDisposable
 {
-    private static ServiceProvider Build() => PresentationComposition.Build();
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "it-bootstrap-" + Guid.NewGuid().ToString("N"));
 
-    public static TheoryData<Type> PresentationServiceTypes { get; } = new(
-        typeof(IProfileService),
-        typeof(IRuntimeControlService),
-        typeof(IHistoryService),
-        typeof(IDiagnosticsService),
-        typeof(IGlossaryService),
-        typeof(ISettingsService),
-        typeof(IAppUpdateService),
-        typeof(ISecretReferenceService),
-        typeof(RuntimeCapabilitiesService),
-        typeof(ICaptureProbe),
-        typeof(IOcrProbe),
-        typeof(ITranslationProbe),
-        typeof(IOverlayPreviewRenderer),
-        typeof(RuntimeStateStore));
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+            Directory.Delete(_root, recursive: true);
+    }
 
-    public static TheoryData<Type> ViewModelTypes { get; } = new(
-        typeof(ProfileCenterViewModel),
-        typeof(RunningTargetsViewModel),
-        typeof(HistoryViewModel),
-        typeof(DiagnosticsViewModel),
-        typeof(GlossaryViewModel),
-        typeof(ServicesModelsViewModel),
-        typeof(SettingsViewModel),
-        typeof(SetupWizardViewModel));
+    private ServiceProvider Build() => PresentationComposition.BuildReal(new AppDataOptions(_root), key => key);
 
+    /// <summary>
+    /// The production graph is all real implementations: it must validate and hand the UI bridge
+    /// every service it maps onto, so a missing registration fails here instead of at startup.
+    /// </summary>
     [Fact]
-    public void Composition_builds_and_validates()
+    public void Production_composition_supplies_the_bridge()
     {
         using ServiceProvider provider = Build();
-        Assert.NotNull(provider);
-    }
-
-    [Theory]
-    [MemberData(nameof(PresentationServiceTypes))]
-    public void Every_presentation_service_resolves(Type serviceType)
-    {
-        using ServiceProvider provider = Build();
-        Assert.NotNull(provider.GetRequiredService(serviceType));
-    }
-
-    [Theory]
-    [MemberData(nameof(ViewModelTypes))]
-    public void Every_view_model_resolves(Type viewModelType)
-    {
-        using ServiceProvider provider = Build();
-        Assert.NotNull(provider.GetRequiredService(viewModelType));
+        Assert.NotNull(provider.GetRequiredService<AppBridgeServices>());
     }
 
     [Fact]

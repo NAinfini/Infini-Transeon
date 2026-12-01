@@ -61,6 +61,9 @@ public sealed record CatalogProvider(
 
     public bool CanOverrideReasoningEffort { get; init; }
 
+    /// <summary>The adapter sends images to its model, so it can serve as a vision OCR fallback.</summary>
+    public bool AcceptsImageInput { get; init; }
+
     public CatalogProvider(
         string id,
         string displayName,

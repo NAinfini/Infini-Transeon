@@ -29,6 +29,41 @@
     <ProjectReference Include="..\InfiniTranseon.Contracts\InfiniTranseon.Contracts.csproj" />
     <ProjectReference Include="..\InfiniTranseon.Core\InfiniTranseon.Core.csproj" />
   </ItemGroup>
+  <!--
+    The UI is the web app in src/InfiniTranseon.Web (TypeScript + Vite). It is built here so that
+    `dotnet build` / `dotnet publish` always produce a complete application: `npm ci` runs when the
+    lock file changed, `npm run build` when any web source changed, and dist/ is copied to web/ next
+    to the executable (served by WebView2 from a virtual host).
+  -->
+  <PropertyGroup>
+    <WebUiRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\InfiniTranseon.Web'))\</WebUiRoot>
+    <WebUiDist>$(WebUiRoot)dist\</WebUiDist>
+  </PropertyGroup>
+  <Target
+    Name="InstallWebUiPackages"
+    Inputs="$(WebUiRoot)package-lock.json"
+    Outputs="$(WebUiRoot)node_modules\.package-lock.json">
+    <Exec Command="npm ci --no-audit --no-fund" WorkingDirectory="$(WebUiRoot)" />
+  </Target>
+  <Target
+    Name="BuildWebUi"
+    DependsOnTargets="InstallWebUiPackages"
+    BeforeTargets="AssignTargetPaths"
+    Inputs="@(WebUiSource)"
+    Outputs="$(WebUiDist)index.html">
+    <Exec Command="npm run build" WorkingDirectory="$(WebUiRoot)" />
+    <Touch Files="$(WebUiDist)index.html" />
+  </Target>
+  <Target Name="IncludeWebUiOutput" AfterTargets="BuildWebUi" BeforeTargets="AssignTargetPaths">
+    <Error Condition="!Exists('$(WebUiDist)index.html')" Text="The web UI build produced no $(WebUiDist)index.html." />
+    <ItemGroup>
+      <WebUiOutput Include="$(WebUiDist)**\*" />
+      <Content Include="@(WebUiOutput)" Link="web\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+  <ItemGroup>
+    <WebUiSource Include="$(WebUiRoot)src\**\*;$(WebUiRoot)index.html;$(WebUiRoot)package.json;$(WebUiRoot)package-lock.json;$(WebUiRoot)vite.config.ts;$(WebUiRoot)tsconfig*.json" />
+  </ItemGroup>
   <Target Name="GenerateUnpackagedPri" AfterTargets="Build" Condition="'$(WindowsPackageType)' == 'None'">
     <Error
       Condition="!Exists('$(MakePriExeFullPath)')"

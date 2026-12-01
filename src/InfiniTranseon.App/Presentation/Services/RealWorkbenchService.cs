@@ -280,7 +280,7 @@ public sealed class RealWorkbenchService : IWorkbenchService
                     Mode = Parse(region.OverlayMode, OverlayMode.Replace),
                     BackgroundMode = Parse(
                         region.OverlayBackgroundMode,
-                        OverlayBackgroundMode.AutomaticContrastBlur),
+                        OverlayBackgroundMode.Restore),
                     BackgroundColor = EmptyToNull(region.BackgroundColor),
                     TextColor = EmptyToNull(region.TextColor),
                     Opacity = region.OverlayOpacity,

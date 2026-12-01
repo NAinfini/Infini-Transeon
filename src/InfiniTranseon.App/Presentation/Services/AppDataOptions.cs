@@ -20,6 +20,9 @@ public sealed record AppDataOptions(string RootDirectory)
     // Metadata-only local crash reports. No dump or upload endpoint is created by default.
     public string CrashReportDirectory => Path.Combine(RootDirectory, "crash-reports");
 
+    /// <summary>App-only UI preferences (see <see cref="UiPreferencesStore"/>).</summary>
+    public string UiPreferencesPath => Path.Combine(RootDirectory, "ui-preferences.json");
+
     // Verified update installers and the monotonic signed release sequence state.
     public string UpdateDownloadDirectory => Path.Combine(RootDirectory, "updates");
 

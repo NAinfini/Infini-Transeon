@@ -249,6 +249,7 @@ public sealed class RealSettingsService : ISettingsService
                 CanOverrideReasoningEffort = provider.CanOverrideReasoningEffort,
                 IsReasoningEffortOverridden =
                     settings.EffectiveProviderReasoningEfforts.ContainsKey(provider.Id),
+                AcceptsImageInput = provider.AcceptsImageInput,
                 Credentials = credentialFields,
             });
         }

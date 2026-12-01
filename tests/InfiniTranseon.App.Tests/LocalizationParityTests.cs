@@ -80,43 +80,6 @@ public sealed class LocalizationParityTests
         Assert.True(empties.Count == 0, $"Empty value(s) in {culture}: [{string.Join(", ", empties)}].");
     }
 
-    // The workspace breadcrumb resolves section labels by resource name at runtime rather than by
-    // x:Uid, so a renamed or dropped key would silently render an empty crumb instead of failing.
-    [Theory]
-    [InlineData(BaseCulture)]
-    [InlineData(TargetCulture)]
-    public void Breadcrumb_section_labels_exist(string culture)
-    {
-        string[] required =
-        [
-            "NavWorkspaceOverview.Content",
-            "NavWorkspaceCapture.Content",
-            "NavWorkspaceChannels.Content",
-            "NavWorkspaceOverlay.Content",
-            "NavWorkspaceLanguage.Content",
-            "NavWorkspaceHistory.Content",
-        ];
-        IReadOnlyDictionary<string, string> resources = LoadResources(culture);
-        List<string> missing = [.. required.Where(key => !resources.ContainsKey(key))];
-
-        Assert.True(missing.Count == 0, $"Missing in {culture}: [{string.Join(", ", missing)}].");
-    }
-
-    [Theory]
-    [InlineData(BaseCulture)]
-    [InlineData(TargetCulture)]
-    public void Every_hotkey_enum_value_has_a_localized_label(string culture)
-    {
-        IReadOnlyDictionary<string, string> resources = LoadResources(culture);
-        IEnumerable<string> required = Enum.GetValues<AppHotkeyAction>()
-            .Select(action => $"HotkeyAction_{action}")
-            .Concat(Enum.GetValues<AppHotkeyScope>()
-                .Select(scope => $"HotkeyScope_{scope}"));
-        List<string> missing = [.. required.Where(key => !resources.ContainsKey(key))];
-
-        Assert.True(missing.Count == 0, $"Missing hotkey label(s) in {culture}: [{string.Join(", ", missing)}].");
-    }
-
     // Code-side lookups are resolved by MRT, which addresses a property-style resw name
     // ("SetupStep1Caption.Text") as a path with '/'. The dotted spelling that works in x:Uid markup
     // raises NAMED_RESOURCE_NOT_FOUND at runtime, and it did: the setup wizard threw the moment it

@@ -1,7 +1,5 @@
 using InfiniTranseon.App.Presentation;
-using InfiniTranseon.App.Presentation.Fakes;
 using InfiniTranseon.App.Presentation.Services;
-using InfiniTranseon.App.Presentation.ViewModels;
 using InfiniTranseon.App.State;
 using InfiniTranseon.Contracts.Probes;
 using InfiniTranseon.Core.Ocr;
@@ -15,66 +13,19 @@ using Microsoft.Extensions.DependencyInjection;
 namespace InfiniTranseon.App.Composition;
 
 /// <summary>
-/// Composition root for the control application. Registration is kept free of WinUI types so the same
-/// graph is exercised by unit tests. View models are shared across both compositions; production
-/// startup wires the real backend-integrated services (<see cref="AddRealPresentationServices"/>)
-/// while tests and design-time tooling use fakes (<see cref="AddFakePresentationServices"/>).
+/// Composition root for the control application. Registration is kept free of WinUI types so the
+/// graph is exercised by unit tests. Production registers only real implementations; the test
+/// project supplies its own doubles.
 /// </summary>
 public static class PresentationComposition
 {
-    /// <summary>
-    /// View models, runtime state, capabilities, and replaceable default registrations. Production
-    /// composition replaces every runtime/probe double below with its real implementation.
-    /// </summary>
-    public static IServiceCollection AddPresentationViewModels(this IServiceCollection services)
+    /// <summary>Runtime state shared by the real services.</summary>
+    public static IServiceCollection AddRuntimeState(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
-
         services.AddSingleton<RuntimeCapabilitiesService>();
-
-        // Deterministic doubles for the runtime seams; the real graph overrides every one of these
-        // with the EngineHost-backed implementations in AddRealPresentationServices.
-        services.AddSingleton<IRuntimeControlService, FakeRuntimeControlService>();
-        services.AddSingleton<ICaptureProbe, FakeCaptureProbe>();
-        services.AddSingleton<IStillFrameProbe, FakeStillFrameProbe>();
-        services.AddSingleton<IOcrProbe, FakeOcrProbe>();
-        services.AddSingleton<ITranslationProbe, FakeTranslationProbe>();
-        services.AddSingleton<IOverlayPreviewRenderer, FakeOverlayPreviewRenderer>();
-
         services.AddSingleton<RuntimeStateStore>();
         services.AddSingleton<RuntimeEventHub>();
-        services.AddSingleton<AppNavigationState>();
-
-        services.AddTransient<ProfileCenterViewModel>();
-        services.AddTransient<RunningTargetsViewModel>();
-        services.AddTransient<HistoryViewModel>();
-        services.AddTransient<DiagnosticsViewModel>();
-        services.AddTransient<GlossaryViewModel>();
-        services.AddTransient<ServicesModelsViewModel>();
-        services.AddTransient<SettingsViewModel>();
-        services.AddTransient<SetupWizardViewModel>();
-        // One workspace, one draft: capture, channels, overlay and language all edit the same profile.
-        // A transient registration gave every section its own view model, so section switches silently
-        // dropped unsaved edits and the unsaved-changes guard could never observe them.
-        services.AddSingleton<WorkbenchViewModel>();
-
-        return services;
-    }
-
-    /// <summary>Deterministic in-memory content services for unit tests and design-time.</summary>
-    public static IServiceCollection AddFakePresentationServices(this IServiceCollection services)
-    {
-        ArgumentNullException.ThrowIfNull(services);
-
-        services.AddSingleton<IProfileService, FakeProfileService>();
-        services.AddSingleton<IWorkbenchService, FakeWorkbenchService>();
-        services.AddSingleton<IHistoryService, FakeHistoryService>();
-        services.AddSingleton<IDiagnosticsService, FakeDiagnosticsService>();
-        services.AddSingleton<IGlossaryService, FakeGlossaryService>();
-        services.AddSingleton<ISettingsService, FakeSettingsService>();
-        services.AddSingleton<IAppUpdateService, FakeAppUpdateService>();
-        services.AddSingleton<ISecretReferenceService, FakeSecretReferenceService>();
-
         return services;
     }
 
@@ -161,6 +112,35 @@ public static class PresentationComposition
             provider.GetRequiredService<ISettingsService>(),
             provider.GetRequiredService<IRuntimeControlService>()));
         services.AddSingleton<IDiagnosticsService>(_ => new RealDiagnosticsService(options));
+        services.AddSingleton(provider => new UiPreferencesStore(
+            options.UiPreferencesPath,
+            failureType => provider.GetRequiredService<AppStatusLog>().Record(new Core.Diagnostics.StatusEvent(
+                DateTimeOffset.UtcNow,
+                "app.webui",
+                "webui.preferences.unreadable",
+                "status.app.webui",
+                Core.Diagnostics.StatusEventSeverity.Warning,
+                new Dictionary<string, Core.Diagnostics.StatusArgument>
+                {
+                    ["failureType"] = Core.Diagnostics.StatusArgument.Id(failureType),
+                }))));
+        services.AddSingleton(provider => new Bridge.AppBridgeServices(
+            provider.GetRequiredService<ISettingsService>(),
+            provider.GetRequiredService<UiPreferencesStore>(),
+            provider.GetRequiredService<ICaptureProbe>(),
+            provider.GetRequiredService<IStillFrameProbe>(),
+            provider.GetRequiredService<ISecretReferenceService>(),
+            provider.GetRequiredService<ITranslationProbe>(),
+            provider.GetRequiredService<IProfileService>(),
+            provider.GetRequiredService<IWorkbenchService>(),
+            provider.GetRequiredService<IRuntimeControlService>(),
+            provider.GetRequiredService<IHistoryService>(),
+            provider.GetRequiredService<IGlossaryService>(),
+            provider.GetRequiredService<IDiagnosticsService>(),
+            provider.GetRequiredService<RuntimeEventHub>(),
+            provider.GetRequiredService<IAppUpdateService>(),
+            provider.GetRequiredService<CustomRestAdapterStore>(),
+            text));
         services.AddSingleton<IGlossaryService>(provider => new RealGlossaryService(
             provider.GetRequiredService<ProfileRepository>(),
             provider.GetRequiredService<IRuntimeControlService>()));
@@ -221,19 +201,6 @@ public static class PresentationComposition
         return services;
     }
 
-    /// <summary>Builds the fake-backed graph used by unit tests and design-time.</summary>
-    public static ServiceProvider Build()
-    {
-        ServiceCollection services = new();
-        services.AddPresentationViewModels();
-        services.AddFakePresentationServices();
-        return services.BuildServiceProvider(new ServiceProviderOptions
-        {
-            ValidateOnBuild = true,
-            ValidateScopes = true,
-        });
-    }
-
     /// <summary>
     /// Builds the real graph used at startup. Any registration or construction failure (including a
     /// database that cannot be opened) propagates so the caller can open a local recovery window.
@@ -243,7 +210,7 @@ public static class PresentationComposition
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(text);
         ServiceCollection services = new();
-        services.AddPresentationViewModels();
+        services.AddRuntimeState();
         services.AddRealPresentationServices(options, text);
         return services.BuildServiceProvider(new ServiceProviderOptions
         {

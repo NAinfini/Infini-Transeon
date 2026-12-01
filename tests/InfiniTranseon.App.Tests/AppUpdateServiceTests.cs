@@ -66,6 +66,43 @@ public sealed class AppUpdateServiceTests
         }
     }
 
+    /// <summary>
+    /// Startup prompt: an available update is offered once; "Not now" downloads nothing, and
+    /// "Update now" downloads through the verified path and reports the installer ready.
+    /// </summary>
+    [Fact]
+    public async Task StartupPromptOffersAnAvailableUpdateAndDownloadsOnlyAfterYes()
+    {
+        string root = CreateTemporaryDirectory();
+        try
+        {
+            foreach (bool accept in new[] { false, true })
+            {
+                var core = new StubReleaseUpdateClient(Encoding.UTF8.GetBytes("signed msi fixture"));
+                var service = new RealAppUpdateService(
+                    core,
+                    new StubSettingsService(strictOffline: false),
+                    new StoppedRuntimeControlService(),
+                    new AppDataOptions(Path.Combine(root, accept.ToString())),
+                    new Version(1, 0, 0));
+                var dialog = new ScriptedUpdateDialog(accept);
+
+                StartupUpdateResult result = await new StartupUpdatePrompt(service)
+                    .RunAsync(dialog, TestContext.Current.CancellationToken);
+
+                Assert.Equal(["2.0.0"], dialog.Asked);
+                Assert.Equal(accept ? 1 : 0, core.DownloadCount);
+                Assert.Equal(
+                    accept ? StartupUpdateOutcome.ReadyToInstall : StartupUpdateOutcome.Declined,
+                    result.Outcome);
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task OfflineModeIsVisibleAndNeverContactsGitHub()
     {
@@ -286,5 +323,16 @@ public sealed class AppUpdateServiceTests
             Task.CompletedTask;
         public Task RequestManualOcrAsync(CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
+    }
+
+    private sealed class ScriptedUpdateDialog(bool accept) : IStartupUpdateDialog
+    {
+        public List<string?> Asked { get; } = [];
+
+        public Task<bool> AskAsync(AppUpdateSnapshot update)
+        {
+            Asked.Add(update.AvailableVersion);
+            return Task.FromResult(accept);
+        }
     }
 }

@@ -338,6 +338,7 @@ public sealed record ProviderRow(
     public ModelReasoningEffort? ReasoningEffort { get; set; }
     public bool CanOverrideReasoningEffort { get; set; }
     public bool IsReasoningEffortOverridden { get; set; }
+    public bool AcceptsImageInput { get; set; }
     public IReadOnlyList<ProviderCredentialField> Credentials { get; set; } = [];
     public bool CanConfigure =>
         Credentials.Count > 0 || RequiresEndpoint || DefaultEndpoint is not null ||

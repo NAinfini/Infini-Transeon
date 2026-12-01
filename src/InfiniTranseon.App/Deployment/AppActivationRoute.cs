@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using InfiniTranseon.App.State;
 
 namespace InfiniTranseon.App.Deployment;
 
@@ -15,6 +14,20 @@ public enum AppActivationParseStatus
 
     /// <summary>Routing information was supplied but is malformed. Never treated as <see cref="None"/>.</summary>
     Invalid,
+}
+
+/// <summary>
+/// Profile page a deep link names. Existing shortcuts carry it, so it is still parsed and validated;
+/// the web UI opens the profile itself and treats the section as a hint it does not need.
+/// </summary>
+public enum WorkspaceSection
+{
+    Overview,
+    Capture,
+    Channels,
+    Overlay,
+    Language,
+    History,
 }
 
 /// <summary>Resolved deep-link target: which profile workspace to open and whether to start it.</summary>
