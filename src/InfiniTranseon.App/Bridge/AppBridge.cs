@@ -1020,7 +1020,8 @@ public sealed class AppBridge : IStartupUpdateDialog
             runtime.IsOverlayVisible,
             active && _activeProfileId != Guid.Empty ? _activeProfileId.ToString() : null,
             active ? runtime.GetRunningTargets().FirstOrDefault()?.ProfileName ?? _activeProfileName : null,
-            errorCode);
+            errorCode,
+            phase == "running" && runtime.IsTargetClosed);
     }
 
     private void PublishRuntimeState() => _host.Post(BridgeDispatcher.Event("runtime.state", RuntimeState()));

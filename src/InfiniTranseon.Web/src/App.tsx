@@ -97,8 +97,9 @@ export function App() {
 
 function TopBar({ view, onView, runtime }: { view: View; onView: (view: View) => void; runtime: RuntimeState }) {
   const t = useT();
-  const phase = runtime.phase === 'running' && runtime.paused ? 'paused' : runtime.phase;
-  const tone = phase === 'running' ? 'ok' : phase === 'faulted' ? 'bad' : phase === 'paused' ? 'warn' : '';
+  const phase =
+    runtime.phase !== 'running' ? runtime.phase : runtime.targetClosed ? 'targetClosed' : runtime.paused ? 'paused' : 'running';
+  const tone = phase === 'running' ? 'ok' : phase === 'faulted' ? 'bad' : phase === 'paused' || phase === 'targetClosed' ? 'warn' : '';
   return (
     <header className="topbar">
       <div className="brand">

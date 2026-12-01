@@ -692,33 +692,35 @@ function Running() {
   };
 
   const transitioning = runtime.phase !== 'running';
+  const closed = runtime.targetClosed;
+  const idle = transitioning || closed;
   return (
     <section className="card running" data-testid="running-panel" aria-live="polite">
-      <div className={`pulse ${runtime.paused || transitioning ? 'paused' : ''}`}>
-        {runtime.paused ? Icon.pause : transitioning ? <Spinner /> : Icon.translate}
+      <div className={`pulse ${runtime.paused || idle ? 'paused' : ''}`}>
+        {runtime.paused || closed ? Icon.pause : transitioning ? <Spinner /> : Icon.translate}
       </div>
       <div style={{ display: 'grid', gap: 8 }}>
-        <h1>{t('running.title', { name: runtime.profileName ?? '' })}</h1>
-        <p className="muted hint">{t('running.hint')}</p>
+        <h1>{t(closed ? 'running.closedTitle' : 'running.title', { name: runtime.profileName ?? '' })}</h1>
+        <p className="muted hint">{t(closed ? 'running.closedHint' : 'running.hint')}</p>
       </div>
       <div className="actions">
         <button
           className="btn"
-          disabled={busy || transitioning}
+          disabled={busy || idle}
           onClick={() => act(() => call('runtime.setPaused', { paused: !runtime.paused }))}
         >
           {runtime.paused ? t('running.resume') : t('running.pause')}
         </button>
         <button
           className="btn"
-          disabled={busy || transitioning}
+          disabled={busy || idle}
           onClick={() => act(() => call('runtime.setOverlayVisible', { visible: !runtime.overlayVisible }))}
         >
           {runtime.overlayVisible ? t('running.hideOverlay') : t('running.showOverlay')}
         </button>
         <button
           className="btn"
-          disabled={busy || transitioning}
+          disabled={busy || idle}
           title={t('running.translateNowHint')}
           onClick={() => act(() => call('runtime.translateNow', {}))}
         >

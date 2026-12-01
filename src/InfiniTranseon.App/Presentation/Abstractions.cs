@@ -202,6 +202,10 @@ public interface IRuntimeControlService
 
     bool IsOverlayVisible { get; }
 
+    // True while the engine runs but every window of the running profile has closed, so nothing
+    // is captured until the user stops and starts the profile again.
+    bool IsTargetClosed => false;
+
     event EventHandler<EngineRuntimeStatusChange>? StatusChanged;
 
     // Raised whenever the running capture-target set or its user-visible control state changes.

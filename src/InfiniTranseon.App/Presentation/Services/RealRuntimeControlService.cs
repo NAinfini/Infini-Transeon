@@ -87,6 +87,8 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
     private EngineRuntimeStatusChange? _lastChange;
     private readonly HashSet<Guid> _pausedProfileTargets = [];
     private readonly HashSet<Guid> _hiddenProfileTargets = [];
+    // Engine lifecycle events arrive off the UI thread; guarded by its own lock.
+    private readonly HashSet<TargetInstanceId> _closedTargets = [];
     private bool _isPaused;
     private bool _isOverlayVisible = true;
 
@@ -188,6 +190,17 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
     public bool IsPaused => _isPaused;
 
     public bool IsOverlayVisible => _isOverlayVisible;
+
+    public bool IsTargetClosed
+    {
+        get
+        {
+            RuntimeProfileBinding? binding = _activeBinding;
+            if (_engine is null || binding is null || binding.Targets.Count == 0) return false;
+            lock (_closedTargets)
+                return binding.Targets.All(target => _closedTargets.Contains(target.TargetInstanceId));
+        }
+    }
 
     public event EventHandler<EngineRuntimeStatusChange>? StatusChanged;
 
@@ -1052,6 +1065,7 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
         _activeCustomProviderIds.Clear();
         _isPaused = false;
         _isOverlayVisible = true;
+        lock (_closedTargets) _closedTargets.Clear();
         if (!preserveControlState)
         {
             _pausedProfileTargets.Clear();
@@ -1110,7 +1124,10 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
     {
         TargetLifecycleEvent lifecycle = target.Lifecycle;
         if (lifecycle.Target.State == TargetLifecycleState.Closed)
+        {
             _eventHub.RemoveTranslationProgress(lifecycle.Target.TargetInstanceId);
+            lock (_closedTargets) _closedTargets.Add(lifecycle.Target.TargetInstanceId);
+        }
         _statusLog?.Record(new StatusEvent(
             lifecycle.OccurredAtUtc,
             "runtime.capture",

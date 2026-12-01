@@ -332,7 +332,14 @@ public sealed class RealRuntimeControlServiceTests : IDisposable
             await service.RequestManualOcrAsync(ct);
             Assert.Equal(1, engine.ManualOcrRequests);
 
+            // A closed game window leaves the engine running with nothing to capture; the UI
+            // must hear about it instead of still reporting a live translation.
+            Assert.False(service.IsTargetClosed);
+            engine.RaiseTargetClosed(bound);
+            Assert.True(service.IsTargetClosed);
+
             await service.StopAsync(ct);
+            Assert.False(service.IsTargetClosed);
             Assert.Equal(EngineRuntimeStatus.Stopped, service.Status);
             Assert.Empty(service.GetRunningTargets());
             Assert.True(engine.Disposed);
@@ -1074,6 +1081,20 @@ public sealed class RealRuntimeControlServiceTests : IDisposable
             Disposed = true;
             return ValueTask.CompletedTask;
         }
+
+        /// <summary>Test seam: reports the target's window as closed, as the engine does.</summary>
+        public void RaiseTargetClosed(RuntimeTargetBinding target) =>
+            TargetsChanged?.Invoke(this, new EngineTargetSnapshotEvent(new TargetLifecycleEvent(
+                new TargetSnapshot(
+                    target.TargetInstanceId,
+                    new CaptureTargetId(target.ProfileTarget.TargetId),
+                    TargetLifecycleState.Closed,
+                    target.TargetPixelWidth,
+                    target.TargetPixelHeight,
+                    96),
+                LifecycleSequence: 2,
+                DateTimeOffset.UtcNow,
+                ErrorCode: null)));
 
         /// <summary>Test seam: raises OcrResultReceived exactly as the real engine would.</summary>
         public void RaiseOcrResult(EngineOcrResultEvent ocrEvent) =>

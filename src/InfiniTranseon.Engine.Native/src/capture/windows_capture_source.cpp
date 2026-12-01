@@ -84,6 +84,13 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
     frame_callback on_frame;
     lifecycle_callback on_lifecycle;
     std::shared_ptr<frame_lease> latest_lease;
+    // Windows only delivers a frame when the window repaints, so a static screen sends nothing
+    // after its last change. The newest frame refused for lack of demand or copy admission is
+    // therefore kept, and the last delivered frame is offered again while demanded; otherwise a
+    // change that arrived between OCR passes, or the re-observation that confirms it, would wait
+    // for an unrelated repaint.
+    Direct3D11CaptureFrame parked{nullptr};
+    std::shared_ptr<captured_frame> last_output;
     std::mutex gate;
     std::mutex watch_gate;
     std::condition_variable watch_changed;
@@ -112,23 +119,60 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
     // Minimising or closing a window stops its frames, so neither state can be inferred from the
     // frame path: the transition the caller needs to hear about is exactly the one that silences
     // the only signal. Window state therefore has its own observer, and the frame path reports
-    // nothing about it.
-    void watch_window() noexcept {
+    // nothing about it. The same tick re-offers frames while no new one arrives.
+    void watch() noexcept {
         capture_lifecycle reported = capture_lifecycle::running;
         while (is_running.load()) {
-            const capture_lifecycle current = IsWindow(descriptor.window) == FALSE
-                ? capture_lifecycle::closed
-                : (IsIconic(descriptor.window) != FALSE
-                    ? capture_lifecycle::minimized
-                    : capture_lifecycle::running);
-            if (current != reported) {
-                reported = current;
-                notify_lifecycle(current);
+            if (descriptor.kind == capture_source_kind::window) {
+                const capture_lifecycle current = IsWindow(descriptor.window) == FALSE
+                    ? capture_lifecycle::closed
+                    : (IsIconic(descriptor.window) != FALSE
+                        ? capture_lifecycle::minimized
+                        : capture_lifecycle::running);
+                if (current != reported) {
+                    reported = current;
+                    notify_lifecycle(current);
+                }
+                if (current == capture_lifecycle::closed) return;
             }
-            if (current == capture_lifecycle::closed) return;
+            if (reported == capture_lifecycle::running) offer_again();
             std::unique_lock lock(watch_gate);
-            watch_changed.wait_for(lock, std::chrono::milliseconds{200},
+            watch_changed.wait_for(lock, capture_copy_admission::interval,
                 [this] { return !is_running.load(); });
+        }
+    }
+
+    [[nodiscard]] bool demanded() {
+        demand_callback demand;
+        { std::scoped_lock lock(gate); demand = needs_frame; }
+        return demand && demand();
+    }
+
+    void park(Direct3D11CaptureFrame frame) {
+        Direct3D11CaptureFrame replaced{nullptr};
+        {
+            std::scoped_lock lock(gate);
+            replaced = std::exchange(parked, std::move(frame));
+        }
+        if (replaced) replaced.Close();
+    }
+
+    void offer_again() noexcept {
+        Direct3D11CaptureFrame frame{nullptr};
+        std::shared_ptr<captured_frame> last;
+        {
+            std::scoped_lock lock(gate);
+            frame = std::exchange(parked, nullptr);
+            last = last_output;
+        }
+        if (frame) {
+            offer(std::move(frame));
+            return;
+        }
+        try {
+            if (last && demanded()) emit_frame(std::move(last));
+        } catch (...) {
+            notify_lifecycle(capture_lifecycle::unsupported);
         }
     }
 
@@ -143,11 +187,27 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
     }
 
     void frame_arrived(Direct3D11CaptureFramePool const& sender) noexcept {
-        bool copy_acquired = false;
         try {
             if (!is_running.load()) return;
             Direct3D11CaptureFrame frame = sender.TryGetNextFrame();
-            if (!frame) return;
+            if (frame) offer(std::move(frame));
+        } catch (const winrt::hresult_error& error) {
+            notify_lifecycle(error.code() == DXGI_ERROR_DEVICE_REMOVED ||
+                error.code() == DXGI_ERROR_DEVICE_RESET
+                ? capture_lifecycle::device_lost
+                : capture_lifecycle::unsupported);
+        } catch (...) {
+            notify_lifecycle(capture_lifecycle::unsupported);
+        }
+    }
+
+    void offer(Direct3D11CaptureFrame frame) noexcept {
+        bool copy_acquired = false;
+        try {
+            if (!is_running.load()) {
+                frame.Close();
+                return;
+            }
             const auto size = frame.ContentSize();
             if (size.Width <= 0 || size.Height <= 0) {
                 frame.Close();
@@ -158,15 +218,19 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
                 return;
             }
             if (size.Width == pool_size.Width && size.Height == pool_size.Height) {
-                demand_callback demand;
-                { std::scoped_lock lock(gate); demand = needs_frame; }
-                if (!demand || !demand()) { frame.Close(); return; }
+                if (!demanded()) {
+                    park(std::move(frame));
+                    return;
+                }
+                Direct3D11CaptureFrame superseded{nullptr};
                 {
                     std::scoped_lock lock(gate);
                     copy_acquired = copy_admission.try_acquire(std::chrono::steady_clock::now());
+                    if (copy_acquired) superseded = std::exchange(parked, nullptr);
                 }
+                if (superseded) superseded.Close();
                 if (!copy_acquired) {
-                    frame.Close();
+                    park(std::move(frame));
                     return;
                 }
             }
@@ -180,6 +244,13 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
             };
             if (size.Width != pool_size.Width || size.Height != pool_size.Height) {
                 recreating.store(true);
+                Direct3D11CaptureFrame stale{nullptr};
+                {
+                    std::scoped_lock lock(gate);
+                    stale = std::exchange(parked, nullptr);
+                    last_output.reset();
+                }
+                if (stale) stale.Close();
                 auto resize_lease = std::make_shared<frame_lease>(identity, [owned_frame = frame]() mutable {
                     owned_frame.Close();
                 });
@@ -287,6 +358,7 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
                     {
                         std::scoped_lock lock(state->gate);
                         replaced = std::exchange(state->latest_lease, output_lease);
+                        state->last_output = output;
                     }
                     if (replaced) replaced->release_root();
                     if (dpi != std::exchange(state->last_dpi, dpi))
@@ -368,8 +440,7 @@ void windows_capture_source::start(frame_callback on_frame, lifecycle_callback o
         impl_->notify_lifecycle(border_required
             ? capture_lifecycle::border_required
             : capture_lifecycle::running);
-        if (impl_->descriptor.kind == capture_source_kind::window)
-            impl_->watcher = std::thread([state = impl_] { state->watch_window(); });
+        impl_->watcher = std::thread([state = impl_] { state->watch(); });
     } catch (...) {
         stop();
         throw;
@@ -388,6 +459,13 @@ void windows_capture_source::stop() noexcept {
         else
             impl_->watcher.join();
     }
+    Direct3D11CaptureFrame parked{nullptr};
+    {
+        std::scoped_lock lock(impl_->gate);
+        parked = std::exchange(impl_->parked, nullptr);
+        impl_->last_output.reset();
+    }
+    try { if (parked) parked.Close(); } catch (...) { }
     if (!impl_->session && !impl_->frame_pool && !impl_->item) return;
     try {
         if (impl_->frame_pool && impl_->frame_arrived_token.value != 0)
