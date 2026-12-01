@@ -404,7 +404,7 @@ function StepArea(props: {
           )}
         </div>
         <div className="region-side">
-          {props.mode === 'draw' ? (
+          {props.mode === 'draw' && (
             <>
               <p className="subtle">{t('step2.drawHint')}</p>
               {props.rects.length > 0 ? (
@@ -421,8 +421,6 @@ function StepArea(props: {
                 <div className="notice">{t('step2.noAreas')}</div>
               )}
             </>
-          ) : (
-            <p className="subtle">{t('step2.hint')}</p>
           )}
           <div className="toggle-card">
             <Check
