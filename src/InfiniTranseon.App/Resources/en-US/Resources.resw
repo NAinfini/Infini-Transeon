@@ -833,6 +833,8 @@
   <data name="RuntimeDiagnosticChannelsInvalid" xml:space="preserve"><value>A region has no usable translation channel. Check its channels.</value></data>
   <data name="RuntimeDiagnosticOverlayFailed" xml:space="preserve"><value>The overlay could not be updated; what you see on screen may be out of date</value></data>
   <data name="RuntimeDiagnosticTranslationFailed" xml:space="preserve"><value>Translation failed for one region. Check the provider and its key.</value></data>
+  <data name="RuntimeDiagnosticSpeechFailed" xml:space="preserve"><value>Reading the translation aloud failed. Check that a Windows voice for the target language is installed.</value></data>
+  <data name="RuntimeDiagnosticVisionFallbackFailed" xml:space="preserve"><value>The vision model could not read a region the OCR missed. Check the chosen provider and its key.</value></data>
   <data name="RuntimeDiagnosticEngineRestarting" xml:space="preserve"><value>The engine stopped unexpectedly and is restarting</value></data>
   <data name="RuntimeDiagnosticEngineRestartFailed" xml:space="preserve"><value>The engine could not be restarted. Stop and start the profile again.</value></data>
   <data name="RuntimeDiagnosticEngineStopTeardownFailed" xml:space="preserve"><value>The engine stopped, but not every resource was released cleanly</value></data>

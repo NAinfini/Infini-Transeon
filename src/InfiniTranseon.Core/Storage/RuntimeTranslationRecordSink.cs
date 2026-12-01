@@ -3,20 +3,13 @@ using InfiniTranseon.Core.Runtime;
 
 namespace InfiniTranseon.Core.Storage;
 
-public sealed class RuntimeTranslationRecordSink :
-    IRuntimeTranslationRecordSink,
-    IRuntimeTranslationSessionSink
+public sealed class RuntimeTranslationRecordSink : IRuntimeTranslationRecordSink
 {
-    private readonly RecentTranslationBuffer _recent;
     private readonly HistoryRepository _history;
 
-    public RuntimeTranslationRecordSink(
-        RecentTranslationBuffer recent,
-        HistoryRepository history)
+    public RuntimeTranslationRecordSink(HistoryRepository history)
     {
-        ArgumentNullException.ThrowIfNull(recent);
         ArgumentNullException.ThrowIfNull(history);
-        _recent = recent;
         _history = history;
     }
 
@@ -35,20 +28,6 @@ public sealed class RuntimeTranslationRecordSink :
         TranslationOutput[] terminal = outputs
             .Where(output => output.StreamCompleted || output.TerminalErrorCode is not null)
             .ToArray();
-        string[] latestTranslations = terminal
-            .Where(output => output.StreamCompleted && output.TerminalErrorCode is null)
-            .GroupBy(output => output.ChannelId)
-            .Select(group => group.OrderByDescending(output => output.StageIndex)
-                .ThenByDescending(output => output.Attempt)
-                .ThenByDescending(output => output.ExecutionToken.StreamSequence)
-                .First().Text)
-            .Where(text => text.Length > 0)
-            .ToArray();
-        _recent.Add(profileId, new RecentTranslationEntry(
-            source.SourceEventId.Value,
-            source.SourceText,
-            latestTranslations,
-            source.CapturedAtUtc));
         var history = new HistoryRecord(
             profileId,
             source.SourceEventId.Value,
@@ -67,6 +46,4 @@ public sealed class RuntimeTranslationRecordSink :
             regionName);
         await _history.SaveAsync(history, cancellationToken).ConfigureAwait(false);
     }
-
-    public void ProfileStopped(Guid profileId) => _recent.Clear(profileId);
 }

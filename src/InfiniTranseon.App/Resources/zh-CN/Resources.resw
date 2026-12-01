@@ -833,6 +833,8 @@
   <data name="RuntimeDiagnosticChannelsInvalid" xml:space="preserve"><value>某个区域没有可用的翻译通道,请检查该区域的通道设置。</value></data>
   <data name="RuntimeDiagnosticOverlayFailed" xml:space="preserve"><value>叠加层未能刷新,屏幕上显示的内容可能已过期</value></data>
   <data name="RuntimeDiagnosticTranslationFailed" xml:space="preserve"><value>某个区域翻译失败,请检查服务商及其密钥。</value></data>
+  <data name="RuntimeDiagnosticSpeechFailed" xml:space="preserve"><value>朗读译文失败,请确认已安装目标语言的 Windows 语音。</value></data>
+  <data name="RuntimeDiagnosticVisionFallbackFailed" xml:space="preserve"><value>视觉模型未能读取 OCR 漏掉的区域,请检查所选服务商及其密钥。</value></data>
   <data name="RuntimeDiagnosticEngineRestarting" xml:space="preserve"><value>引擎意外停止,正在重启</value></data>
   <data name="RuntimeDiagnosticEngineRestartFailed" xml:space="preserve"><value>引擎重启失败,请停止后重新启动该档案。</value></data>
   <data name="RuntimeDiagnosticEngineStopTeardownFailed" xml:space="preserve"><value>引擎已停止,但部分资源未能干净释放</value></data>

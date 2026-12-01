@@ -1,5 +1,4 @@
 ﻿using InfiniTranseon.App.Controls;
-using CommunityToolkit.Mvvm.ComponentModel;
 using InfiniTranseon.Contracts.Translation;
 using InfiniTranseon.Contracts.Runtime;
 using InfiniTranseon.Core.Profiles;
@@ -68,18 +67,6 @@ public sealed record ProfileCard(
     public string TargetProbeKind { get; set; } = TargetProbeKind;
 }
 
-public sealed record HomeActivityItem(
-    DateTimeOffset OccurredAtUtc,
-    string Title,
-    string Detail,
-    StatusSeverity Severity)
-{
-    public DateTimeOffset OccurredAtUtc { get; set; } = OccurredAtUtc;
-    public string Title { get; set; } = Title;
-    public string Detail { get; set; } = Detail;
-    public StatusSeverity Severity { get; set; } = Severity;
-}
-
 public enum RegionPriorityLevel
 {
     P0,
@@ -106,7 +93,8 @@ public sealed record ProfileRegionDraft(
     double Y = 0,
     double Width = 1,
     double Height = 1,
-    RegionContextRole ContextRole = RegionContextRole.None);
+    RegionContextRole ContextRole = RegionContextRole.None,
+    RegionTriggerMode TriggerMode = RegionTriggerMode.Continuous);
 
 public sealed record ProfileCaptureTargetDraft(
     Guid TargetId,
@@ -226,7 +214,11 @@ public sealed record WorkbenchRegionDraft(
     double OutlineWidth = 1,
     int OverlayMaximumHeight = 0,
     bool OverlayAutomaticShrink = true,
-    bool OverlayNoScrollOverflow = true);
+    bool OverlayNoScrollOverflow = true,
+    RegionTriggerMode TriggerMode = RegionTriggerMode.Continuous,
+    bool VisionFallbackEnabled = false,
+    string VisionFallbackProviderId = "",
+    double VisionFallbackMinimumConfidence = 0.6);
 
 public sealed record WorkbenchTargetDraft(
     Guid TargetId,
@@ -250,7 +242,11 @@ public sealed record WorkbenchProfileDraft(
     int RecentLineCount,
     IReadOnlyList<WorkbenchTargetDraft> Targets,
     IReadOnlyList<WorkbenchTranslationGroupDraft>? TranslationGroups = null,
-    Guid ActiveTranslationGroupId = default)
+    Guid ActiveTranslationGroupId = default,
+    bool SpeechEnabled = false,
+    string SpeechVoiceId = "",
+    bool HistoryEnabled = false,
+    int HistoryPanelEntryCount = 8)
 {
     public IReadOnlyList<WorkbenchTranslationGroupDraft> EffectiveTranslationGroups =>
         TranslationGroups is { Count: > 0 }
@@ -258,29 +254,9 @@ public sealed record WorkbenchProfileDraft(
             : [new(ProfileDocument.DefaultTranslationGroupId, "Default")];
 }
 
-// Glossary snapshot for the active profile. Carries the entries plus enough context for the page to
-// render an intentional empty state when no profile exists yet.
-public sealed record GlossarySnapshot(
-    Guid ActiveProfileId,
-    string ActiveProfileName,
-    IReadOnlyList<GlossaryEntry> Entries,
-    IReadOnlyList<StylePromptVersion> StylePromptVersions,
-    int ActiveStylePromptVersion)
-{
-    public bool HasActiveProfile => ActiveProfileId != Guid.Empty;
-
-    public static GlossarySnapshot Empty { get; } =
-        new(Guid.Empty, string.Empty, [], [], 0);
-}
-
-public sealed record StylePromptVersion(
-    int Version,
-    string Name,
-    string Template,
-    DateTimeOffset CreatedAt)
-{
-    public string DisplayName => $"v{Version} — {Name}";
-}
+public sealed record GlossaryState(
+    IReadOnlyList<ProfileGlossaryEntry> Entries,
+    IReadOnlyList<GlossarySuggestion> PendingSuggestions);
 
 public sealed record RunningTarget(
     string ProfileName,
@@ -314,22 +290,6 @@ public sealed record HistoryEvent(
     public string ProfileName { get; set; } = ProfileName;
     public DateTimeOffset CapturedAtUtc { get; set; }
 }
-
-// Pure classification for the history date-grouping headers (spec 5.8: Today / Yesterday / specific
-// dates). Kept as a plain enum plus the group's own DateOnly so label text — which is localized and
-// therefore belongs to the page layer, not this WinUI-free model — can be resolved from either without
-// re-deriving "today" a second time.
-public enum HistoryDateGroupKind
-{
-    Today,
-    Yesterday,
-    Earlier,
-}
-
-public sealed record HistoryDateGroup(
-    HistoryDateGroupKind Kind,
-    DateOnly Date,
-    IReadOnlyList<HistoryEvent> Items);
 
 public sealed record ChannelResult(
     string ChannelLabel,
@@ -398,56 +358,6 @@ public sealed record ProviderCredentialField(
     public bool IsPresent { get; set; } = IsPresent;
 }
 
-public sealed partial class HotkeyEditorRow : ObservableObject
-{
-    public HotkeyEditorRow(AppHotkeyBinding binding)
-    {
-        Action = binding.Action;
-        Scope = binding.Scope;
-        Gesture = binding.Gesture;
-        Enabled = binding.Enabled;
-        SpecificTargets = binding.EffectiveSpecificTargets.ToArray();
-    }
-
-    public AppHotkeyAction Action { get; }
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanChooseSpecificTargets))]
-    public partial AppHotkeyScope Scope { get; set; }
-
-    [ObservableProperty]
-    public partial IReadOnlyList<AppHotkeyTargetReference> SpecificTargets { get; set; }
-
-    [ObservableProperty]
-    public partial string ActionText { get; set; } = string.Empty;
-
-    [ObservableProperty]
-    public partial string ScopeText { get; set; } = string.Empty;
-
-    [ObservableProperty]
-    public partial string Gesture { get; set; }
-
-    [ObservableProperty]
-    public partial bool Enabled { get; set; }
-
-    [ObservableProperty]
-    public partial string StatusText { get; set; } = string.Empty;
-
-    public bool IsScopeFixed => Action == AppHotkeyAction.EmergencyStop;
-
-    public bool IsComingSoon => Action == AppHotkeyAction.RetranslateCurrent;
-
-    public bool CanEdit => !IsComingSoon;
-
-    public bool CanChangeScope => CanEdit && !IsScopeFixed;
-
-    public bool CanChooseSpecificTargets =>
-        CanEdit && Scope == AppHotkeyScope.SpecificTargetGroup;
-
-    public AppHotkeyBinding ToBinding() => HotkeyBindingRules.Normalize(
-        new(Action, Gesture, Enabled, Scope, SpecificTargets));
-}
-
 /// <summary>
 /// One persisted status-log entry, still in the log's own machine vocabulary. Localization is the
 /// page's job because the resource loader follows the user's language, and the log does not: pre-
@@ -461,22 +371,6 @@ public sealed record DiagnosticEvent(
     string ErrorCode,
     string MessageKey,
     StatusSeverity Severity);
-
-public sealed record GlossaryEntry(
-    string SourceTerm,
-    string TargetTerm,
-    string Scope,
-    bool CaseSensitive,
-    bool Protected,
-    string Notes)
-{
-    public string SourceTerm { get; set; } = SourceTerm;
-    public string TargetTerm { get; set; } = TargetTerm;
-    public string Scope { get; set; } = Scope;
-    public bool CaseSensitive { get; set; } = CaseSensitive;
-    public bool Protected { get; set; } = Protected;
-    public string Notes { get; set; } = Notes;
-}
 
 // Handle to a secret held by the OS credential store. The UI never receives the value.
 public sealed record SecretReference(

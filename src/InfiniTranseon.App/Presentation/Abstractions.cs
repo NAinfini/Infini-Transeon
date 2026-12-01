@@ -1,5 +1,6 @@
 using InfiniTranseon.Contracts.Runtime;
 using InfiniTranseon.Contracts.Translation;
+using InfiniTranseon.Core.Profiles;
 
 namespace InfiniTranseon.App.Presentation;
 
@@ -49,7 +50,7 @@ public sealed record ApplicationSettings(
     IReadOnlyDictionary<string, ModelReasoningEffort>? ProviderReasoningEfforts = null)
 {
     public IReadOnlyList<AppHotkeyBinding> EffectiveHotkeys =>
-        Hotkeys ?? HotkeyDefaults.Create();
+        HotkeyDefaults.Complete(Hotkeys);
 
     public IReadOnlyDictionary<string, string> EffectiveProviderEndpoints =>
         ProviderEndpoints ?? new Dictionary<string, string>(StringComparer.Ordinal);
@@ -219,6 +220,21 @@ public interface IRuntimeControlService
 
     Task RequestManualOcrAsync(CancellationToken cancellationToken = default);
 
+    // Clears the held results of on-hotkey regions.
+    Task DismissOnDemandAsync(CancellationToken cancellationToken = default);
+
+    // Shows or hides the in-game history panel; returns whether it is now shown.
+    Task<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken = default);
+
+    // Reads the last spoken translation aloud again; false when nothing was spoken yet.
+    Task<bool> ReplaySpeechAsync(CancellationToken cancellationToken = default);
+
+    // Source text the running profile translated this session, newest first; empty when the
+    // profile is not running.
+    Task<IReadOnlyList<string>> GetRecentSourceTextAsync(
+        Guid profileId,
+        CancellationToken cancellationToken = default);
+
     Task<RuntimeScopedControlResult> TogglePausedAsync(
         RuntimeTargetSelection selection,
         CancellationToken cancellationToken = default) =>
@@ -294,32 +310,30 @@ public interface IDiagnosticsService
     Task<IReadOnlyList<DiagnosticEvent>> GetEventsAsync(CancellationToken cancellationToken = default);
 }
 
-// The glossary is stored inside the active profile document; edits persist through the profile
-// repository. AddOrUpdate keys on SourceTerm; replacingSourceTerm names the entry being renamed.
+// The glossary and its pending name suggestions live in the profile document; every change is
+// saved and re-applied to a running runtime.
 public interface IGlossaryService
 {
-    void SelectProfile(Guid profileId);
+    Task<GlossaryState> GetAsync(Guid profileId, CancellationToken cancellationToken = default);
 
-    Task<GlossarySnapshot> GetEntriesAsync(CancellationToken cancellationToken = default);
-
-    Task AddOrUpdateAsync(
-        GlossaryEntry entry,
-        string? replacingSourceTerm,
+    Task<GlossaryState> UpsertAsync(
+        Guid profileId,
+        ProfileGlossaryEntry entry,
+        string? replacingSource,
         CancellationToken cancellationToken = default);
 
-    Task RemoveAsync(string sourceTerm, CancellationToken cancellationToken = default);
+    Task<GlossaryState> RemoveAsync(Guid profileId, string source, CancellationToken cancellationToken = default);
 
-    Task ImportAsync(
-        IReadOnlyList<GlossaryEntry> entries,
+    Task<GlossaryState> SuggestAsync(Guid profileId, CancellationToken cancellationToken = default);
+
+    Task<GlossaryState> AcceptSuggestionAsync(
+        Guid profileId,
+        ProfileGlossaryEntry entry,
         CancellationToken cancellationToken = default);
 
-    Task SaveStylePromptVersionAsync(
-        string name,
-        string template,
-        CancellationToken cancellationToken = default);
-
-    Task ActivateStylePromptVersionAsync(
-        int version,
+    Task<GlossaryState> RejectSuggestionAsync(
+        Guid profileId,
+        string source,
         CancellationToken cancellationToken = default);
 }
 

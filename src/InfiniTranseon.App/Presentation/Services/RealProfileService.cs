@@ -250,6 +250,7 @@ public sealed class RealProfileService : IProfileService, IProfileTargetDirector
                     Bounds = bounds,
                     Priority = ProfilePresentationMapper.Priority(region.Priority),
                     ContextRole = ProfilePresentationMapper.ContextRole(region.ContextRole),
+                    TriggerMode = region.TriggerMode,
                     Ocr = preserved?.Ocr ?? new ProfileOcrSettings
                     {
                         RecognitionLanguage = edit.SourceLanguage,
@@ -273,6 +274,7 @@ public sealed class RealProfileService : IProfileService, IProfileTargetDirector
                 {
                     Priority = ProfilePresentationMapper.Priority(region.Priority),
                     ContextRole = ProfilePresentationMapper.ContextRole(region.ContextRole),
+                    TriggerMode = region.TriggerMode,
                     Ocr = new ProfileOcrSettings
                     {
                         RecognitionLanguage = edit.SourceLanguage,
@@ -423,7 +425,8 @@ public sealed class RealProfileService : IProfileService, IProfileTargetDirector
                 region.Bounds.Y,
                 region.Bounds.Width,
                 region.Bounds.Height,
-                ProfilePresentationMapper.ContextRole(region.ContextRole)))
+                ProfilePresentationMapper.ContextRole(region.ContextRole),
+                region.TriggerMode))
             .ToArray() ?? [];
         ProfileCaptureTargetDraft[] captureTargets = document.Targets
             .Select(current => new ProfileCaptureTargetDraft(

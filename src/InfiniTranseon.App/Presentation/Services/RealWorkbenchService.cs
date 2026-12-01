@@ -173,14 +173,22 @@ public sealed class RealWorkbenchService : IWorkbenchService
                 region.Overlay.OutlineWidth,
                 region.Overlay.MaximumHeight,
                 region.Overlay.AutomaticShrink,
-                region.Overlay.NoScrollOverflow))
+                region.Overlay.NoScrollOverflow,
+                region.TriggerMode,
+                region.Ocr.VisionFallbackEnabled,
+                region.Ocr.VisionFallbackProviderId,
+                region.Ocr.VisionFallbackMinimumConfidence))
                 .ToArray()))
             .ToArray(),
         profile.TranslationGroups
             .Select(group => new WorkbenchTranslationGroupDraft(
                 group.TranslationGroupId, group.Name))
             .ToArray(),
-        profile.ActiveTranslationGroupId);
+        profile.ActiveTranslationGroupId,
+        profile.Speech.Enabled,
+        profile.Speech.VoiceId,
+        profile.History.Enabled,
+        profile.History.PanelEntryCount);
 
     private static ProfileDocument Apply(
         ProfileDocument existing,
@@ -263,6 +271,9 @@ public sealed class RealWorkbenchService : IWorkbenchService
                     CloudConsentPolicyRevision = region.UseCloudOcr
                         ? region.CloudConsentPolicyRevision
                         : 0,
+                    VisionFallbackEnabled = region.VisionFallbackEnabled,
+                    VisionFallbackProviderId = region.VisionFallbackProviderId,
+                    VisionFallbackMinimumConfidence = region.VisionFallbackMinimumConfidence,
                 };
                 ProfileOverlaySettings overlay = (preservedRegion?.Overlay ?? new()) with
                 {
@@ -301,6 +312,7 @@ public sealed class RealWorkbenchService : IWorkbenchService
                     Priority = ProfilePresentationMapper.Priority(region.Priority),
                     RecognitionInterval =
                         TimeSpan.FromMilliseconds(region.RecognitionIntervalMilliseconds),
+                    TriggerMode = region.TriggerMode,
                     Ocr = ocr,
                     TranslationEnabled = region.TranslationEnabled,
                     TranslationChannels = channels,
@@ -386,6 +398,16 @@ public sealed class RealWorkbenchService : IWorkbenchService
             Targets = targets,
             TranslationGroups = groups.ToList(),
             ActiveTranslationGroupId = activeGroup,
+            Speech = new ProfileSpeechSettings
+            {
+                Enabled = draft.SpeechEnabled,
+                VoiceId = draft.SpeechVoiceId,
+            },
+            History = existing.History with
+            {
+                Enabled = draft.HistoryEnabled,
+                PanelEntryCount = draft.HistoryPanelEntryCount,
+            },
         };
     }
 

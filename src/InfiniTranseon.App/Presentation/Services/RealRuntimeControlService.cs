@@ -463,6 +463,25 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
         }
     }
 
+    public async Task DismissOnDemandAsync(CancellationToken cancellationToken = default) =>
+        await RequireEngine().DismissOnDemandAsync(cancellationToken).ConfigureAwait(false);
+
+    public async Task<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken = default) =>
+        await RequireEngine().ToggleHistoryPanelAsync(cancellationToken).ConfigureAwait(false);
+
+    public async Task<bool> ReplaySpeechAsync(CancellationToken cancellationToken = default) =>
+        await RequireEngine().ReplaySpeechAsync(cancellationToken).ConfigureAwait(false);
+
+    public async Task<IReadOnlyList<string>> GetRecentSourceTextAsync(
+        Guid profileId,
+        CancellationToken cancellationToken = default)
+    {
+        IEngineRuntime? engine = _engine;
+        if (engine is null || _activeBinding?.Profile.ProfileId != profileId)
+            return [];
+        return await engine.GetRecentSourceTextAsync(profileId, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<IReadOnlyList<TranslationGroupOption>> GetActiveTranslationGroupsAsync(
         CancellationToken cancellationToken = default)
     {
@@ -1296,7 +1315,6 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
             return null;
         }
         return new RuntimeTranslationRecordSink(
-            new RecentTranslationBuffer(),
             new HistoryRepository(_options.DatabasePath, historyOptions));
     }
 

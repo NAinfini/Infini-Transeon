@@ -10,6 +10,9 @@ public enum AppHotkeyAction
     CycleTranslationGroup,
     RetranslateCurrent,
     EmergencyStop,
+    DismissTranslation,
+    ToggleHistoryPanel,
+    ReplaySpeech,
 }
 
 public enum AppHotkeyScope
@@ -41,7 +44,8 @@ public static class HotkeyBindingRules
             Scope = AppHotkeyScope.AllRunningTargets,
             SpecificTargets = [],
         },
-        AppHotkeyAction.CycleTranslationGroup => binding with
+        AppHotkeyAction.CycleTranslationGroup or AppHotkeyAction.DismissTranslation or
+            AppHotkeyAction.ToggleHistoryPanel or AppHotkeyAction.ReplaySpeech => binding with
         {
             Scope = AppHotkeyScope.AllRunningTargets,
             SpecificTargets = [],
@@ -108,7 +112,19 @@ public static class HotkeyDefaults
         new(AppHotkeyAction.CycleTranslationGroup, "Ctrl + Alt + G"),
         new(AppHotkeyAction.RetranslateCurrent, "Ctrl + Alt + R", Enabled: false),
         new(AppHotkeyAction.EmergencyStop, "Ctrl + Alt + Escape"),
+        new(AppHotkeyAction.DismissTranslation, "Ctrl + Alt + D"),
+        new(AppHotkeyAction.ToggleHistoryPanel, "Ctrl + Alt + H"),
+        new(AppHotkeyAction.ReplaySpeech, "Ctrl + Alt + S"),
     ];
+
+    /// <summary>
+    /// The saved bindings plus the default binding of every action added since they were saved, so
+    /// a new action has a working gesture without the user re-saving their hotkeys.
+    /// </summary>
+    public static IReadOnlyList<AppHotkeyBinding> Complete(IReadOnlyList<AppHotkeyBinding>? saved) =>
+        saved is null
+            ? Create()
+            : [.. saved, .. Create().Where(fallback => saved.All(binding => binding.Action != fallback.Action))];
 }
 
 public static class HotkeyGesture

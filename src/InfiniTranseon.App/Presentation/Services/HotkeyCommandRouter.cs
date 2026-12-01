@@ -90,6 +90,19 @@ public sealed class HotkeyCommandRouter
                     0),
             AppHotkeyAction.EmergencyStop =>
                 await StopAllAsync(cancellationToken).ConfigureAwait(false),
+            AppHotkeyAction.DismissTranslation =>
+                await RunAllAsync(
+                    () => _runtime.DismissOnDemandAsync(cancellationToken),
+                    "runtime.control.dismissed").ConfigureAwait(false),
+            AppHotkeyAction.ToggleHistoryPanel =>
+                await RunAllAsync(
+                    async () => await _runtime.ToggleHistoryPanelAsync(cancellationToken)
+                        .ConfigureAwait(false),
+                    "runtime.control.historyPanelToggled").ConfigureAwait(false),
+            AppHotkeyAction.ReplaySpeech => await _runtime.ReplaySpeechAsync(cancellationToken)
+                    .ConfigureAwait(false)
+                ? new RuntimeScopedControlResult(true, "runtime.control.speechReplayed", AllTargetCount())
+                : new RuntimeScopedControlResult(false, "runtime.control.nothingToReplay", 0),
             _ => throw new ArgumentOutOfRangeException(
                 nameof(binding),
                 binding.Action,
@@ -115,6 +128,15 @@ public sealed class HotkeyCommandRouter
             result.StatusCode,
             result.ReplayedTargetCount + result.WaitingTargetCount);
     }
+
+    // These actions act on every running target; the engine has no per-target form of them.
+    private async Task<RuntimeScopedControlResult> RunAllAsync(Func<Task> action, string reasonCode)
+    {
+        await action().ConfigureAwait(false);
+        return new RuntimeScopedControlResult(true, reasonCode, AllTargetCount());
+    }
+
+    private int AllTargetCount() => _runtime.GetRuntimeTargetDescriptors().Count;
 
     private async Task<RuntimeScopedControlResult> StopAllAsync(
         CancellationToken cancellationToken)
