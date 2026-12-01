@@ -159,6 +159,13 @@ public interface IEngineRuntime : IAsyncDisposable
     ValueTask DismissOnDemandAsync(CancellationToken cancellationToken) =>
         ValueTask.FromException(new NotSupportedException("engine.runtime.unsupported.dismissOnDemand"));
 
+    /// <summary>
+    /// Show or hide the in-game history panel on every target (<see cref="RuntimeHotkeyActions.ToggleHistoryPanel"/>);
+    /// returns whether it is now shown.
+    /// </summary>
+    ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException<bool>(new NotSupportedException("engine.runtime.unsupported.toggleHistoryPanel"));
+
     /// <summary>Request one bounded preview frame for a running target.</summary>
     ValueTask<RuntimeThumbnail> RequestThumbnailAsync(
         TargetInstanceId targetInstanceId,

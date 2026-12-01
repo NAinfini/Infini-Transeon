@@ -260,6 +260,12 @@ public sealed class OverlayStateCoordinator
         lock (_gate) return SnapshotUnsafe();
     }
 
+    /// <summary>The current desired state, or null before the first one was produced.</summary>
+    public OverlayDesiredState? SnapshotOrNull()
+    {
+        lock (_gate) return _revision == 0 ? null : SnapshotUnsafe();
+    }
+
     private void AdvanceRevision() => _revision = checked(_revision + 1);
 
     private OverlayDesiredState SnapshotUnsafe() => new(

@@ -156,6 +156,12 @@ public sealed record ProfileHistorySettings
     public bool Enabled { get; init; }
     public int MaxAgeDays { get; init; } = 30;
     public long MaxBytes { get; init; } = 524_288_000;
+
+    /// <summary>
+    /// How many recent source/translation pairs the in-game history panel lists. The panel reads
+    /// the running session only, so it works whether or not persistent history is enabled.
+    /// </summary>
+    public int PanelEntryCount { get; init; } = 8;
 }
 
 public sealed record ProfileHotkey

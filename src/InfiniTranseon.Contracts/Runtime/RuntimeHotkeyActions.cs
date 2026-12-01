@@ -14,4 +14,7 @@ public static class RuntimeHotkeyActions
 
     /// <summary><see cref="IEngineRuntime.DismissOnDemandAsync"/>: clears held on-hotkey results.</summary>
     public const string DismissTranslation = "DismissTranslation";
+
+    /// <summary><see cref="IEngineRuntime.ToggleHistoryPanelAsync"/>: shows or hides the in-game history panel.</summary>
+    public const string ToggleHistoryPanel = "ToggleHistoryPanel";
 }

@@ -30,6 +30,9 @@ public interface IEngineRuntimeControl
     ValueTask DismissOnDemandAsync(CancellationToken cancellationToken) =>
         ValueTask.FromException(
             new EngineRuntimeUnsupportedOperationException("dismissOnDemand"));
+    ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException<bool>(
+            new EngineRuntimeUnsupportedOperationException("toggleHistoryPanel"));
     ValueTask<RuntimeThumbnail> RequestThumbnailAsync(
         TargetInstanceId targetInstanceId,
         int maximumLongEdge,
@@ -317,6 +320,9 @@ public sealed class EngineRuntimeService :
 
     public ValueTask DismissOnDemandAsync(CancellationToken cancellationToken) =>
         WithControlAsync(control => control.DismissOnDemandAsync(cancellationToken));
+
+    public ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
+        WithControlAsync(control => control.ToggleHistoryPanelAsync(cancellationToken));
 
     public ValueTask SetTargetsPausedAsync(
         IReadOnlyCollection<TargetInstanceId> targetInstanceIds,

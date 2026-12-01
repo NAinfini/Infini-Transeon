@@ -170,6 +170,9 @@ public sealed class PausableRuntimeTranslationPipeline :
     public ValueTask<int> DismissOnDemandAsync(CancellationToken cancellationToken) =>
         _inner.DismissOnDemandAsync(cancellationToken);
 
+    public ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
+        _inner.ToggleHistoryPanelAsync(cancellationToken);
+
     public ValueTask DisposeAsync() => _inner.DisposeAsync();
 
     private async ValueTask SetInnerPausedAsync(
@@ -507,6 +510,9 @@ public sealed class DefaultEngineRuntimeControl :
 
     public async ValueTask DismissOnDemandAsync(CancellationToken cancellationToken) =>
         _ = await _pause.DismissOnDemandAsync(cancellationToken).ConfigureAwait(false);
+
+    public ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
+        _pause.ToggleHistoryPanelAsync(cancellationToken);
 
     public async ValueTask RequestManualOcrAsync(CancellationToken cancellationToken)
     {

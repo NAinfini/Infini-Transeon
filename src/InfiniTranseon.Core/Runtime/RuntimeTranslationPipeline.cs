@@ -4,6 +4,7 @@ using InfiniTranseon.Contracts.Runtime;
 using InfiniTranseon.Core.Ocr;
 using InfiniTranseon.Core.Profiles;
 using InfiniTranseon.Core.Scheduling;
+using InfiniTranseon.Core.Storage;
 using InfiniTranseon.Core.Translation;
 
 namespace InfiniTranseon.Core.Runtime;
@@ -52,6 +53,14 @@ public interface IRuntimeTranslationPipeline : IAsyncDisposable
     ValueTask<int> DismissOnDemandAsync(CancellationToken cancellationToken) =>
         ValueTask.FromException<int>(
             new EngineRuntimeUnsupportedOperationException("dismissOnDemand"));
+
+    /// <summary>
+    /// Shows or hides the in-game history panel on every target and returns whether it is now
+    /// shown.
+    /// </summary>
+    ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException<bool>(
+            new EngineRuntimeUnsupportedOperationException("toggleHistoryPanel"));
 }
 
 /// <summary>
@@ -205,6 +214,8 @@ public sealed class RuntimeTranslationPipeline :
     private readonly HashSet<Guid> _pausedTargets = [];
     private readonly ConcurrentQueue<Exception> _observerFailures = new();
     private readonly RuntimeTranslationContextLedger _contextLedger = new();
+    private readonly RecentTranslationBuffer _recent = new();
+    private bool _historyPanelVisible;
     private int _disposed;
 
     public RuntimeTranslationPipeline(
@@ -344,7 +355,10 @@ public sealed class RuntimeTranslationPipeline :
         if (stoppedProfile is Guid profileId && _records is IRuntimeTranslationSessionSink session)
             session.ProfileStopped(profileId);
         if (stoppedProfile is Guid clearedProfileId)
+        {
             _contextLedger.Clear(clearedProfileId);
+            _recent.Clear(clearedProfileId);
+        }
     }
 
     public async ValueTask<RuntimeVisibleReplayResult> ReplayVisibleAsync(
@@ -890,7 +904,21 @@ public sealed class RuntimeTranslationPipeline :
             if (incremental is null)
                 _contextLedger.Append(target.Profile.ProfileId, generation.SourceText, latestTranslation);
             if (latestTranslation is not null)
+            {
+                _recent.Add(target.Profile.ProfileId, new RecentTranslationEntry(
+                    generation.SourceEventId.Value, generation.SourceText, [latestTranslation],
+                    generation.CapturedAtUtc));
+                if (Volatile.Read(ref _historyPanelVisible))
+                {
+                    try { await RepublishAsync(target.Profile.ProfileId, cancellationToken).ConfigureAwait(false); }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        await ReportAsync("pipeline.overlayUpdateFailed", generation.SourceToken, exception,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                }
                 _activity?.Invoke("pipeline.translation.completed");
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1007,10 +1035,51 @@ public sealed class RuntimeTranslationPipeline :
             {
                 if (!_overlays.TryGetValue(state.TargetInstanceId.Value, out var coordinator) ||
                     coordinator.Snapshot().OverlayRevision != state.OverlayRevision) return;
+                if (_historyPanelVisible &&
+                    _targets.TryGetValue(state.TargetInstanceId.Value, out RuntimeTranslationTarget? target) &&
+                    OverlayHistoryPanel.Create(
+                        _recent.Snapshot(target.Profile.ProfileId),
+                        target.Profile.History.PanelEntryCount,
+                        target.TargetPixelWidth,
+                        target.TargetPixelHeight) is { } panel)
+                {
+                    state = new OverlayDesiredState(state.RuntimeEpoch, state.TargetInstanceId,
+                        state.OverlayRevision, [.. state.Regions, panel]);
+                }
             }
             await _overlay.ApplyAsync(state, cancellationToken).ConfigureAwait(false);
         }
         finally { _overlayWrites.Release(); }
+    }
+
+    public async ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        bool visible;
+        lock (_gate) visible = _historyPanelVisible = !_historyPanelVisible;
+        await RepublishAsync(profileId: null, cancellationToken).ConfigureAwait(false);
+        return visible;
+    }
+
+    /// <summary>
+    /// Resends the current overlay of every matching target so the history panel follows a toggle
+    /// or a new entry. A target that has not drawn anything yet gets the panel with its first state.
+    /// </summary>
+    private async ValueTask RepublishAsync(Guid? profileId, CancellationToken cancellationToken)
+    {
+        OverlayDesiredState[] states;
+        lock (_gate)
+        {
+            states = _overlays
+                .Where(item => profileId is null ||
+                    _targets.TryGetValue(item.Key, out RuntimeTranslationTarget? target) &&
+                    target.Profile.ProfileId == profileId)
+                .Select(item => item.Value.SnapshotOrNull())
+                .OfType<OverlayDesiredState>()
+                .ToArray();
+        }
+        foreach (OverlayDesiredState state in states)
+            await ApplyOverlayAsync(state, cancellationToken).ConfigureAwait(false);
     }
 
     private static OcrResultSnapshot RebindProfileRevision(

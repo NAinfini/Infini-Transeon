@@ -618,7 +618,7 @@ public sealed class RuntimeTranslationPipelineTests
     }
 
     [Fact]
-    public async Task OnHotkeyRegionHoldsItsManualResultUntilDismissed()
+    public async Task OnHotkeyRegionHoldsItsManualResultUntilDismissedBesideTheHistoryPanel()
     {
         const string providerId = "test.provider";
         using var providers = new OnlineProviderService(
@@ -658,9 +658,17 @@ public sealed class RuntimeTranslationPipelineTests
         await pipeline.DrainAsync(TestContext.Current.CancellationToken);
         Assert.Single(sink.States.Last().Regions);
 
+        // The history panel lists the session's pairs as one more overlay region.
+        Assert.True(await pipeline.ToggleHistoryPanelAsync(TestContext.Current.CancellationToken));
+        OverlayRegionSnapshot panel = Assert.Single(sink.States.Last().Regions,
+            region => region.RegionId == OverlayHistoryPanel.RegionId);
+        Assert.Equal("一度だけ\n译:一度だけ", Assert.Single(panel.OrderedSlots).Text);
+
         Assert.Equal(1, await pipeline.DismissOnDemandAsync(TestContext.Current.CancellationToken));
-        Assert.Empty(sink.States.Last().Regions);
+        Assert.Equal(OverlayHistoryPanel.RegionId, Assert.Single(sink.States.Last().Regions).RegionId);
         Assert.Equal(0, await pipeline.DismissOnDemandAsync(TestContext.Current.CancellationToken));
+        Assert.False(await pipeline.ToggleHistoryPanelAsync(TestContext.Current.CancellationToken));
+        Assert.Empty(sink.States.Last().Regions);
     }
 
     [Fact]
