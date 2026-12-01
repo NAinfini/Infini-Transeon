@@ -167,6 +167,9 @@ public sealed class PausableRuntimeTranslationPipeline :
     public Task DrainAsync(CancellationToken cancellationToken) =>
         _inner.DrainAsync(cancellationToken);
 
+    public ValueTask<int> DismissOnDemandAsync(CancellationToken cancellationToken) =>
+        _inner.DismissOnDemandAsync(cancellationToken);
+
     public ValueTask DisposeAsync() => _inner.DisposeAsync();
 
     private async ValueTask SetInnerPausedAsync(
@@ -501,6 +504,9 @@ public sealed class DefaultEngineRuntimeControl :
         bool visible,
         CancellationToken cancellationToken) =>
         _overlay.SetTargetsVisibleAsync(targetInstanceIds, visible, cancellationToken);
+
+    public async ValueTask DismissOnDemandAsync(CancellationToken cancellationToken) =>
+        _ = await _pause.DismissOnDemandAsync(cancellationToken).ConfigureAwait(false);
 
     public async ValueTask RequestManualOcrAsync(CancellationToken cancellationToken)
     {

@@ -22,7 +22,8 @@ namespace infini::runtime
     bool manual_requested,
     bool policy_suppressed,
     bool cadence_due,
-    bool request_outstanding) noexcept;
+    bool request_outstanding,
+    bool on_demand) noexcept;
 [[nodiscard]] bool manual_ocr_target_available(
     std::uint32_t lifecycle_state,
     bool latest_frame_available) noexcept;

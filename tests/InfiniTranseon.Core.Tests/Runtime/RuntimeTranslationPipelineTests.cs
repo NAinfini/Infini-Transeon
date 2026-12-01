@@ -618,6 +618,52 @@ public sealed class RuntimeTranslationPipelineTests
     }
 
     [Fact]
+    public async Task OnHotkeyRegionHoldsItsManualResultUntilDismissed()
+    {
+        const string providerId = "test.provider";
+        using var providers = new OnlineProviderService(
+            new ProviderRegistry(
+            [
+                new ProviderRegistration(
+                    new ProviderDescriptor(providerId, ProviderKind.Translation, false,
+                        true, true, false),
+                    () => new PrefixProvider("译:")),
+            ]),
+            new ProviderServiceLimits());
+        var sink = new RecordingOverlaySink();
+        await using var pipeline = new RuntimeTranslationPipeline(
+            new TranslationOrchestrator(new TranslationChannelRunner(providers)),
+            sink,
+            new OcrTextGenerationGate(new TextStabilizerOptions(
+                1, TimeSpan.Zero, TimeSpan.FromSeconds(1))),
+            (_, _) => ValueTask.CompletedTask);
+        RuntimeTranslationTarget continuous = Target(providerId);
+        ProfileTarget onHotkeyTarget = continuous.ProfileTarget with
+        {
+            Regions = [continuous.ProfileTarget.Regions[0] with { TriggerMode = RegionTriggerMode.OnHotkey }],
+        };
+        var registration = new RuntimeTranslationTarget(
+            continuous.RuntimeEpoch, continuous.TargetInstanceId, continuous.CaptureTargetId,
+            continuous.ProfileRevision, continuous.Profile with { Targets = [onHotkeyTarget] },
+            onHotkeyTarget, continuous.TargetPixelWidth, continuous.TargetPixelHeight,
+            continuous.RunOptions);
+        pipeline.Register(registration);
+        OcrResultSnapshot automatic = Result(registration, "一度だけ");
+        OcrExecutionToken token = automatic.ExecutionToken;
+
+        await pipeline.EnqueueAsync(automatic with
+        {
+            ExecutionToken = new OcrExecutionToken(token.Source, token.OcrRunId, 1, 1, isManual: true),
+        }, TestContext.Current.CancellationToken);
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        Assert.Single(sink.States.Last().Regions);
+
+        Assert.Equal(1, await pipeline.DismissOnDemandAsync(TestContext.Current.CancellationToken));
+        Assert.Empty(sink.States.Last().Regions);
+        Assert.Equal(0, await pipeline.DismissOnDemandAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public async Task EmptyOcrClearsTheOverlayAndTheSameTextCanAppearAgain()
     {
         const string providerId = "test.provider";

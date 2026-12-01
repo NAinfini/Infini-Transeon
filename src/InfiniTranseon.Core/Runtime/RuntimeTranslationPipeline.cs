@@ -44,6 +44,14 @@ public interface IRuntimeTranslationPipeline : IAsyncDisposable
     void Unregister(TargetInstanceId targetInstanceId);
     ValueTask EnqueueAsync(OcrResultSnapshot result, CancellationToken cancellationToken);
     Task DrainAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Clears the held result of every <see cref="RegionTriggerMode.OnHotkey"/> region and
+    /// returns how many regions were cleared. Continuous regions are left alone.
+    /// </summary>
+    ValueTask<int> DismissOnDemandAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException<int>(
+            new EngineRuntimeUnsupportedOperationException("dismissOnDemand"));
 }
 
 /// <summary>
@@ -662,6 +670,34 @@ public sealed class RuntimeTranslationPipeline :
                 "pipeline.overlayClearFailed", source, exception, cancellationToken)
                 .ConfigureAwait(false);
         }
+    }
+
+    public async ValueTask<int> DismissOnDemandAsync(CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        var held = new List<(RuntimeTranslationTarget Target, ProfileRegion Region,
+            OverlayStateCoordinator Coordinator, SourceGenerationToken Source)>();
+        lock (_gate)
+        {
+            foreach ((ExecutionKey key, OcrResultSnapshot snapshot) in _visibleOcr)
+            {
+                SourceGenerationToken source = snapshot.ExecutionToken.Source;
+                if (!_targets.TryGetValue(key.TargetInstanceId, out RuntimeTranslationTarget? target) ||
+                    !_overlays.TryGetValue(key.TargetInstanceId, out OverlayStateCoordinator? coordinator))
+                    continue;
+                ProfileRegion? region = ResolveRegion(target.ProfileTarget, source.Area);
+                if (region?.TriggerMode == RegionTriggerMode.OnHotkey)
+                    held.Add((target, region, coordinator, source));
+            }
+        }
+        // A manual result bypasses the text gate's unchanged-text check, so the next trigger
+        // republishes even an unchanged screen without resetting the gate here.
+        foreach (var item in held)
+        {
+            await ClearOverlayAsync(item.Target, item.Region, item.Coordinator, item.Source,
+                cancellationToken).ConfigureAwait(false);
+        }
+        return held.Count;
     }
 
     public async Task DrainAsync(CancellationToken cancellationToken)

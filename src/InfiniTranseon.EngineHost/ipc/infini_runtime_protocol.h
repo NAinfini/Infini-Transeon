@@ -118,6 +118,8 @@ struct ProcessingRegion final
     std::uint8_t area_mode{};
     bool lock_degradation{};
     bool detect_orientation{};
+    // Recognized only on a manual OCR request; the cadence scheduler skips it.
+    bool on_demand{};
     enum class OcrBackend : std::uint8_t
     {
         windows = 0U,

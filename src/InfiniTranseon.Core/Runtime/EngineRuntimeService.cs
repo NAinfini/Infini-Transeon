@@ -27,6 +27,9 @@ public interface IEngineRuntimeControl
     ValueTask ResumeAllAsync(CancellationToken cancellationToken);
     ValueTask SetOverlayVisibleAsync(bool visible, CancellationToken cancellationToken);
     ValueTask RequestManualOcrAsync(CancellationToken cancellationToken);
+    ValueTask DismissOnDemandAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException(
+            new EngineRuntimeUnsupportedOperationException("dismissOnDemand"));
     ValueTask<RuntimeThumbnail> RequestThumbnailAsync(
         TargetInstanceId targetInstanceId,
         int maximumLongEdge,
@@ -311,6 +314,9 @@ public sealed class EngineRuntimeService :
 
     public ValueTask RequestManualOcrAsync(CancellationToken cancellationToken) =>
         WithControlAsync(control => control.RequestManualOcrAsync(cancellationToken));
+
+    public ValueTask DismissOnDemandAsync(CancellationToken cancellationToken) =>
+        WithControlAsync(control => control.DismissOnDemandAsync(cancellationToken));
 
     public ValueTask SetTargetsPausedAsync(
         IReadOnlyCollection<TargetInstanceId> targetInstanceIds,

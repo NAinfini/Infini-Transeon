@@ -146,8 +146,18 @@ public interface IEngineRuntime : IAsyncDisposable
     /// <summary>Show or hide the translation overlay for every active target.</summary>
     ValueTask SetOverlayVisibleAsync(bool visible, CancellationToken cancellationToken);
 
-    /// <summary>Request an out-of-cadence OCR pass, when the backend supports it.</summary>
+    /// <summary>
+    /// Request an out-of-cadence OCR pass, when the backend supports it. This is also the
+    /// trigger of on-hotkey regions (<see cref="RuntimeHotkeyActions.ManualOcr"/>): they read and
+    /// translate only on this request and hold the result afterwards.
+    /// </summary>
     ValueTask RequestManualOcrAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Clear the held result of every on-hotkey region (<see cref="RuntimeHotkeyActions.DismissTranslation"/>).
+    /// </summary>
+    ValueTask DismissOnDemandAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException(new NotSupportedException("engine.runtime.unsupported.dismissOnDemand"));
 
     /// <summary>Request one bounded preview frame for a running target.</summary>
     ValueTask<RuntimeThumbnail> RequestThumbnailAsync(

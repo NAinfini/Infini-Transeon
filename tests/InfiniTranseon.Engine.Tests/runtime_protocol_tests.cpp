@@ -248,7 +248,7 @@ std::vector<std::byte> valid_processing_configuration()
     std::vector<std::byte> payload(
         72U + 80U + provider.size() + language.size() + pipeline.size());
     const auto bytes = std::span<std::byte>(payload);
-    write_u32(bytes, 0U, 4U);
+    write_u32(bytes, 0U, 5U);
     write_u32(bytes, 4U, 1U);
     write_u64(bytes, 8U, 9U);
     write_u64(bytes, 16U, 4U);
@@ -336,15 +336,20 @@ int main()
     require(!infini::runtime::runtime_capacity_available(8U, 1U, 8U));
     require(!infini::runtime::runtime_capacity_available(7U, 2U, 8U));
     require(!infini::runtime::manual_ocr_allows_region(
-        false, true, true, false));
+        false, true, true, false, false));
     require(!infini::runtime::manual_ocr_allows_region(
-        false, false, false, false));
+        false, false, false, false, false));
     require(!infini::runtime::manual_ocr_allows_region(
-        false, false, true, true));
+        false, false, true, true, false));
     require(infini::runtime::manual_ocr_allows_region(
-        true, true, false, false));
+        true, true, false, false, false));
     require(!infini::runtime::manual_ocr_allows_region(
-        true, true, false, true));
+        true, true, false, true, false));
+    // On-demand regions run only on an explicit request, never on cadence.
+    require(!infini::runtime::manual_ocr_allows_region(
+        false, false, true, false, true));
+    require(infini::runtime::manual_ocr_allows_region(
+        true, false, false, false, true));
     require(infini::runtime::manual_ocr_target_available(1U, true));
     require(infini::runtime::manual_ocr_target_available(4U, true));
     require(infini::runtime::manual_ocr_target_available(5U, true));
@@ -532,6 +537,7 @@ int main()
     require(processing->regions.size() == 1U);
     require(processing->regions.front().ocr_provider_id == "ocr.windows.media");
     require(processing->regions.front().recognition_language == "ja-JP");
+    require(!processing->regions.front().on_demand);
     require(processing->regions.front().ocr_backend ==
         infini::runtime::ProcessingRegion::OcrBackend::windows);
     processing_payload[72U + 57U] = std::byte{1};
@@ -547,6 +553,16 @@ int main()
     require(infini::runtime::parse_processing_configuration(
         processing_payload).has_value());
     processing_payload[72U + 57U] = std::byte{3};
+    require(!infini::runtime::parse_processing_configuration(
+        processing_payload).has_value());
+    processing_payload = valid_processing_configuration();
+    processing_payload[72U + 51U] = std::byte{3};
+    const auto on_demand_processing = infini::runtime::parse_processing_configuration(
+        processing_payload);
+    require(on_demand_processing.has_value());
+    require(on_demand_processing->regions.front().on_demand);
+    require(on_demand_processing->regions.front().detect_orientation);
+    processing_payload[72U + 51U] = std::byte{4};
     require(!infini::runtime::parse_processing_configuration(
         processing_payload).has_value());
     processing_payload = valid_processing_configuration();

@@ -45,6 +45,19 @@ public enum ProfileRegionContextRole
     Dialogue,
 }
 
+/// <summary>When a region is read and translated.</summary>
+public enum RegionTriggerMode
+{
+    /// <summary>Recognize on the region's cadence and translate every change.</summary>
+    Continuous,
+
+    /// <summary>
+    /// Recognize and translate once per manual OCR request (the ManualOcr hotkey), then hold
+    /// the result until the next request or a dismiss. No provider call happens in between.
+    /// </summary>
+    OnHotkey,
+}
+
 public enum OverlayMode
 {
     Replace,
@@ -208,6 +221,7 @@ public sealed record ProfileRegion
     public CaptureAreaKind AreaMode { get; init; } = CaptureAreaKind.UserRegion;
     public RegionPriority Priority { get; init; }
     public TimeSpan RecognitionInterval { get; init; } = TimeSpan.FromMilliseconds(250);
+    public RegionTriggerMode TriggerMode { get; init; }
     public ProfileOcrSettings Ocr { get; init; } = new();
     public bool TranslationEnabled { get; init; } = true;
     public List<ProfileTranslationChannel> TranslationChannels { get; init; } = [];

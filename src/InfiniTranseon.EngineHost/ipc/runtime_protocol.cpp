@@ -623,7 +623,7 @@ std::optional<ProcessingConfigurationCommand> parse_processing_configuration(
     constexpr std::size_t header_bytes = 72U;
     constexpr std::size_t region_bytes = 80U;
     constexpr std::uint32_t maximum_regions = 256U;
-    if (bytes.size() < header_bytes || read_u32(bytes, 0U) != 4U ||
+    if (bytes.size() < header_bytes || read_u32(bytes, 0U) != 5U ||
         std::to_integer<std::uint8_t>(bytes[64U]) > 1U ||
         !reserved_zero(bytes.subspan(65U, 7U)))
         return std::nullopt;
@@ -665,6 +665,7 @@ std::optional<ProcessingConfigurationCommand> parse_processing_configuration(
         region.lock_degradation = bytes[offset + 50U] == std::byte{1};
         const std::uint8_t flags = std::to_integer<std::uint8_t>(bytes[offset + 51U]);
         region.detect_orientation = (flags & 1U) != 0U;
+        region.on_demand = (flags & 2U) != 0U;
         region.ocr_backend = static_cast<ProcessingRegion::OcrBackend>(
             std::to_integer<std::uint8_t>(bytes[offset + 57U]));
         region.recognition_interval_milliseconds = read_u32(bytes, offset + 52U);
@@ -677,7 +678,7 @@ std::optional<ProcessingConfigurationCommand> parse_processing_configuration(
         const std::size_t variable_bytes = static_cast<std::size_t>(provider_bytes) +
             language_bytes + pipeline_bytes;
         if (!unique_identity(region_ids, region.region_id) ||
-            bytes[offset + 50U] > std::byte{1} || flags > 1U ||
+            bytes[offset + 50U] > std::byte{1} || flags > 3U ||
             std::to_integer<std::uint8_t>(bytes[offset + 57U]) > 2U ||
             region.priority > 3U ||
             region.area_mode > 2U || region.line_break_mode > 4U ||

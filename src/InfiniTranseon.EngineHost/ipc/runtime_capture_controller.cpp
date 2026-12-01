@@ -69,10 +69,11 @@ bool manual_ocr_allows_region(
     const bool manual_requested,
     const bool policy_suppressed,
     const bool cadence_due,
-    const bool request_outstanding) noexcept
+    const bool request_outstanding,
+    const bool on_demand) noexcept
 {
     return !request_outstanding &&
-        (manual_requested || (!policy_suppressed && cadence_due));
+        (manual_requested || (!on_demand && !policy_suppressed && cadence_due));
 }
 
 bool manual_ocr_target_available(
@@ -893,7 +894,7 @@ struct RuntimeCaptureController::Implementation final
                     const bool policy_suppressed = (actions & 1U) != 0U ||
                         ((actions & (1U << 3U)) != 0U && region.area_mode == 2U);
                     if (!manual_ocr_allows_region(
-                        forced_manual, policy_suppressed, true, false))
+                        forced_manual, policy_suppressed, true, false, false))
                         continue;
                     bool cadence_due = true;
                     std::uint64_t interval = region.recognition_interval_milliseconds;
@@ -912,7 +913,10 @@ struct RuntimeCaptureController::Implementation final
                         forced_manual,
                         policy_suppressed,
                         cadence_due,
-                        region_state.outstanding_until > now))
+                        region_state.outstanding_until > now,
+                        // On-demand cadence only keeps the latest frame fresh for the next
+                        // manual request; the held result stays until that request or a dismiss.
+                        region.on_demand))
                         continue;
                     ++scheduled_regions;
                     if (!nonzero_identity(region_state.text_track_id))
