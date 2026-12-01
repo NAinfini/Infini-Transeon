@@ -1,7 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 
 namespace InfiniTranseon.App.Controls;
 
@@ -17,7 +16,7 @@ public sealed partial class StatusBadge : UserControl
     public StatusBadge()
     {
         InitializeComponent();
-        ActualThemeChanged += (_, _) => UpdateVisual();
+        Loaded += (_, _) => UpdateVisual();
     }
 
     public string Text
@@ -37,21 +36,17 @@ public sealed partial class StatusBadge : UserControl
 
     private void UpdateVisual()
     {
-        var (fgKey, bgKey, glyph) = Severity switch
+        var (state, glyph) = Severity switch
         {
-            StatusSeverity.Success => ("StatusSuccessBrush", "StatusSuccessBackgroundBrush", ""),
-            StatusSeverity.Warning => ("StatusWarningBrush", "StatusWarningBackgroundBrush", ""),
-            StatusSeverity.Critical => ("StatusCriticalBrush", "StatusCriticalBackgroundBrush", ""),
-            StatusSeverity.Info => ("StatusInfoBrush", "StatusInfoBackgroundBrush", ""),
-            _ => ("StatusNeutralBrush", "StatusNeutralBackgroundBrush", ""),
+            StatusSeverity.Success => ("Success", ""),
+            StatusSeverity.Warning => ("Warning", ""),
+            StatusSeverity.Critical => ("Critical", ""),
+            StatusSeverity.Info => ("Info", ""),
+            _ => ("Neutral", ""),
         };
-
-        var fg = (Brush)Application.Current.Resources[fgKey];
         Label.Text = Text;
-        Label.Foreground = fg;
         Glyph.Glyph = glyph;
-        Glyph.Foreground = fg;
-        Root.Background = (Brush)Application.Current.Resources[bgKey];
+        VisualStateManager.GoToState(this, state, false);
         AutomationProperties.SetName(this, Text);
     }
 }

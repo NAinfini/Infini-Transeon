@@ -7,7 +7,72 @@ namespace InfiniTranseon.Core.Tests.Ocr;
 public sealed class OcrTextGenerationGateTests
 {
     [Fact]
-    public void RequiresStableFramesDeduplicatesAndMapsCropGeometryToTarget()
+    public void SubpixelJitterDoesNotRepublishButRealMovementDoes()
+    {
+        var epoch = Guid.NewGuid();
+        var target = new TargetInstanceId(Guid.NewGuid());
+        var targetId = new CaptureTargetId(Guid.NewGuid());
+        var region = ProfileRegion.Create("Menu", new NormalizedRect(0, 0, 1, 1));
+        var gate = new OcrTextGenerationGate(new TextStabilizerOptions(1, TimeSpan.Zero, TimeSpan.FromSeconds(1)));
+        bool Observe(int frame, double x) => gate.TryCreate(Result(epoch, target, region.RegionId, frame, "Menu") with
+        {
+            Lines = [new("Menu", new NormalizedRect(x, .2, .5, .2), .99)],
+        }, targetId, region, DateTimeOffset.UnixEpoch.AddSeconds(frame), frame, frame, out _);
+        Assert.True(Observe(1, .1));
+        Assert.False(Observe(2, .1004));
+        Assert.True(Observe(3, .12));
+    }
+
+    [Fact]
+    public void ContinuousChangesCannotResetMaximumWaitAfterFirstTranslation()
+    {
+        Guid epoch = Guid.NewGuid();
+        var target = new TargetInstanceId(Guid.NewGuid());
+        var targetId = new CaptureTargetId(Guid.NewGuid());
+        ProfileRegion region = ProfileRegion.Create("Menu", new NormalizedRect(0, 0, 1, 1));
+        var gate = new OcrTextGenerationGate(new TextStabilizerOptions(2, TimeSpan.Zero, TimeSpan.FromSeconds(1)));
+        bool Observe(int frame, string text) => gate.TryCreate(
+            Result(epoch, target, region.RegionId, frame, text), targetId, region,
+            DateTimeOffset.UnixEpoch.AddMilliseconds(frame * 250), frame, frame, out _);
+        Assert.True(Observe(1, "Menu"));
+        Assert.False(Observe(2, "Menu"));
+        for (int frame = 3; frame < 7; frame++) Assert.False(Observe(frame, $"Time {frame}"));
+        Assert.True(Observe(7, "Time 7"));
+    }
+
+    [Fact]
+    public void MissedFrameKeepsTranslationAndConfirmedDisappearanceAllowsSameTextAgain()
+    {
+        Guid epoch = Guid.NewGuid();
+        var target = new TargetInstanceId(Guid.NewGuid());
+        var targetId = new CaptureTargetId(Guid.NewGuid());
+        ProfileRegion region = ProfileRegion.Create("Menu", new NormalizedRect(0, 0, 1, 1));
+        var gate = new OcrTextGenerationGate(new TextStabilizerOptions(
+            2, TimeSpan.FromMilliseconds(150), TimeSpan.FromSeconds(2)));
+        long frame = 0;
+
+        bool Observe(string text, out bool cleared) => gate.TryCreate(
+            Result(epoch, target, region.RegionId, ++frame, text), targetId, region,
+            DateTimeOffset.UnixEpoch.AddMilliseconds(frame * 250), frame, frame,
+            out _, out cleared);
+
+        Assert.True(Observe("Menu", out _));
+        Assert.False(Observe("Menu", out _));
+        Assert.False(Observe("", out bool cleared));
+        Assert.False(cleared);
+        Assert.False(Observe("Menu", out cleared));
+        Assert.False(cleared);
+        Assert.False(Observe("Menu", out _)); // No second provider request for the same text.
+        Assert.False(Observe("", out cleared));
+        Assert.False(cleared);
+        Assert.False(Observe("", out cleared));
+        Assert.True(cleared);
+        Assert.True(Observe("Menu", out _));
+        Assert.False(Observe("Menu", out _));
+    }
+
+    [Fact]
+    public void FirstReadableScreenDoesNotWaitForAnotherOcrAndMapsCropGeometryToTarget()
     {
         Guid epoch = Guid.NewGuid();
         var target = new TargetInstanceId(Guid.NewGuid());
@@ -26,26 +91,26 @@ public sealed class OcrTextGenerationGateTests
             MaximumWait: TimeSpan.FromMilliseconds(500)));
         DateTimeOffset start = DateTimeOffset.UnixEpoch;
 
-        Assert.False(gate.TryCreate(
+        Assert.True(gate.TryCreate(
             Result(epoch, target, regionId, generation: 1, "攻撃:100"),
             targetId,
             region,
             start,
             capturedAtQpc: 10,
             frameSequence: 1,
-            out _));
-        Assert.True(gate.TryCreate(
+            out TextGeneration? generation));
+        Assert.False(gate.TryCreate(
             Result(epoch, target, regionId, generation: 2, "攻撃:100"),
             targetId,
             region,
             start.AddMilliseconds(100),
             capturedAtQpc: 20,
             frameSequence: 2,
-            out TextGeneration? generation));
+            out _));
 
         Assert.NotNull(generation);
         Assert.Equal("攻撃:100", generation.SourceText);
-        Assert.Equal(2, generation.SourceToken.SourceGeneration);
+        Assert.Equal(1, generation.SourceToken.SourceGeneration);
         Assert.Equal(0.18, generation.SourceBounds.X, 12);
         Assert.Equal(0.66, generation.SourceBounds.Y, 12);
         Assert.Equal(0.4, generation.SourceBounds.Width, 12);
@@ -73,9 +138,9 @@ public sealed class OcrTextGenerationGateTests
             2, TimeSpan.Zero, TimeSpan.FromSeconds(1)));
         DateTimeOffset start = DateTimeOffset.UnixEpoch;
 
-        gate.TryCreate(Result(epoch, target, regionId, 1, "A"), targetId, region, start, 1, 1, out _);
-        Assert.True(gate.TryCreate(Result(epoch, target, regionId, 2, "A"), targetId, region,
-            start.AddMilliseconds(10), 2, 2, out TextGeneration? first));
+        Assert.True(gate.TryCreate(Result(epoch, target, regionId, 1, "A"), targetId, region, start, 1, 1, out TextGeneration? first));
+        Assert.False(gate.TryCreate(Result(epoch, target, regionId, 2, "A"), targetId, region,
+            start.AddMilliseconds(10), 2, 2, out _));
         Assert.False(gate.TryCreate(Result(epoch, target, regionId, 3, "B"), targetId, region,
             start.AddMilliseconds(20), 3, 3, out _));
         Assert.True(gate.TryCreate(Result(epoch, target, regionId, 4, "B"), targetId, region,

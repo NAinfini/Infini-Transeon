@@ -2,7 +2,6 @@ using InfiniTranseon.App.Presentation;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Navigation;
 using Microsoft.Windows.ApplicationModel.Resources;
@@ -356,26 +355,18 @@ public sealed partial class AppShell : Window
                     EngineRuntimeStatus.ExecutableNotFound
                     ? Strings.GetString("RuntimeStatusNeedsAttention")
                     : Strings.GetString("RuntimeStatusStopped");
-        RuntimeStatusText.Text = target is null
+        RuntimeStatusBadge.Text = target is null
             ? status
             : $"{target.ProfileName} · {status}";
-        AutomationProperties.SetName(RuntimeStatusPill, RuntimeStatusText.Text);
-        // The label follows the fill too: left on body-text colour it sat unreadably dark on the
-        // accent pill, while the glyph beside it had already switched.
-        RuntimeStatusPill.Background = (Brush)Application.Current.Resources[
-            active ? "AccentDefault" : "SurfaceSunken"];
-        RuntimeStatusGlyph.Foreground = (Brush)Application.Current.Resources[
-            active ? "AccentDefaultText" : "TextFillColorTertiaryBrush"];
-        RuntimeStatusText.Foreground = (Brush)Application.Current.Resources[
-            active ? "AccentDefaultText" : "TextFillColorPrimaryBrush"];
-        RuntimeStatusGlyph.Glyph = _runtime.Status switch
+        AutomationProperties.SetName(RuntimeStatusPill, RuntimeStatusBadge.Text);
+        RuntimeStatusBadge.Severity = _runtime.Status switch
         {
-            EngineRuntimeStatus.Running when _runtime.IsPaused => "",
-            EngineRuntimeStatus.Running => "",
+            EngineRuntimeStatus.Running when _runtime.IsPaused => Controls.StatusSeverity.Info,
+            EngineRuntimeStatus.Running => Controls.StatusSeverity.Success,
             EngineRuntimeStatus.Locating or EngineRuntimeStatus.Starting or
-                EngineRuntimeStatus.Restarting or EngineRuntimeStatus.Stopping => "",
-            EngineRuntimeStatus.Faulted or EngineRuntimeStatus.ExecutableNotFound => "",
-            _ => "",
+                EngineRuntimeStatus.Restarting or EngineRuntimeStatus.Stopping => Controls.StatusSeverity.Info,
+            EngineRuntimeStatus.Faulted or EngineRuntimeStatus.ExecutableNotFound => Controls.StatusSeverity.Critical,
+            _ => Controls.StatusSeverity.Neutral,
         };
     }
 

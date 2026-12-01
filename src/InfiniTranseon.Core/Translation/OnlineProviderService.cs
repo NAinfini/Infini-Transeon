@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Collections.Concurrent;
 using System.Text;
 using InfiniTranseon.Contracts.Runtime;
 using InfiniTranseon.Contracts.Translation;
@@ -15,9 +16,11 @@ public sealed class OnlineProviderService : IDisposable
     private readonly ProviderRegistry _registry;
     private readonly ProviderServiceLimits _limits;
     private readonly SemaphoreSlim _concurrency;
+    private readonly TimeProvider _timeProvider;
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _rateLimitedUntil = new(StringComparer.Ordinal);
     private int _disposed;
 
-    public OnlineProviderService(ProviderRegistry registry, ProviderServiceLimits limits)
+    public OnlineProviderService(ProviderRegistry registry, ProviderServiceLimits limits, TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(limits);
@@ -29,6 +32,7 @@ public sealed class OnlineProviderService : IDisposable
         ArgumentOutOfRangeException.ThrowIfGreaterThan(limits.MaximumErrorCodeLength, 128);
         _registry = registry;
         _limits = limits;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _concurrency = new SemaphoreSlim(limits.MaximumConcurrentCalls, limits.MaximumConcurrentCalls);
     }
 
@@ -42,6 +46,9 @@ public sealed class OnlineProviderService : IDisposable
         descriptor = null;
         return false;
     }
+
+    public DateTimeOffset? RetryAtUtc(string providerId) =>
+        _rateLimitedUntil.TryGetValue(providerId, out var until) && until > _timeProvider.GetUtcNow() ? until : null;
 
     public async IAsyncEnumerable<ProviderEvent> StreamAsync(
         string providerId,
@@ -82,6 +89,15 @@ public sealed class OnlineProviderService : IDisposable
         if (waitFailure is not null)
         {
             yield return waitFailure;
+            yield break;
+        }
+
+        // Check after admission as well: another call may have received 429 while this one waited.
+        // Reject instead of queuing retries so stale OCR screens cannot accumulate during cooldown.
+        if (_rateLimitedUntil.TryGetValue(providerId, out var until) && until > _timeProvider.GetUtcNow())
+        {
+            _concurrency.Release();
+            yield return Failed(request.Execution, 1, "provider.http429", false) with { RetryAtUtc = until };
             yield break;
         }
 
@@ -174,6 +190,15 @@ public sealed class OnlineProviderService : IDisposable
                             break;
                         case ProviderWireFailure failure:
                             terminal = NormalizeFailure(failure);
+                            if (failure.ErrorCode == "provider.http429")
+                            {
+                                TimeSpan cooldown = failure.RetryAfter is { } delay && delay > TimeSpan.FromMinutes(1)
+                                    ? delay : TimeSpan.FromMinutes(1);
+                                DateTimeOffset resume = _timeProvider.GetUtcNow() + cooldown;
+                                _rateLimitedUntil.AddOrUpdate(providerId, resume, (_, previous) =>
+                                    previous > resume ? previous : resume);
+                                terminal = ((ProviderWireFailure)terminal) with { Retryable = false };
+                            }
                             break;
                         case ProviderWireCancelled cancelled:
                             terminal = cancelled;
@@ -215,7 +240,11 @@ public sealed class OnlineProviderService : IDisposable
                     done.Usage);
                 break;
             case ProviderWireFailure failure:
-                yield return new ProviderFailed(terminalExecution, failure.ErrorCode, failure.Retryable);
+                yield return new ProviderFailed(terminalExecution, failure.ErrorCode, failure.Retryable)
+                {
+                    RetryAtUtc = failure.ErrorCode == "provider.http429" &&
+                        _rateLimitedUntil.TryGetValue(providerId, out var retryAt) ? retryAt : null,
+                };
                 break;
             case ProviderWireCancelled cancelled:
                 yield return new ProviderCancelled(terminalExecution, cancelled.ReasonCode);

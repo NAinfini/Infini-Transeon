@@ -10,7 +10,7 @@ public enum PerformancePreset
 
 public enum DegradationAction
 {
-    LengthenLowPriorityInterval = 1,
+    LengthenOcrInterval = 1,
     ReduceUnknownAreaCadence = 2,
     PauseRemainingAreaScan = 3,
     UseConfiguredSmallerOcrModel = 4,

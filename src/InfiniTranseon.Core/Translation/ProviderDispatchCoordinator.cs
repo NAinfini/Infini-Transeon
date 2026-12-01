@@ -28,7 +28,7 @@ public sealed class ProviderDispatchCoordinator : IDisposable
     {
         private readonly object _gate = new();
         private readonly int _capacity = capacity;
-        private double _tokens = capacity;
+        private double _tokens = 1;
         private long _lastTimestamp = Stopwatch.GetTimestamp();
 
         public TimeSpan TakeOrDelay()
@@ -37,14 +37,15 @@ public sealed class ProviderDispatchCoordinator : IDisposable
             {
                 long now = Stopwatch.GetTimestamp();
                 double elapsedMinutes = (double)(now - _lastTimestamp) / Stopwatch.Frequency / 60d;
-                _tokens = Math.Min(_capacity, _tokens + elapsedMinutes * _capacity);
+                _tokens = Math.Min(1, _tokens + elapsedMinutes * _capacity);
                 _lastTimestamp = now;
                 if (_tokens >= 1)
                 {
                     _tokens -= 1;
                     return TimeSpan.Zero;
                 }
-                return TimeSpan.FromMinutes((1 - _tokens) / _capacity);
+                // A sub-tick deficit must not round to the same zero that means "acquired".
+                return TimeSpan.FromMilliseconds(Math.Max(1, (1 - _tokens) * 60_000 / _capacity));
             }
         }
     }
@@ -110,12 +111,10 @@ public sealed class ProviderDispatchCoordinator : IDisposable
         SemaphoreSlim provider = _providers.GetOrAdd(providerId, _ =>
             new SemaphoreSlim(_limits.PerProviderConcurrency, _limits.PerProviderConcurrency));
         TokenBucket bucket = _buckets.GetOrAdd(providerId, _ => new TokenBucket(_limits.RequestsPerMinute));
-        TimeSpan delay = bucket.TakeOrDelay();
-        if (delay > TimeSpan.Zero) await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
-
         decimal reserved = Reserve(profileId, providerId, cost);
         bool globalHeld = false;
         bool profileHeld = false;
+        bool providerHeld = false;
         try
         {
             await _global.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -123,11 +122,16 @@ public sealed class ProviderDispatchCoordinator : IDisposable
             await profile.WaitAsync(cancellationToken).ConfigureAwait(false);
             profileHeld = true;
             await provider.WaitAsync(cancellationToken).ConfigureAwait(false);
+            providerHeld = true;
+            TimeSpan delay;
+            while ((delay = bucket.TakeOrDelay()) > TimeSpan.Zero)
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
             return new ProviderDispatchLease(
                 this, profileId, providerId, cost, reserved, profile, provider);
         }
         catch
         {
+            if (providerHeld) provider.Release();
             if (profileHeld) profile.Release();
             if (globalHeld) _global.Release();
             ReleaseReservation(profileId, providerId, cost, reserved, spent: null);

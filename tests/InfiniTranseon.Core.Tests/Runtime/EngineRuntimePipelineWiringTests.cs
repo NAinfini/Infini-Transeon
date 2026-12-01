@@ -62,6 +62,8 @@ public sealed class EngineRuntimePipelineWiringTests
             [first],
             paused: false,
             TestContext.Current.CancellationToken);
+        Assert.Equal(2, inner.Enqueued.Count);
+        Assert.Equal(first, inner.Enqueued[^1].ExecutionToken.Source.TargetInstanceId);
         await pipeline.EnqueueAsync(OcrResult(first), TestContext.Current.CancellationToken);
         Assert.Equal(first, inner.Enqueued[^1].ExecutionToken.Source.TargetInstanceId);
     }

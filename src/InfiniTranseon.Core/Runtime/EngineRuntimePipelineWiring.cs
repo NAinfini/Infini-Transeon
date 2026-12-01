@@ -20,6 +20,7 @@ public sealed class PausableRuntimeTranslationPipeline :
     private readonly object _gate = new();
     private readonly HashSet<Guid> _registeredTargets = [];
     private readonly HashSet<Guid> _pausedTargets = [];
+    private readonly Dictionary<(Guid Target, Guid Track), OcrResultSnapshot> _observations = [];
     private bool _allPaused;
 
     public PausableRuntimeTranslationPipeline(
@@ -120,8 +121,13 @@ public sealed class PausableRuntimeTranslationPipeline :
 
     public ValueTask ReplaceAsync(
         RuntimeTranslationTarget target,
-        CancellationToken cancellationToken) =>
-        _inner.ReplaceAsync(target, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        lock (_gate)
+            foreach (var key in _observations.Keys.Where(key => key.Target == target.TargetInstanceId.Value).ToArray())
+                _observations.Remove(key);
+        return _inner.ReplaceAsync(target, cancellationToken);
+    }
 
     public void Unregister(TargetInstanceId targetInstanceId)
     {
@@ -130,6 +136,8 @@ public sealed class PausableRuntimeTranslationPipeline :
         {
             _registeredTargets.Remove(targetInstanceId.Value);
             _pausedTargets.Remove(targetInstanceId.Value);
+            foreach (var key in _observations.Keys.Where(key => key.Target == targetInstanceId.Value).ToArray())
+                _observations.Remove(key);
         }
         _inner.Unregister(targetInstanceId);
     }
@@ -138,6 +146,9 @@ public sealed class PausableRuntimeTranslationPipeline :
     {
         ArgumentNullException.ThrowIfNull(result);
         _publisher?.PublishOcrResult(result);
+        if (result.TerminalErrorCode is null)
+            lock (_gate) _observations[(result.ExecutionToken.Source.TargetInstanceId.Value,
+                result.ExecutionToken.Source.TextTrackId.Value)] = result;
         if (IsTargetPaused(result.ExecutionToken.Source.TargetInstanceId))
         {
             return ValueTask.CompletedTask;
@@ -158,14 +169,21 @@ public sealed class PausableRuntimeTranslationPipeline :
 
     public ValueTask DisposeAsync() => _inner.DisposeAsync();
 
-    private ValueTask SetInnerPausedAsync(
+    private async ValueTask SetInnerPausedAsync(
         IReadOnlyCollection<TargetInstanceId> targets,
         bool paused,
-        CancellationToken cancellationToken) =>
-        _inner is ITargetScopedRuntimeTranslationPipeline targetScoped
-            ? targetScoped.SetTargetsPausedAsync(targets, paused, cancellationToken)
-            : ValueTask.FromException(
-                new EngineRuntimeUnsupportedOperationException("targetScopedPause"));
+        CancellationToken cancellationToken)
+    {
+        if (_inner is not ITargetScopedRuntimeTranslationPipeline targetScoped)
+            throw new EngineRuntimeUnsupportedOperationException("targetScopedPause");
+        await targetScoped.SetTargetsPausedAsync(targets, paused, cancellationToken).ConfigureAwait(false);
+        if (paused) return;
+        OcrResultSnapshot[] latest;
+        lock (_gate) latest = _observations.Where(item => targets.Any(target => target.Value == item.Key.Target))
+            .Select(item => item.Value).ToArray();
+        foreach (var observation in latest)
+            await _inner.EnqueueAsync(observation, cancellationToken).ConfigureAwait(false);
+    }
 
     private static TargetInstanceId[] ValidateTargets(
         IReadOnlyCollection<TargetInstanceId> targetInstanceIds)

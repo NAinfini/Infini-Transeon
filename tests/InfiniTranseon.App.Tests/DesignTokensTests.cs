@@ -23,14 +23,6 @@ public sealed class DesignTokensTests
             .ToHashSet(StringComparer.Ordinal);
 
     [Theory]
-    [InlineData("SurfaceBackground")]
-    [InlineData("SurfaceCard")]
-    [InlineData("SurfaceCardHover")]
-    [InlineData("SurfaceSunken")]
-    [InlineData("SurfaceStroke")]
-    [InlineData("AccentDefault")]
-    [InlineData("AccentText")]
-    [InlineData("AccentDefaultText")]
     [InlineData("MotionFast")]
     [InlineData("MotionNormal")]
     [InlineData("FontMono")]
@@ -119,8 +111,8 @@ public sealed class DesignTokensTests
                 setter => (string)setter.Attribute("Value")!,
                 StringComparer.Ordinal);
 
-        Assert.Equal("{ThemeResource SurfaceCard}", setters["Background"]);
-        Assert.Equal("{ThemeResource SurfaceStroke}", setters["BorderBrush"]);
+        Assert.Equal("{ThemeResource CardBackgroundFillColorDefaultBrush}", setters["Background"]);
+        Assert.Equal("{ThemeResource CardStrokeColorDefaultBrush}", setters["BorderBrush"]);
     }
 
     [Fact]

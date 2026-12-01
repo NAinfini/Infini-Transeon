@@ -11,6 +11,7 @@
 
 #include <functional>
 #include <memory>
+#include <chrono>
 
 namespace infini::imaging { class device_runtime; }
 
@@ -48,13 +49,31 @@ struct captured_frame final {
     std::shared_ptr<frame_lease> lease;
 };
 
+// OCR consumes snapshots, not video. Admit at most 10 copies/s and one outstanding copy;
+// callers serialize access with the capture source's mutex.
+class capture_copy_admission final {
+public:
+    static constexpr std::chrono::milliseconds interval{100};
+    [[nodiscard]] bool try_acquire(std::chrono::steady_clock::time_point now) noexcept {
+        if (pending_ || now < next_) return false;
+        pending_ = true;
+        next_ = now + interval;
+        return true;
+    }
+    void complete() noexcept { pending_ = false; }
+private:
+    std::chrono::steady_clock::time_point next_{};
+    bool pending_{};
+};
+
 class capture_source {
 public:
     using frame_callback = std::function<void(std::shared_ptr<captured_frame>)>;
     using lifecycle_callback = std::function<void(capture_lifecycle)>;
+    using demand_callback = std::function<bool()>;
 
     virtual ~capture_source() = default;
-    virtual void start(frame_callback on_frame, lifecycle_callback on_lifecycle) = 0;
+    virtual void start(frame_callback on_frame, lifecycle_callback on_lifecycle, demand_callback needs_frame) = 0;
     virtual void stop() noexcept = 0;
     [[nodiscard]] virtual capture_source_descriptor descriptor() const noexcept = 0;
     [[nodiscard]] virtual bool running() const noexcept = 0;
@@ -72,7 +91,7 @@ public:
     windows_capture_source(const windows_capture_source&) = delete;
     windows_capture_source& operator=(const windows_capture_source&) = delete;
 
-    void start(frame_callback on_frame, lifecycle_callback on_lifecycle) override;
+    void start(frame_callback on_frame, lifecycle_callback on_lifecycle, demand_callback needs_frame) override;
     void stop() noexcept override;
     [[nodiscard]] capture_source_descriptor descriptor() const noexcept override;
     [[nodiscard]] bool running() const noexcept override;

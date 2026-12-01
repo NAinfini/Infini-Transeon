@@ -60,28 +60,19 @@
     <x:Double x:Key="ProfileCardWidth">320</x:Double>
     <GridLength x:Key="ProfileCardThumbHeight">168</GridLength>
 
-    <!--
-        Surface/accent brushes: single reference point wrapping system Fluent resources. Pages must
-        bind these keys, never the underlying system brush keys directly. StaticResource aliases
-        point at theme-aware system brushes, so Light, Dark, and High Contrast continue to follow
-        the active XamlControlsResources theme dictionary.
-    -->
-    <StaticResource x:Key="SurfaceBackground" ResourceKey="SolidBackgroundFillColorBaseBrush" />
-    <StaticResource x:Key="SurfaceCard" ResourceKey="CardBackgroundFillColorDefaultBrush" />
-    <StaticResource x:Key="SurfaceCardHover" ResourceKey="CardBackgroundFillColorSecondaryBrush" />
-    <StaticResource x:Key="SurfaceSunken" ResourceKey="SolidBackgroundFillColorSecondaryBrush" />
-    <StaticResource x:Key="SurfaceStroke" ResourceKey="CardStrokeColorDefaultBrush" />
-    <StaticResource x:Key="AccentDefault" ResourceKey="AccentFillColorDefaultBrush" />
-    <!--
-        Two different jobs, so two tokens: AccentText tints content that sits on an ordinary
-        surface, while AccentDefaultText is the foreground for content drawn on top of the
-        AccentDefault fill. Using the tint on an accent fill leaves the content unreadable.
-    -->
-    <StaticResource x:Key="AccentText" ResourceKey="AccentTextFillColorPrimaryBrush" />
-    <StaticResource x:Key="AccentDefaultText" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+    <!-- Bind system brushes directly with ThemeResource. Static aliases freeze the launch theme. -->
 
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Light">
+            <!-- Primary actions must not resemble disabled buttons when Windows uses a gray accent. -->
+            <SolidColorBrush x:Key="AccentButtonBackground" Color="#005FB8" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#0054A3" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#00478A" />
+            <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundDisabled" Color="#E3E3E3" />
+            <SolidColorBrush x:Key="AccentButtonForegroundDisabled" Color="#858585" />
             <SolidColorBrush x:Key="StatusSuccessBrush" Color="#0F7B0F" />
             <SolidColorBrush x:Key="StatusSuccessBackgroundBrush" Color="#DFF6DD" />
             <SolidColorBrush x:Key="StatusWarningBrush" Color="#9D5D00" />
@@ -109,6 +100,14 @@
             <SolidColorBrush x:Key="RegionCanvasResizeFillBrush" Color="#FFFFFFFF" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Dark">
+            <SolidColorBrush x:Key="AccentButtonBackground" Color="#0067C0" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#0078D4" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#005A9E" />
+            <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundDisabled" Color="#36383D" />
+            <SolidColorBrush x:Key="AccentButtonForegroundDisabled" Color="#858993" />
             <SolidColorBrush x:Key="StatusSuccessBrush" Color="#6CCB5F" />
             <SolidColorBrush x:Key="StatusSuccessBackgroundBrush" Color="#1B3B1B" />
             <SolidColorBrush x:Key="StatusWarningBrush" Color="#FCE100" />
@@ -135,6 +134,14 @@
             <SolidColorBrush x:Key="RegionCanvasResizeFillBrush" Color="#FFFFFFFF" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="HighContrast">
+            <SolidColorBrush x:Key="AccentButtonBackground" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="AccentButtonForeground" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundDisabled" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="AccentButtonForegroundDisabled" Color="{ThemeResource SystemColorGrayTextColor}" />
             <SolidColorBrush x:Key="StatusSuccessBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="StatusSuccessBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="StatusWarningBrush" Color="{ThemeResource SystemColorWindowTextColor}" />

@@ -44,6 +44,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
     private readonly Dictionary<Guid, Guid> _profileTargetIdsByCaptureTargetId = [];
     private Guid _editingProfileId;
     private bool _isSynchronizingDesktopRegion;
+    private long _translationTestRevision;
 
     public SetupWizardViewModel(
         ICaptureProbe captureProbe,
@@ -78,7 +79,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
             () => CanSaveDraft);
         TestTranslationCommand = new AsyncRelayCommand(
             TestTranslationAsync,
-            () => !IsTranslationTestBusy && HasReadyLanguages && SelectedProvider is not null);
+            () => CanExecuteTestTranslation);
         AddDefaultRegion();
     }
 
@@ -306,7 +307,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
     public bool IsDraftSaved => SavedProfileId != Guid.Empty && WasSavedAsDraft;
 
     public bool CanExecuteTestTranslation =>
-        !IsTranslationTestBusy && HasReadyLanguages && SelectedProvider is not null;
+        !IsTranslationTestBusy && HasReadyLanguages && HasReadyProvider;
 
     /// <summary>Step 1 gate: a named profile with at least one ready capture target.</summary>
     public bool Step1Ready => HasReadyTarget && !string.IsNullOrWhiteSpace(ProfileName);
@@ -613,6 +614,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
 
         const string sampleText = "Hello, adventurer.";
         const string sampleSourceLanguage = "en";
+        long revision = _translationTestRevision;
         IsTranslationTestBusy = true;
         TranslationTestError = string.Empty;
         TranslationTestErrorDetail = string.Empty;
@@ -627,6 +629,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
                     Context: null,
                     ProviderId: SelectedProvider.Id),
                 CancellationToken.None).ConfigureAwait(true);
+            if (revision != _translationTestRevision) return;
             if (result.ErrorCode is not null)
             {
                 TranslationTestError = result.ErrorCode;
@@ -639,6 +642,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
         }
         catch (Exception exception)
         {
+            if (revision != _translationTestRevision) return;
             TranslationTestError = ProbeErrorPresenter.UnexpectedExceptionCode;
             TranslationTestErrorDetail = exception.ToString();
         }
@@ -925,6 +929,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
 
     partial void OnSelectedProviderChanged(ProviderRow? value)
     {
+        InvalidateTranslationTest();
         SaveCommand.NotifyCanExecuteChanged();
         SaveDraftCommand.NotifyCanExecuteChanged();
         TestTranslationCommand.NotifyCanExecuteChanged();
@@ -941,6 +946,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
 
     partial void OnTargetLanguageChanged(string value)
     {
+        InvalidateTranslationTest();
         SaveCommand.NotifyCanExecuteChanged();
         SaveDraftCommand.NotifyCanExecuteChanged();
         TestTranslationCommand.NotifyCanExecuteChanged();
@@ -954,6 +960,16 @@ public sealed partial class SetupWizardViewModel : ObservableObject
     }
 
     partial void OnIsTranslationTestBusyChanged(bool value) => TestTranslationCommand.NotifyCanExecuteChanged();
+
+    private void InvalidateTranslationTest()
+    {
+        _translationTestRevision++;
+        TranslationTestResult = string.Empty;
+        TranslationTestError = string.Empty;
+        TranslationTestErrorDetail = string.Empty;
+        TranslationTestLatency = TimeSpan.Zero;
+        OnPropertyChanged(nameof(CanExecuteTestTranslation));
+    }
 
     private void AddDefaultRegion() => AddRegion("Dialogue", RegionPriorityLevel.P0);
 

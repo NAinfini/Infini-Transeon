@@ -206,7 +206,7 @@ public sealed class RealSettingsService : ISettingsService
                 ? provider.UnavailableStateResourceKey ?? "ProviderStateUnavailable"
                 : !hasEndpoint ? "ProviderStateEndpointMissing"
                 : !provider.RequiresCredential ? "ProviderStateAvailableOffline"
-                : present ? "ProviderStateConnected"
+                : present ? "ProviderStateCredentialsSaved"
                 : "ProviderStateCredentialMissing";
             rows.Add(new ProviderRow(
                 provider.DisplayName,

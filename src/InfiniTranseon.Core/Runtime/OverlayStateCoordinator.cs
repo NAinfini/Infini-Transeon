@@ -17,6 +17,7 @@ public sealed class OverlayStateCoordinator
         public OverlaySlotState State { get; set; } = OverlaySlotState.Waiting;
         public string Text { get; set; } = string.Empty;
         public DateTimeOffset? LastAppliedAtUtc { get; set; }
+        public IReadOnlyList<OverlayTextLine>? ResolvedLines { get; set; }
     }
 
     private sealed class RegionState
@@ -135,6 +136,24 @@ public sealed class OverlayStateCoordinator
         }
     }
 
+    internal OverlayDesiredState PresentRegion(Guid regionId, SourceGenerationToken source,
+        OverlayPixelRect bounds, OverlayRegionStyleSnapshot style,
+        IReadOnlyList<TranslationChannelDefinition> channels, IReadOnlyList<OverlaySlotSnapshot> slots)
+    {
+        lock (_gate)
+        {
+            BeginRegion(regionId, source, bounds, style, [], channels);
+            foreach (OverlaySlotSnapshot snapshot in slots)
+            {
+                SlotState slot = _regions[regionId].Slots.Values.Single(slot => slot.SlotId == snapshot.SlotId);
+                slot.ResolvedLines = snapshot.Lines;
+                slot.State = snapshot.State;
+                slot.StageIndex = snapshot.StageIndex;
+            }
+            return SnapshotUnsafe();
+        }
+    }
+
     public bool Clear(out OverlayDesiredState? state)
     {
         lock (_gate)
@@ -147,44 +166,6 @@ public sealed class OverlayStateCoordinator
             _regions.Clear();
             _sourceRegions.Clear();
             AdvanceRevision();
-            state = SnapshotUnsafe();
-            return true;
-        }
-    }
-
-    public bool RemoveAreaRegionsExcept(
-        CaptureAreaKey area,
-        IReadOnlySet<Guid> retainedRegionIds,
-        out IReadOnlyList<Guid> removedRegionIds,
-        out OverlayDesiredState? state)
-    {
-        ArgumentNullException.ThrowIfNull(area);
-        ArgumentNullException.ThrowIfNull(retainedRegionIds);
-        if (retainedRegionIds.Any(id => id == Guid.Empty))
-            throw new ArgumentException(
-                "Retained overlay region identities cannot be empty.",
-                nameof(retainedRegionIds));
-        lock (_gate)
-        {
-            Guid[] removed = _regions.Values
-                .Where(region => region.Source.Area == area &&
-                    !retainedRegionIds.Contains(region.RegionId))
-                .Select(region => region.RegionId)
-                .ToArray();
-            if (removed.Length == 0)
-            {
-                removedRegionIds = Array.Empty<Guid>();
-                state = null;
-                return false;
-            }
-            foreach (Guid regionId in removed)
-            {
-                RegionState region = _regions[regionId];
-                _regions.Remove(regionId);
-                _sourceRegions.Remove(region.Source);
-            }
-            AdvanceRevision();
-            removedRegionIds = Array.AsReadOnly(removed);
             state = SnapshotUnsafe();
             return true;
         }
@@ -312,12 +293,15 @@ public sealed class OverlayStateCoordinator
         for (int index = 0; index < ordered.Length; index++)
         {
             SlotState slot = ordered[index];
-            string[] texts = slot.Text.Split('\n');
-            OverlayTextLine[] lines = lineForLine && slot.Text.Length != 0 &&
+            string[] texts = slot.Text.Replace("\r\n", "\n", StringComparison.Ordinal)
+                .Trim('\r', '\n').Split('\n');
+            OverlayTextLine[] lines = slot.ResolvedLines is not null
+                ? slot.ResolvedLines.ToArray()
+                : lineForLine && slot.Text.Length != 0 &&
                     texts.Length == region.SourceLines.Count
                 ? [.. texts.Select((text, line) => new OverlayTextLine(text, region.SourceLines[line]))]
                 : [new OverlayTextLine(
-                    slot.Text,
+                    string.Join('\n', texts),
                     Band(region.Bounds, index, ordered.Length),
                     Math.Max(1, region.SourceLines.Count))];
             snapshots[index] = new OverlaySlotSnapshot(

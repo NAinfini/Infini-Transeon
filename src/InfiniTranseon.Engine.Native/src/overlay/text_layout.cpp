@@ -4,38 +4,13 @@
 #include <cmath>
 
 namespace infini::overlay {
-namespace {
-
-[[nodiscard]] std::uint32_t estimate_lines(
-    const std::u16string& text,
-    const float width,
-    const float font_size) noexcept {
-    if (text.empty()) return 1U;
-    const auto characters_per_line = static_cast<std::uint32_t>(std::max(
-        1.0F,
-        std::floor(width / std::max(1.0F, font_size * 0.58F))));
-    std::uint32_t lines = 1U;
-    std::uint32_t column = 0U;
-    for (const char16_t character : text) {
-        if (character == u'\n') {
-            ++lines;
-            column = 0U;
-        } else if (++column > characters_per_line) {
-            ++lines;
-            column = 1U;
-        }
-    }
-    return lines;
-}
-
-} // namespace
-
 std::vector<line_layout> layout_slot_lines(
     const region& value,
     const slot& item,
+    IDWriteFactory* factory,
     const float pixels_per_dip) {
     const rect_f display = display_bounds(value);
-    if (item.lines.empty() || pixels_per_dip <= 0.0F ||
+    if (!factory || item.lines.empty() || pixels_per_dip <= 0.0F ||
         value.bounds.width <= 0.0F || value.bounds.height <= 0.0F ||
         display.width <= 0.0F || display.height <= 0.0F) return {};
 
@@ -45,7 +20,6 @@ std::vector<line_layout> layout_slot_lines(
     const float scale_x = display.width / value.bounds.width;
     const float scale_y = display.height / value.bounds.height;
     const float padding = value.style.padding * pixels_per_dip;
-    const float floor = value.style.minimum_font_size * pixels_per_dip;
 
     std::vector<line_layout> result;
     result.reserve(item.lines.size());
@@ -55,30 +29,87 @@ std::vector<line_layout> layout_slot_lines(
             display.y + (line.bounds.y - value.bounds.y) * scale_y,
             line.bounds.width * scale_x,
             line.bounds.height * scale_y};
-        const float available_width = std::max(1.0F, bounds.width - 2.0F * padding);
-        const float available_height = std::max(1.0F, bounds.height);
-        // The replaced text filled its rectangle, so the translation takes its size from that
-        // rectangle rather than from the profile's preferred size - that is what keeps the two
-        // roughly the same size. A rectangle covering several captured lines divides its height
-        // between them first; the trailing factor is the share of a line's box its glyphs occupy.
-        const auto covered = static_cast<float>(std::max(1U, line.source_line_count));
-        float font_size = std::max(floor, available_height / covered * 0.78F);
-        std::uint32_t lines = estimate_lines(line.text, available_width, font_size);
-        while (value.style.automatic_shrink && font_size > floor &&
-               (lines > value.style.maximum_lines ||
-                static_cast<float>(lines) * font_size * 1.25F > available_height)) {
-            font_size = std::max(floor, font_size - pixels_per_dip);
-            lines = estimate_lines(line.text, available_width, font_size);
+        const bool single = line.source_line_count == 1U;
+        const float available_width = (std::max)(1.0F,
+            bounds.width - (line.source_line_count == 1U ? 0.0F : 2.0F * padding));
+        const float available_height = (std::max)(1.0F, bounds.height);
+        const float preferred = value.style.preferred_font_size * pixels_per_dip;
+        line_layout placed{};
+        placed.bounds = bounds;
+        placed.font_size = preferred;
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
+        if (FAILED(factory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, preferred, L"", &format))) return {};
+        if (FAILED(format->SetWordWrapping(single ? DWRITE_WORD_WRAPPING_NO_WRAP : DWRITE_WORD_WRAPPING_WRAP))) return {};
+        const std::wstring text(line.text.begin(), line.text.end());
+        if (FAILED(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+                format.Get(), available_width, available_height, &placed.text))) return {};
+        DWRITE_TEXT_METRICS metrics{};
+        DWRITE_OVERHANG_METRICS overhang{};
+        const auto measure = [&](const float size) {
+            placed.font_size = size;
+            return SUCCEEDED(placed.text->SetFontSize(size, {0U, static_cast<UINT32>(text.size())})) &&
+                SUCCEEDED(placed.text->GetMetrics(&metrics)) &&
+                SUCCEEDED(placed.text->GetOverhangMetrics(&overhang));
+        };
+        if (!measure(preferred)) return {};
+        // Fit visible glyphs, not the font's ascender/descender padding. A physical OCR box must
+        // not be inflated by a DIP minimum; small game labels still need to fit at high DPI.
+        const auto fits = [&] {
+            const float ink_width = available_width + overhang.left + overhang.right;
+            const float ink_height = available_height + overhang.top + overhang.bottom;
+            return ink_width <= available_width + .01F && ink_height <= available_height + .01F &&
+                (single || (metrics.height <= available_height + .01F && metrics.lineCount <= value.style.maximum_lines));
+        };
+        if ((single || value.style.automatic_shrink) && !fits()) {
+            float low = .1F, high = preferred;
+            for (int step = 0; step < 12; ++step) {
+                const float candidate = (low + high) * .5F;
+                if (!measure(candidate)) return {};
+                if (fits()) low = candidate; else high = candidate;
+            }
+            if (!measure(low)) return {};
         }
-        result.push_back(line_layout{
-            bounds,
-            font_size,
-            std::min(lines, value.style.maximum_lines),
-            lines > value.style.maximum_lines ||
-                static_cast<float>(lines) * font_size * 1.25F > available_height,
-        });
+        const float ink_width = (std::max)(0.0F, available_width + overhang.left + overhang.right);
+        const float ink_height = (std::max)(0.0F, available_height + overhang.top + overhang.bottom);
+        const float inset = single ? 0.0F : (bounds.width - available_width) * .5F;
+        const float horizontal = value.style.alignment == text_alignment::center ? .5F
+            : value.style.alignment == text_alignment::right ? 1.0F : 0.0F;
+        placed.ink_bounds = {bounds.x + inset + (available_width - ink_width) * horizontal,
+            bounds.y + (single ? (available_height - ink_height) * .5F : 0.0F), ink_width, ink_height};
+        placed.origin = {placed.ink_bounds.x + overhang.left, placed.ink_bounds.y + overhang.top};
+        placed.line_count = metrics.lineCount;
+        // Shrinking a CJK label must also shrink its decoration. Below 16 physical pixels,
+        // even a one-pixel outline fills the counters and joins neighboring strokes.
+        placed.outline_width = ink_height < 16.0F ? 0.0F
+            : (std::min)({value.style.outline_width * pixels_per_dip, .75F, placed.font_size / 40.0F});
+        result.push_back(std::move(placed));
     }
     return result;
+}
+
+rect_f text_background_bounds(
+    const region& value, const slot_line& source, const line_layout& placed,
+    rect_f measured_text, const float pixels_per_dip) noexcept {
+    const rect_f display = display_bounds(value);
+    const float padding = (std::max)(2.0F, value.style.padding * pixels_per_dip * 0.5F);
+    if (source.source_line_count == 1U) {
+        const float right = (std::max)(measured_text.x + measured_text.width,
+            placed.bounds.x + placed.bounds.width);
+        const float bottom = (std::max)(measured_text.y + measured_text.height,
+            placed.bounds.y + placed.bounds.height);
+        measured_text.x = (std::min)(measured_text.x, placed.bounds.x);
+        measured_text.y = (std::min)(measured_text.y, placed.bounds.y);
+        measured_text.width = right - measured_text.x;
+        measured_text.height = bottom - measured_text.y;
+    }
+    const float left = (std::max)(display.x, measured_text.x - padding);
+    const float top = (std::max)(display.y, measured_text.y - padding);
+    const float right = (std::min)(display.x + display.width,
+        measured_text.x + measured_text.width + padding);
+    const float bottom = (std::min)(display.y + display.height,
+        measured_text.y + measured_text.height + padding);
+    return {left, top, (std::max)(0.0F, right - left), (std::max)(0.0F, bottom - top)};
 }
 
 } // namespace infini::overlay

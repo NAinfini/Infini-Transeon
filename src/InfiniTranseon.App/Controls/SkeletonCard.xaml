@@ -20,19 +20,19 @@
                 Width="180"
                 HorizontalAlignment="Left"
                 CornerRadius="{StaticResource ControlCorner}"
-                Background="{ThemeResource SurfaceSunken}" />
+                Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}" />
             <Border
                 Height="12"
                 Width="120"
                 HorizontalAlignment="Left"
                 CornerRadius="{StaticResource ControlCorner}"
-                Background="{ThemeResource SurfaceSunken}" />
+                Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}" />
             <Border
                 Height="12"
                 Width="220"
                 HorizontalAlignment="Left"
                 CornerRadius="{StaticResource ControlCorner}"
-                Background="{ThemeResource SurfaceSunken}" />
+                Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}" />
         </StackPanel>
     </Border>
 </UserControl>

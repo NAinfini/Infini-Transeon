@@ -197,7 +197,7 @@ public sealed class RuntimeBackendCoordinator : IRecoverableRuntimeBackend, ITra
         _pipeline = pipeline;
         _dispatcher = new RuntimeEngineEventDispatcher(
             cloudOcr,
-            pipeline.EnqueueAsync,
+            DispatchOcrAsync,
             targetLifecycle,
             HandleBudgetSnapshotAsync,
             localOcr: localOcr);
@@ -237,6 +237,19 @@ public sealed class RuntimeBackendCoordinator : IRecoverableRuntimeBackend, ITra
         }
         if (_budgetSnapshot is not null)
             await _budgetSnapshot(snapshot, cancellationToken).ConfigureAwait(false);
+    }
+
+    private readonly SemaphoreSlim _ocrAdmission = new(1, 1);
+    private bool _acceptOcr = true;
+
+    private async ValueTask DispatchOcrAsync(OcrResultSnapshot result, CancellationToken cancellationToken)
+    {
+        await _ocrAdmission.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_acceptOcr) await _pipeline.EnqueueAsync(result, cancellationToken).ConfigureAwait(false);
+        }
+        finally { _ocrAdmission.Release(); }
     }
 
     public async ValueTask StartAsync(CancellationToken cancellationToken)
@@ -450,11 +463,17 @@ public sealed class RuntimeBackendCoordinator : IRecoverableRuntimeBackend, ITra
         catch (Exception exception) { failures.Add(exception); }
         _stop.Dispose();
         _configurationGate.Dispose();
+        _ocrAdmission.Dispose();
         if (failures.Count > 0) throw new AggregateException(failures);
     }
 
     private async ValueTask RollbackAsync()
     {
+        // Drain admitted OCR before unregistering; keep the event reader alive to drain
+        // native shutdown events and allow capture-removal acknowledgements to arrive.
+        await _ocrAdmission.WaitAsync().ConfigureAwait(false);
+        try { _acceptOcr = false; }
+        finally { _ocrAdmission.Release(); }
         var failures = new List<Exception>();
         for (int index = _active.Count - 1; index >= 0; index--)
         {

@@ -4,7 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     IsTabStop="False">
     <Border
-        Background="{ThemeResource SurfaceSunken}"
+        Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
         CornerRadius="{StaticResource ControlCorner}"
         Padding="{StaticResource SettingRowPadding}">
         <Grid ColumnSpacing="{StaticResource SpaceM}">
@@ -15,7 +15,7 @@
             <FontIcon
                 Glyph="&#xE9D2;"
                 FontSize="{StaticResource TypeBodyLarge}"
-                Foreground="{ThemeResource AccentText}" />
+                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
             <StackPanel Grid.Column="1" Spacing="{StaticResource SpaceXS}">
                 <TextBlock
                     x:Name="SummaryText"

@@ -23,7 +23,8 @@ public static class RuntimeDiagnosticPresenter
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(errorCode);
         return
-            errorCode.StartsWith("pipeline.", StringComparison.Ordinal)
+            (errorCode.StartsWith("pipeline.", StringComparison.Ordinal) ||
+                errorCode.StartsWith("provider.", StringComparison.Ordinal))
                 ? "RuntimeDiagnosticCategoryPipeline" :
             errorCode.StartsWith("performance.", StringComparison.Ordinal)
                 ? "RuntimeDiagnosticCategoryPerformance" :
@@ -35,8 +36,18 @@ public static class RuntimeDiagnosticPresenter
     public static string ResourceKeyFor(string errorCode)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(errorCode);
+        if (errorCode is "provider.translation.incompleteBatch")
+            return "RuntimeDiagnosticTranslationIncompleteBatch";
+        if (errorCode is "provider.translation.invalidBatch")
+            return "RuntimeDiagnosticTranslationInvalidBatch";
+        if (errorCode.StartsWith("provider.", StringComparison.Ordinal))
+            return ProbeErrorPresenter.ResourceKeyFor(errorCode);
         return errorCode switch
         {
+            "pipeline.translation.started" => "RuntimeDiagnosticTranslationStarted",
+            "pipeline.translation.progress" => "RuntimeDiagnosticTranslationProgress",
+            "pipeline.translation.completed" => "RuntimeDiagnosticTranslationCompleted",
+            "pipeline.translation.cancelled" => "RuntimeDiagnosticTranslationCancelled",
             "pipeline.targetNotRegistered" or "pipeline.targetAlreadyRegistered" or
                 "pipeline.targetReplacementInvalid" => "RuntimeDiagnosticTargetBinding",
             "pipeline.staleSource" => "RuntimeDiagnosticStaleSource",
@@ -44,8 +55,9 @@ public static class RuntimeDiagnosticPresenter
                 "RuntimeDiagnosticRegionBinding",
             "pipeline.ocrPostProcessingFailed" => "RuntimeDiagnosticOcrPostProcessingFailed",
             "pipeline.channelsInvalid" => "RuntimeDiagnosticChannelsInvalid",
-            "pipeline.overlayClearFailed" or "pipeline.overlayReconciliationFailed" =>
+            "pipeline.overlayClearFailed" or "pipeline.overlayUpdateFailed" =>
                 "RuntimeDiagnosticOverlayFailed",
+            "pipeline.translation.lineCountMismatch" => "RuntimeDiagnosticTranslationLineCountMismatch",
             "pipeline.translationFailed" => "RuntimeDiagnosticTranslationFailed",
             "engine.runtime.restarting" => "RuntimeDiagnosticEngineRestarting",
             "engine.runtime.restartFailed" => "RuntimeDiagnosticEngineRestartFailed",
@@ -75,6 +87,13 @@ public static class RuntimeDiagnosticPresenter
         "RuntimeDiagnosticChannelsInvalid",
         "RuntimeDiagnosticOverlayFailed",
         "RuntimeDiagnosticTranslationFailed",
+        "RuntimeDiagnosticTranslationLineCountMismatch",
+        "RuntimeDiagnosticTranslationIncompleteBatch",
+        "RuntimeDiagnosticTranslationInvalidBatch",
+        "RuntimeDiagnosticTranslationStarted",
+        "RuntimeDiagnosticTranslationProgress",
+        "RuntimeDiagnosticTranslationCompleted",
+        "RuntimeDiagnosticTranslationCancelled",
         "RuntimeDiagnosticEngineRestarting",
         "RuntimeDiagnosticEngineRestartFailed",
         "RuntimeDiagnosticEngineStopTeardownFailed",

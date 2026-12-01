@@ -52,7 +52,11 @@ public sealed record TranslationRequest(
     ProviderCostReservation CostReservation,
     bool StrictOffline,
     TranslationOperation Operation = TranslationOperation.Translate,
-    string? StylePrompt = null);
+    string? StylePrompt = null)
+{
+    /// <summary>LLM batch response uses explicit source IDs instead of newline alignment.</summary>
+    public bool ReturnLineIds { get; init; }
+}
 
 public sealed record ProviderUsage(long InputUnits, long OutputUnits, string BillingUnit)
 {
@@ -62,7 +66,10 @@ public sealed record ProviderUsage(long InputUnits, long OutputUnits, string Bil
 public abstract record ProviderWireEvent;
 public sealed record ProviderDelta(long ProviderDeltaSequence, string Text) : ProviderWireEvent;
 public sealed record ProviderDone(long LastProviderDeltaSequence, ProviderUsage Usage) : ProviderWireEvent;
-public sealed record ProviderWireFailure(string ErrorCode, bool Retryable) : ProviderWireEvent;
+public sealed record ProviderWireFailure(string ErrorCode, bool Retryable) : ProviderWireEvent
+{
+    public TimeSpan? RetryAfter { get; init; }
+}
 public sealed record ProviderWireCancelled(string ReasonCode) : ProviderWireEvent;
 
 public abstract record ProviderEvent(StageExecutionToken Execution);
@@ -78,7 +85,10 @@ public sealed record ProviderCompleted(
 public sealed record ProviderFailed(
     StageExecutionToken Execution,
     string ErrorCode,
-    bool Retryable) : ProviderEvent(Execution);
+    bool Retryable) : ProviderEvent(Execution)
+{
+    public DateTimeOffset? RetryAtUtc { get; init; }
+}
 public sealed record ProviderCancelled(
     StageExecutionToken Execution,
     string ReasonCode) : ProviderEvent(Execution);

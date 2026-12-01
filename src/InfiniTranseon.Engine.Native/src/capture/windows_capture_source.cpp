@@ -96,6 +96,8 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
     std::uint32_t last_dpi{96U};
     winrt::Windows::Graphics::SizeInt32 pool_size{};
     LUID luid{};
+    capture_copy_admission copy_admission;
+    demand_callback needs_frame;
 
     void notify_lifecycle(const capture_lifecycle lifecycle) noexcept {
         lifecycle_callback callback;
@@ -141,6 +143,7 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
     }
 
     void frame_arrived(Direct3D11CaptureFramePool const& sender) noexcept {
+        bool copy_acquired = false;
         try {
             if (!is_running.load()) return;
             Direct3D11CaptureFrame frame = sender.TryGetNextFrame();
@@ -153,6 +156,19 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
             if (recreating.load()) {
                 frame.Close();
                 return;
+            }
+            if (size.Width == pool_size.Width && size.Height == pool_size.Height) {
+                demand_callback demand;
+                { std::scoped_lock lock(gate); demand = needs_frame; }
+                if (!demand || !demand()) { frame.Close(); return; }
+                {
+                    std::scoped_lock lock(gate);
+                    copy_acquired = copy_admission.try_acquire(std::chrono::steady_clock::now());
+                }
+                if (!copy_acquired) {
+                    frame.Close();
+                    return;
+                }
             }
             const std::uint64_t current_sequence = sequence.fetch_add(1U) + 1U;
             latest_requested_sequence.store(current_sequence);
@@ -242,6 +258,10 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
                     copy_lease->release_root();
                     const auto state = weak_state.lock();
                     if (!state) return;
+                    {
+                        std::scoped_lock lock(state->gate);
+                        state->copy_admission.complete();
+                    }
                     if (result.status != imaging::device_submission_status::completed) {
                         state->notify_lifecycle(result.status == imaging::device_submission_status::device_lost
                                 ? capture_lifecycle::device_lost
@@ -274,7 +294,8 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
                     state->emit_frame(std::move(output));
                 });
             copy_lease->release_root();
-            if (!queued) notify_lifecycle(capture_lifecycle::unsupported);
+            if (queued) copy_acquired = false; // Completion owns the admission until the GPU is done.
+            else notify_lifecycle(capture_lifecycle::unsupported);
         } catch (const winrt::hresult_error& error) {
             notify_lifecycle(error.code() == DXGI_ERROR_DEVICE_REMOVED ||
                 error.code() == DXGI_ERROR_DEVICE_RESET
@@ -282,6 +303,10 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
                 : capture_lifecycle::unsupported);
         } catch (...) {
             notify_lifecycle(capture_lifecycle::unsupported);
+        }
+        if (copy_acquired) {
+            std::scoped_lock lock(gate);
+            copy_admission.complete();
         }
     }
 };
@@ -305,7 +330,7 @@ windows_capture_source::windows_capture_source(
 
 windows_capture_source::~windows_capture_source() { stop(); }
 
-void windows_capture_source::start(frame_callback on_frame, lifecycle_callback on_lifecycle) {
+void windows_capture_source::start(frame_callback on_frame, lifecycle_callback on_lifecycle, demand_callback needs_frame) {
     if (!on_frame || impl_->is_running.exchange(true))
         throw std::logic_error("capture source is already running or has no callback");
     try {
@@ -313,6 +338,7 @@ void windows_capture_source::start(frame_callback on_frame, lifecycle_callback o
             std::scoped_lock lock(impl_->gate);
             impl_->on_frame = std::move(on_frame);
             impl_->on_lifecycle = std::move(on_lifecycle);
+            impl_->needs_frame = std::move(needs_frame);
         }
         impl_->direct3d_device = create_direct3d_device(impl_->d3d_device.Get());
         impl_->item = create_item(impl_->descriptor);
@@ -323,6 +349,10 @@ void windows_capture_source::start(frame_callback on_frame, lifecycle_callback o
             3,
             impl_->pool_size);
         impl_->session = impl_->frame_pool.CreateCaptureSession(impl_->item);
+        // Windows 11 24H2 can throttle capture at the OS, before frame delivery. Older supported
+        // Windows versions still use the same bounded copy admission below.
+        if (const auto paced = impl_->session.try_as<IGraphicsCaptureSession5>())
+            paced.MinUpdateInterval(capture_copy_admission::interval);
         impl_->session.IsCursorCaptureEnabled(false);
         bool border_required{};
         try {
@@ -371,6 +401,7 @@ void windows_capture_source::stop() noexcept {
         lease = std::exchange(impl_->latest_lease, {});
         impl_->on_frame = {};
         impl_->on_lifecycle = {};
+        impl_->needs_frame = {};
     }
     if (lease) lease->release_root();
     impl_->session = nullptr;

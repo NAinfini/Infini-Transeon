@@ -71,6 +71,7 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
     // rejection is logged; the hub's per-reason counters (see RuntimeEventHub) remain exact.
     private const int RejectionLogInterval = 50;
     private int _rejectionLogCounter;
+    private int _ocrLogCounter;
 
     // Set whenever a new engine instance is subscribed (fresh start or hot/cold restart) and cleared
     // once the first live OCR/translation event of that instance has told RuntimeStateStore to adopt
@@ -1051,6 +1052,7 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
         // live OCR/translation event so tokens still in flight from the previous instance are
         // rejected as stale rather than silently mixed into the new session's state.
         _epochPending = true;
+        _ocrLogCounter = 0;
         engine.StatusChanged += OnEngineStatusChanged;
         engine.TargetsChanged += OnEngineTargetsChanged;
         engine.OcrResultReceived += OnEngineOcrResultReceived;
@@ -1062,6 +1064,8 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
     private void OnEngineStatusChanged(object? sender, EngineRuntimeStatusChange change)
     {
         _lastChange = change;
+        if (change.Status is EngineRuntimeStatus.Starting or EngineRuntimeStatus.Stopped or EngineRuntimeStatus.Faulted)
+            _eventHub.ClearTranslationProgress();
         _statusLog?.Record(new StatusEvent(
             change.OccurredAtUtc,
             "runtime.engine",
@@ -1081,6 +1085,8 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
     private void OnEngineTargetsChanged(object? sender, EngineTargetSnapshotEvent target)
     {
         TargetLifecycleEvent lifecycle = target.Lifecycle;
+        if (lifecycle.Target.State == TargetLifecycleState.Closed)
+            _eventHub.RemoveTranslationProgress(lifecycle.Target.TargetInstanceId);
         _statusLog?.Record(new StatusEvent(
             lifecycle.OccurredAtUtc,
             "runtime.capture",
@@ -1128,6 +1134,16 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
 
     private void OnEngineDiagnosticRaised(object? sender, EngineDiagnostic diagnostic)
     {
+        var arguments = new Dictionary<string, StatusArgument>();
+        if (diagnostic.TranslationProgress is { } progress)
+        {
+            arguments["translatedLines"] = progress.TranslatedLines;
+            arguments["totalLines"] = progress.TotalLines;
+            arguments["phase"] = progress.Phase;
+            arguments["targetInstanceId"] = progress.TargetInstanceId.Value;
+            arguments["regionId"] = progress.RegionId;
+            if (progress.RetryAtUtc is { } retryAt) arguments["retryAtUtc"] = retryAt.ToUniversalTime();
+        }
         _statusLog?.Record(new StatusEvent(
             diagnostic.OccurredAtUtc,
             "runtime.diagnostic",
@@ -1135,21 +1151,35 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
             "status.runtime.diagnostic",
             diagnostic.Severity >= RuntimeDiagnosticSeverity.Error
                 ? StatusEventSeverity.Error
-                : StatusEventSeverity.Warning,
-            new Dictionary<string, StatusArgument>()));
+                : diagnostic.Severity >= RuntimeDiagnosticSeverity.Warning
+                    ? StatusEventSeverity.Warning : StatusEventSeverity.Information,
+            arguments));
         // Persistent JSONL logging above is unchanged; this additionally pushes the diagnostic onto
         // the in-memory hub so the (future) Activity page can render it without polling the log file.
         _eventHub.PublishDiagnosticRaised(new RuntimeDiagnosticRaised(
             diagnostic.ErrorCode,
             diagnostic.MessageKey,
             diagnostic.Severity,
-            diagnostic.OccurredAtUtc));
+            diagnostic.OccurredAtUtc) { TranslationProgress = diagnostic.TranslationProgress });
     }
 
     private void OnEngineOcrResultReceived(object? sender, EngineOcrResultEvent ocrEvent)
     {
         OcrResultSnapshot result = ocrEvent.Result;
         SourceGenerationToken source = result.ExecutionToken.Source;
+        // Keep the first observations and periodic samples without persisting screen text.
+        int observation = Interlocked.Increment(ref _ocrLogCounter);
+        if (observation <= 3 || observation % 50 == 0 || result.TerminalErrorCode is not null)
+            _statusLog?.Record(new StatusEvent(ocrEvent.OccurredAtUtc, "runtime.ocr",
+                result.TerminalErrorCode ?? "ocr.result.received", "status.runtime.ocr.result",
+                result.TerminalErrorCode is null ? StatusEventSeverity.Information : StatusEventSeverity.Error,
+                new Dictionary<string, StatusArgument>
+                {
+                    ["targetInstanceId"] = source.TargetInstanceId.Value,
+                    ["sourceGeneration"] = source.SourceGeneration,
+                    ["lineCount"] = result.Lines.Count,
+                    ["observationCount"] = observation,
+                }));
         AdvanceEpochIfPending(source.RuntimeEpoch);
 
         RuntimeStateAdmission admission = _runtimeState.AdmitSourceGeneration(source);

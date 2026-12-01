@@ -158,7 +158,7 @@ public sealed class PerformanceGovernor
         DegradationAction action = (DegradationAction)level;
         IEnumerable<RegionPerformancePolicy> eligible = action switch
         {
-            DegradationAction.LengthenLowPriorityInterval => regions.Where(item => item.Priority >= 2),
+            DegradationAction.LengthenOcrInterval => regions,
             DegradationAction.PauseRemainingAreaScan => regions.Where(item => item.RemainingArea),
             DegradationAction.UseConfiguredSmallerOcrModel => regions.Where(item => item.SmallerOcrModelConfigured),
             DegradationAction.PauseOptionalRefinement => regions.Where(item => item.OptionalRefinementEnabled),
@@ -171,7 +171,7 @@ public sealed class PerformanceGovernor
             applying ? "degraded" : "configured",
             action switch
             {
-                DegradationAction.LengthenLowPriorityInterval => "Lower-priority OCR updates less often.",
+                DegradationAction.LengthenOcrInterval => "OCR sampling slows while measured resource usage is high.",
                 DegradationAction.ReduceUnknownAreaCadence => "Automatic unknown-area detection updates less often.",
                 DegradationAction.PauseRemainingAreaScan => "Optional remaining-area scan is paused.",
                 DegradationAction.UseConfiguredSmallerOcrModel => "Configured smaller OCR model is used.",

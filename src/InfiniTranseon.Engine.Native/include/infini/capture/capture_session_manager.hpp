@@ -26,7 +26,8 @@ public:
         physical_source_identity identity,
         capture_source_descriptor descriptor,
         capture_source::frame_callback on_frame,
-        capture_source::lifecycle_callback on_lifecycle);
+        capture_source::lifecycle_callback on_lifecycle,
+        capture_source::demand_callback needs_frame);
     [[nodiscard]] bool detach(std::uint64_t logical_target_id) noexcept;
     void stop_all() noexcept;
     [[nodiscard]] std::size_t physical_source_count() const noexcept;

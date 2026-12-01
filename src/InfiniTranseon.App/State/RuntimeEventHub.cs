@@ -58,7 +58,10 @@ public sealed record RuntimeDiagnosticRaised(
     string ErrorCode,
     string MessageKey,
     RuntimeDiagnosticSeverity Severity,
-    DateTimeOffset OccurredAtUtc);
+    DateTimeOffset OccurredAtUtc)
+{
+    public RuntimeTranslationProgress? TranslationProgress { get; init; }
+}
 
 /// <summary>Discriminates the payload kind carried by a <see cref="RuntimeHubEvent"/>.</summary>
 public enum RuntimeHubEventKind
@@ -99,6 +102,7 @@ public sealed class RuntimeEventHub
 
     private readonly object _gate = new();
     private readonly Queue<RuntimeHubEvent> _ring = new(RingBufferCapacity);
+    private readonly Dictionary<(Guid Target, Guid Region), RuntimeTranslationProgress> _progress = [];
     private readonly Dictionary<RuntimeStateAdmission, long> _admissionRejectedCounts = new()
     {
         [RuntimeStateAdmission.RejectedStaleSourceGeneration] = 0,
@@ -141,8 +145,34 @@ public sealed class RuntimeEventHub
     public void PublishDiagnosticRaised(RuntimeDiagnosticRaised payload)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        Enqueue(new RuntimeHubEvent(RuntimeHubEventKind.DiagnosticRaised, payload.OccurredAtUtc, payload));
+        if (payload.TranslationProgress is { } progress)
+        {
+            lock (_gate)
+            {
+                var key = (progress.TargetInstanceId.Value, progress.RegionId);
+                if (progress.TotalLines == 0) _progress.Remove(key);
+                else _progress[key] = progress;
+            }
+        }
+        else Enqueue(new RuntimeHubEvent(RuntimeHubEventKind.DiagnosticRaised, payload.OccurredAtUtc, payload));
         DiagnosticRaised?.Invoke(this, payload);
+    }
+
+    public IReadOnlyList<RuntimeTranslationProgress> TranslationProgress()
+    {
+        lock (_gate) return _progress.Values.ToArray();
+    }
+
+    public void ClearTranslationProgress()
+    {
+        lock (_gate) _progress.Clear();
+    }
+
+    public void RemoveTranslationProgress(TargetInstanceId target)
+    {
+        lock (_gate)
+            foreach (var key in _progress.Keys.Where(key => key.Target == target.Value).ToArray())
+                _progress.Remove(key);
     }
 
     /// <summary>Records a result rejected by <see cref="RuntimeStateStore"/> admission, by reason.</summary>

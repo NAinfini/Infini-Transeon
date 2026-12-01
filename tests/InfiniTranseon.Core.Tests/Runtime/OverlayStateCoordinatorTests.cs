@@ -109,7 +109,7 @@ public sealed class OverlayStateCoordinatorTests
         coordinator.BeginRegion(regionId, source, bounds, Style(), sourceLines, [channel]);
 
         Assert.True(coordinator.TryApply(
-            Output(source, channel, "第一行\n第二行", completed: true, channelRunId: runId),
+            Output(source, channel, "\r\n第一行\r\n第二行\r\n", completed: true, channelRunId: runId),
             out OverlayDesiredState? placed));
         OverlaySlotSnapshot slot = placed!.Regions[0].OrderedSlots[0];
         Assert.Equal(new[] { "第一行", "第二行" }, slot.Lines.Select(line => line.Text).ToArray());

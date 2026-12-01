@@ -83,7 +83,7 @@ public static class EngineRuntimeComposition
     // deployment decision documented here and pinned so the credential bindings stay stable.
     public const string OpenAiDefaultModel = "gpt-4o-mini";
     public const string GrokDefaultModel = "grok-4.6";
-    public const string OpenRouterDefaultModel = "openrouter/free";
+    public const string OpenRouterDefaultModel = "liquid/lfm-2.5-2.6b:free";
     public const string DeepSeekDefaultModel = "deepseek-v4-flash";
     public const string QwenDefaultModel = "qwen3.7-plus";
     public const string QianfanDefaultModel = "ernie-5.0";
@@ -169,7 +169,7 @@ public static class EngineRuntimeComposition
     public static OpenAiCompatibleOptions GrokOptions { get; } =
         BuiltInProviderDefinitions.Grok(GrokDefaultModel, "llm.grok");
 
-    /// <summary>OpenRouter's OpenAI-compatible endpoint, defaulting to its dynamic free router.</summary>
+    /// <summary>Use a specific free language model; the free router can select a safety classifier.</summary>
     public static OpenAiCompatibleOptions OpenRouterOptions { get; } =
         BuiltInProviderDefinitions.OpenRouter(OpenRouterDefaultModel, "llm.openrouter");
 
@@ -241,7 +241,7 @@ public static class EngineRuntimeComposition
         initialDelay: TimeSpan.FromSeconds(1),
         maxDelay: TimeSpan.FromSeconds(30));
 
-    // OCR text must hold for 2 consecutive frames (or 2 s) before translation fires.
+    // After the first readable screen, stabilize changes before replacing active translations.
     private static readonly TextStabilizerOptions Stabilizer = new(
         StableFrameCount: 2,
         MinimumDelay: TimeSpan.FromMilliseconds(150),
