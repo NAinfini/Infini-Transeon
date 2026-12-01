@@ -25,6 +25,7 @@ const en = {
   'status.paused': 'Paused',
   'status.stopping': 'Stopping…',
   'status.faulted': 'Needs attention',
+  'status.targetClosed': 'Game window closed',
 
   'recent.title': 'Recent games',
   'recent.start': 'Start',
@@ -85,6 +86,8 @@ const en = {
   'running.translateNow': 'Translate now',
   'running.translateNowHint': 'Reads the screen once. This is how “hotkey only” areas are translated.',
   'running.stop': 'Stop',
+  'running.closedTitle': '{name} — the game window closed',
+  'running.closedHint': 'Nothing is being translated now. Press Stop, start the game again, then press Start under Recent games.',
   'running.newSetup': 'Set up another game',
 
   'adv.profiles': 'Games',
@@ -384,6 +387,7 @@ const zh: Record<MessageKey, string> = {
   'status.paused': '已暂停',
   'status.stopping': '正在停止…',
   'status.faulted': '需要处理',
+  'status.targetClosed': '游戏窗口已关闭',
 
   'recent.title': '最近的游戏',
   'recent.start': '开始',
@@ -444,6 +448,8 @@ const zh: Record<MessageKey, string> = {
   'running.translateNow': '立即翻译',
   'running.translateNowHint': '识别一次当前画面。“只在快捷键时翻译”的区域就是这样翻译的。',
   'running.stop': '停止',
+  'running.closedTitle': '{name} — 游戏窗口已关闭',
+  'running.closedHint': '现在没有在翻译。请点“停止”，重新打开游戏后，在“最近的游戏”里点“开始”。',
   'running.newSetup': '设置其他游戏',
 
   'adv.profiles': '游戏',

@@ -243,7 +243,8 @@ public sealed record RuntimeStateDto(
     bool OverlayVisible,
     string? ProfileId,
     string? ProfileName,
-    string? ErrorCode);
+    string? ErrorCode,
+    bool TargetClosed);
 
 public sealed record PausedParams(bool Paused);
 

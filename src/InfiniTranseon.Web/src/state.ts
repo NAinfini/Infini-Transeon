@@ -25,6 +25,7 @@ export const stoppedRuntime: RuntimeState = {
   profileId: null,
   profileName: null,
   errorCode: null,
+  targetClosed: false,
 };
 
 export function isActive(runtime: RuntimeState) {

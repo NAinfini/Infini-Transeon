@@ -304,6 +304,8 @@ export interface RuntimeState {
   profileId: string | null;
   profileName: string | null;
   errorCode: string | null;
+  /** Running, but every game window of the profile has closed; nothing is captured. */
+  targetClosed: boolean;
 }
 
 export interface HistoryItem {
