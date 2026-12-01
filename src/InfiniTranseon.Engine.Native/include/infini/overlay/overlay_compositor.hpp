@@ -51,6 +51,13 @@ private:
     std::unique_ptr<implementation> impl_;
 };
 
+// Draws a settled overlay state onto a copy of a captured frame with the compositor's own drawing
+// code, in software: what the player sees, for test evidence. Any thread; null on failure.
+[[nodiscard]] std::shared_ptr<const background_frame> compose_over_frame(
+    const desired_state& state,
+    float dpi_scale,
+    const background_frame& frame) noexcept;
+
 } // namespace infini::overlay
 
 #endif

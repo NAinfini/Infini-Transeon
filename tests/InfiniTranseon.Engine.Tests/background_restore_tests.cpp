@@ -6,13 +6,10 @@
 #include "infini/ocr/cloud_crop_encoder.hpp"
 #include "infini/overlay/background_restore.hpp"
 #include "infini/overlay/background_treatment.hpp"
+#include "infini/overlay/overlay_compositor.hpp"
 #include "infini/overlay/text_layout.hpp"
 
-#include <d2d1.h>
-#include <dwrite.h>
-#include <wincodec.h>
 #include <windows.h>
-#include <wrl/client.h>
 
 #include <algorithm>
 #include <cassert>
@@ -356,86 +353,15 @@ int core_algorithm() {
 
 // ---- Evidence: PNGs and timings ----
 
-template <typename T>
-using com_ptr = Microsoft::WRL::ComPtr<T>;
-
-void write_png(const image& source, const std::filesystem::path& path) {
-    const auto frame = to_frame(source);
-    infini::ocr::bgra_image bgra{frame->width, frame->height, frame->stride, frame->pixels};
+void write_png(const background_frame& frame, const std::filesystem::path& path) {
+    infini::ocr::bgra_image bgra{frame.width, frame.height, frame.stride, frame.pixels};
     const auto encoded = infini::ocr::encode_png(bgra, 64U * 1024U * 1024U);
     assert(encoded.status == infini::ocr::cloud_crop_encode_status::succeeded);
     std::ofstream file(path, std::ios::binary);
     file.write(reinterpret_cast<const char*>(encoded.bytes.data()), static_cast<std::streamsize>(encoded.bytes.size()));
 }
 
-// Draws translated lines over the restored image the way the overlay compositor does for restore:
-// fitted layout from layout_slot_lines, sampled colour, copied outline or shadow.
-[[nodiscard]] image draw_translation(const image& background, region& value) {
-    com_ptr<IWICImagingFactory> wic;
-    assert(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))));
-    com_ptr<IWICBitmap> bitmap;
-    assert(SUCCEEDED(wic->CreateBitmap(static_cast<UINT>(background.width), static_cast<UINT>(background.height),
-        GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)));
-    com_ptr<ID2D1Factory> d2d;
-    assert(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf())));
-    com_ptr<IDWriteFactory> write;
-    assert(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-        reinterpret_cast<IUnknown**>(write.GetAddressOf()))));
-    com_ptr<ID2D1RenderTarget> target;
-    assert(SUCCEEDED(d2d->CreateWicBitmapRenderTarget(bitmap.Get(), D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-        96.0F, 96.0F), &target)));
-    const auto frame = to_frame(background);
-    com_ptr<ID2D1Bitmap> source;
-    assert(SUCCEEDED(target->CreateBitmap(D2D1::SizeU(frame->width, frame->height), frame->pixels.data(),
-        frame->stride, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
-        &source)));
-    target->BeginDraw();
-    target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    target->DrawBitmap(source.Get());
-    com_ptr<ID2D1SolidColorBrush> brush;
-    assert(SUCCEEDED(target->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &brush)));
-    for (const slot& item : value.ordered_slots) {
-        const auto layout = layout_slot_lines(value, item, write.Get(), 1.0F);
-        assert(layout.size() == item.lines.size());
-        for (std::size_t index{}; index < layout.size(); ++index) {
-            const slot_line& line = item.lines[index];
-            const line_layout& placed = layout[index];
-            const auto color = [](const color_rgba c) { return D2D1::ColorF(c.red, c.green, c.blue, c.alpha); };
-            const text_decoration& decoration = line.source_decoration;
-            if (decoration.shadow) {
-                brush->SetColor(color(*decoration.shadow));
-                target->DrawTextLayout(D2D1::Point2F(placed.origin.x + decoration.shadow_offset.x,
-                    placed.origin.y + decoration.shadow_offset.y), placed.text.Get(), brush.Get());
-            }
-            const float outline = decoration.outline && placed.ink_bounds.height >= 16.0F
-                ? std::clamp(decoration.outline_width, 0.75F, placed.font_size / 12.0F) : 0.0F;
-            if (outline > 0.0F) {
-                brush->SetColor(color(*decoration.outline));
-                for (const auto offset : {D2D1::Point2F(-outline, 0), D2D1::Point2F(outline, 0),
-                         D2D1::Point2F(0, -outline), D2D1::Point2F(0, outline)})
-                    target->DrawTextLayout(D2D1::Point2F(placed.origin.x + offset.x, placed.origin.y + offset.y),
-                        placed.text.Get(), brush.Get());
-            }
-            brush->SetColor(color(line.source_color.value_or(color_rgba{1, 1, 1, 1})));
-            target->DrawTextLayout(D2D1::Point2F(placed.origin.x, placed.origin.y), placed.text.Get(), brush.Get());
-        }
-    }
-    assert(SUCCEEDED(target->EndDraw()));
-    image result{background.width, background.height, std::vector<rgb8>(background.pixels.size())};
-    WICRect all{0, 0, background.width, background.height};
-    com_ptr<IWICBitmapLock> lock;
-    assert(SUCCEEDED(bitmap->Lock(&all, WICBitmapLockRead, &lock)));
-    UINT stride{}, size{};
-    BYTE* data{};
-    assert(SUCCEEDED(lock->GetStride(&stride)) && SUCCEEDED(lock->GetDataPointer(&size, &data)));
-    for (int y{}; y < background.height; ++y)
-        for (int x{}; x < background.width; ++x) {
-            const BYTE* p = data + static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x) * 4U;
-            result.at(x, y) = {static_cast<float>(p[2]), static_cast<float>(p[1]), static_cast<float>(p[0])};
-        }
-    return result;
-}
+void write_png(const image& source, const std::filesystem::path& path) { write_png(*to_frame(source), path); }
 
 struct scene_line final {
     rect_f bounds;
@@ -487,7 +413,12 @@ void evidence_scene(const std::filesystem::path& directory, const std::string& n
         }
     write_png(live, directory / (name_prefix + "_before.png"));
     write_png(restored, directory / (name_prefix + "_restored.png"));
-    write_png(draw_translation(restored, value), directory / (name_prefix + "_after.png"));
+    // The translation drawn by the overlay compositor's own drawing code, as the player sees it.
+    desired_state state{};
+    state.regions.push_back(value);
+    const auto after = compose_over_frame(state, 1.0F, *live_frame);
+    assert(after);
+    write_png(*after, directory / (name_prefix + "_after.png"));
     for (const restored_box& report : reports) {
         std::cout << name_prefix << ": source=" << name(report.source) << " confidence=" << report.confidence
                   << " texture=" << report.texture << " masked=" << report.masked_fraction

@@ -1,4 +1,5 @@
 #include "runtime_capture_controller.h"
+#include "overlay_dump.h"
 
 #include <infini/capture/capture_session_manager.hpp>
 #include <infini/capture/capture_targets.hpp>
@@ -620,12 +621,18 @@ struct RuntimeCaptureController::Implementation final
             }
         }
 
-        [[nodiscard]] ThumbnailApplyResult make_thumbnail(
-            const target_key& target_instance_id,
-            const std::uint32_t maximum_long_edge) noexcept
+        struct TargetFrameReadback final
         {
-            ThumbnailApplyResult result{};
-            result.target_instance_id = target_instance_id;
+            ocr::texture_crop_readback_result readback;
+            std::uint64_t frame_sequence{};
+            // Null when the readback succeeded.
+            const char* error_code{};
+        };
+
+        // The latest captured frame of the target at full resolution, cropped to the target.
+        [[nodiscard]] TargetFrameReadback read_target_frame() noexcept
+        {
+            TargetFrameReadback result{};
             std::shared_ptr<capture::captured_frame> frame;
             AdapterBinding binding{};
             capture::pixel_rect crop{};
@@ -634,7 +641,7 @@ struct RuntimeCaptureController::Implementation final
                 frame = latest_frame;
                 if (!frame)
                 {
-                    result.error_code = "thumbnail.frameUnavailable";
+                    result.error_code = "frameUnavailable";
                     return result;
                 }
                 crop = target_crop.value_or(capture::pixel_rect{
@@ -648,21 +655,22 @@ struct RuntimeCaptureController::Implementation final
                 const auto found = bindings.find(adapter_key);
                 if (found == bindings.end())
                 {
-                    result.error_code = "thumbnail.adapterUnavailable";
+                    result.error_code = "adapterUnavailable";
                     return result;
                 }
                 binding = found->second;
             }
+            result.frame_sequence = frame->identity.frame_sequence;
             if (crop.left < 0 || crop.top < 0 ||
                 crop.right <= crop.left || crop.bottom <= crop.top ||
                 crop.right > static_cast<std::int32_t>(frame->width) ||
                 crop.bottom > static_cast<std::int32_t>(frame->height))
             {
-                result.error_code = "thumbnail.cropInvalid";
+                result.error_code = "cropInvalid";
                 return result;
             }
 
-            ocr::texture_crop_readback_result readback = ocr::readback_texture_crop(
+            result.readback = ocr::readback_texture_crop(
                 binding.device,
                 *binding.runtime,
                 frame,
@@ -674,11 +682,24 @@ struct RuntimeCaptureController::Implementation final
                 },
                 67'108'864U,
                 std::chrono::milliseconds(750));
-            if (readback.status != ocr::texture_crop_readback_status::succeeded)
+            if (result.readback.status != ocr::texture_crop_readback_status::succeeded)
+                result.error_code = "readbackFailed";
+            return result;
+        }
+
+        [[nodiscard]] ThumbnailApplyResult make_thumbnail(
+            const target_key& target_instance_id,
+            const std::uint32_t maximum_long_edge) noexcept
+        {
+            ThumbnailApplyResult result{};
+            result.target_instance_id = target_instance_id;
+            TargetFrameReadback target_frame = read_target_frame();
+            if (target_frame.error_code != nullptr)
             {
-                result.error_code = "thumbnail.readbackFailed";
+                result.error_code = std::string("thumbnail.") + target_frame.error_code;
                 return result;
             }
+            ocr::texture_crop_readback_result& readback = target_frame.readback;
 
             ocr::bgra_image scaled;
             try
@@ -708,7 +729,7 @@ struct RuntimeCaptureController::Implementation final
                 return result;
             }
             result.accepted = true;
-            result.frame_sequence = frame->identity.frame_sequence;
+            result.frame_sequence = target_frame.frame_sequence;
             result.pixel_width = width;
             result.pixel_height = height;
             result.mime_type = "image/png";
@@ -1293,6 +1314,8 @@ struct RuntimeCaptureController::Implementation final
         std::map<OcrTrackKey, AcceptedOcrResult> accepted_ocr_results;
         // Regions whose restored background already reported a translucent fallback.
         std::set<overlay::identity> restore_fallback_logged;
+        // Latest recognised lines per region, kept only while overlay dumping is active.
+        OverlayDump::source_lines dump_sources;
     };
 
     struct OverlayStatus final
@@ -1712,6 +1735,8 @@ struct RuntimeCaptureController::Implementation final
             return {false, status_device_failed, "overlay.adapterUnavailable"};
 
         auto render_state = std::make_shared<overlay::desired_state>(*state);
+        OverlayDump* const dump = OverlayDump::active();
+        OverlayDump::restore_reports dump_reports;
         for (overlay::region& region : render_state->regions)
         {
             const bool temporal = region.style.background ==
@@ -1739,6 +1764,7 @@ struct RuntimeCaptureController::Implementation final
                     original.extent, clean.frame, clean.extent, ProcessingState::background_frame_bytes);
                 if (!region.background_pixels)
                     return {false, status_background_unavailable, "overlay.backgroundRestoreFailed"};
+                if (dump != nullptr) dump_reports[region.id] = reports;
                 const auto fallback = std::ranges::find_if(reports, [](const overlay::restored_box& report)
                     { return report.source == overlay::restore_source::translucent; });
                 if (fallback != reports.end() && value.restore_fallback_logged.insert(region.id).second)
@@ -1842,9 +1868,12 @@ struct RuntimeCaptureController::Implementation final
             }))
             return {false, status_device_failed, "overlay.applyTimeout"};
         const overlay::overlay_runtime_event event = *status->event;
+        lock.unlock();
         switch (event.status)
         {
         case overlay::overlay_runtime_status::applied:
+            if (dump != nullptr)
+                dump_overlay(*dump, value, *render_state, dump_reports);
             return {true, status_applied, {}};
         case overlay::overlay_runtime_status::superseded:
             return {false, status_superseded, "overlay.superseded"};
@@ -1861,6 +1890,37 @@ struct RuntimeCaptureController::Implementation final
             return {false, status_stopped, "overlay.stopped"};
         }
         return {false, status_invalid, "overlay.unknownStatus"};
+    }
+
+    // Writes the applied state over the target's latest captured frame for test evidence.
+    static void dump_overlay(
+        OverlayDump& dump,
+        Target& value,
+        const overlay::desired_state& state,
+        const OverlayDump::restore_reports& reports) noexcept
+    {
+        auto target_frame = value.processing_state->read_target_frame();
+        ocr::bgra_image& image = target_frame.readback.image;
+        if (target_frame.error_code != nullptr)
+        {
+            const std::string message = std::string("InfiniTranseon overlay: dump skipped, frame ") +
+                target_frame.error_code + '\n';
+            OutputDebugStringA(message.c_str());
+            return;
+        }
+        // A captured game frame is opaque; its alpha channel carries nothing to draw with.
+        for (std::size_t offset = 3U; offset < image.pixels.size(); offset += 4U)
+            image.pixels[offset] = std::byte{0xFF};
+        const auto frame = overlay::make_background_frame(
+            image.pixels, image.width, image.height, image.stride, image.pixels.size());
+        SecureZeroMemory(image.pixels.data(), image.pixels.size());
+        if (!frame)
+        {
+            OutputDebugStringA("InfiniTranseon overlay: dump skipped, frame copy failed\n");
+            return;
+        }
+        dump.write(state, value.overlay_runtime ? value.overlay_runtime->dpi_scale() : 1.0F,
+            *frame, reports, value.dump_sources);
     }
 
     [[nodiscard]] bool contains_target(const target_key& target_instance_id) const noexcept
@@ -2151,6 +2211,12 @@ struct RuntimeCaptureController::Implementation final
             command.token.source_generation,
             command.token.result_sequence,
         });
+        if (OverlayDump::active() != nullptr && command.token.area_kind == 0U)
+        {
+            std::vector<std::u16string>& lines = value.dump_sources[command.token.region_id];
+            lines.clear();
+            for (const OcrResultLine& line : command.lines) lines.push_back(line.text);
+        }
         return {true, applied, {}};
     }
 

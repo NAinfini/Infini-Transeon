@@ -6,6 +6,7 @@
 
 #include <wrl/client.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <algorithm>
@@ -32,6 +33,7 @@ struct overlay_runtime::implementation final {
     bool initialization_succeeded{};
     bool stopping{};
     bool stopped_notified{};
+    std::atomic<float> applied_dpi_scale{1.0F};
     std::thread worker;
 
     void notify(const overlay_runtime_status status, const std::uint64_t revision) noexcept {
@@ -177,6 +179,7 @@ struct overlay_runtime::implementation final {
                 continue;
             }
             const float dpi_scale = static_cast<float>(GetDpiForWindow(window.handle())) / 96.0F;
+            applied_dpi_scale.store(dpi_scale);
             desired_state visible = visible_state_for_cursor(*state, cursor_position());
             bool transition_superseded = false;
             bool transition_stopped = false;
@@ -289,6 +292,8 @@ bool overlay_runtime::update_target(const RECT bounds, const target_visibility v
     impl_->changed.notify_one();
     return true;
 }
+
+float overlay_runtime::dpi_scale() const noexcept { return impl_->applied_dpi_scale.load(); }
 
 void overlay_runtime::stop() noexcept {
     bool should_notify = false;

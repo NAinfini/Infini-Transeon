@@ -1,4 +1,5 @@
 add_library(InfiniTranseon.EngineHost.Runtime STATIC
+    ipc/overlay_dump.cpp
     ipc/runtime_capture_controller.cpp
     ipc/runtime_protocol.cpp
     ipc/runtime_server.cpp

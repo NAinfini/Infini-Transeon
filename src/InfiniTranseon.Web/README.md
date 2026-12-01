@@ -17,4 +17,5 @@ Attach Playwright to the real app: start a Debug build with
 `set WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` (Release builds also need
 `INFINITRANSEON_WEBUI_DEBUG=1`), then `chromium.connectOverCDP('http://localhost:9222')`.
 Set `INFINITRANSEON_DATA_DIR` to a folder to run the app on separate data instead of `%LOCALAPPDATA%\InfiniTranseon`.
+Set `INFINITRANSEON_OVERLAY_DUMP_DIR` to a folder and a Debug EngineHost writes each applied overlay as `overlay-<seq>-<target>.png` (game frame with the overlay composed on top) plus a `.json` of regions and lines there, keeping the last 32.
 API keys are then stored under Credential Manager names tied to that folder, so such a run never sees the player's keys.

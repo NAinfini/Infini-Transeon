@@ -52,6 +52,8 @@ public:
     [[nodiscard]] bool start();
     [[nodiscard]] bool submit(std::shared_ptr<const desired_state> state);
     [[nodiscard]] bool update_target(RECT bounds, target_visibility visibility);
+    // The DPI scale the last applied state was laid out with.
+    [[nodiscard]] float dpi_scale() const noexcept;
     void stop() noexcept;
 
 private:
