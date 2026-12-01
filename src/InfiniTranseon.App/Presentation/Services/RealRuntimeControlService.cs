@@ -1097,6 +1097,7 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
             {
                 ["state"] = change.Status,
                 ["searchedPathCount"] = change.SearchedPaths.Count,
+                ["hostOrigin"] = StatusArgument.Id(change.HostOrigin),
             }));
         StatusChanged?.Invoke(this, change);
     }

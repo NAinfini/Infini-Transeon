@@ -113,13 +113,19 @@ public static class RuntimeHandshakeFrames
         bool valid = response.Header.MessageKind == RuntimeMessageKind.HandshakeResponse
             && response.Header.RequestId == requestHeader.RequestId
             && response.Header.RuntimeEpoch == requestHeader.RuntimeEpoch
-            && response.Payload.Length == ResponsePayloadBytes;
+            && response.Payload.Length >= ProcessIdBytes;
         int peerProcessId = valid
             ? BinaryPrimitives.ReadInt32LittleEndian(response.Payload.Span)
             : 0;
         if (!valid || peerProcessId != expectedPeerProcessId)
         {
             throw new RuntimeProtocolException(RuntimeProtocolError.AuthenticationFailed);
+        }
+        // The authenticated peer answered with a capabilities block of another size: an
+        // EngineHost built from a different protocol schema, not an impostor.
+        if (response.Payload.Length != ResponsePayloadBytes)
+        {
+            throw new RuntimeProtocolException(RuntimeProtocolError.VersionMismatch);
         }
 
         RuntimeCapabilities capabilities = RuntimeCapabilitiesWireCodec.Read(

@@ -3,15 +3,25 @@ namespace InfiniTranseon.Core.Runtime;
 /// <summary>Outcome of an <see cref="EngineHostLocator"/> probe.</summary>
 public sealed record EngineHostLocateResult
 {
-    public EngineHostLocateResult(string? executablePath, IReadOnlyList<string> searchedPaths)
+    public EngineHostLocateResult(
+        string? executablePath,
+        IReadOnlyList<string> searchedPaths,
+        string? origin = null)
     {
         ArgumentNullException.ThrowIfNull(searchedPaths);
         ExecutablePath = executablePath;
         SearchedPaths = Array.AsReadOnly(searchedPaths.ToArray());
+        Origin = origin;
     }
 
     /// <summary>Full path to the located EngineHost executable, or null when none was found.</summary>
     public string? ExecutablePath { get; }
+
+    /// <summary>
+    /// Where the executable came from as a log-safe identifier: "alongside", "environment", or
+    /// "repository:&lt;preset&gt;/&lt;configuration&gt;" for a developer build.
+    /// </summary>
+    public string? Origin { get; }
 
     /// <summary>Every candidate location probed, in order, for diagnostics.</summary>
     public IReadOnlyList<string> SearchedPaths { get; }
@@ -24,7 +34,9 @@ public sealed record EngineHostLocateResult
 /// <list type="number">
 ///   <item>alongside the entry assembly (the deployed layout);</item>
 ///   <item>the <c>INFINI_ENGINEHOST_PATH</c> environment variable (explicit override);</item>
-///   <item>the repository <c>artifacts/cmake/**</c> tree (developer builds).</item>
+///   <item>the repository <c>artifacts/cmake/**</c> tree (developer builds): of every
+///   configuration present, the most recently written one, so a stale Debug build never shadows
+///   a fresh Release build that speaks the current protocol.</item>
 /// </list>
 /// When nothing is found the caller receives every probed path so the failure is explicit
 /// rather than a silent fallback.
@@ -38,16 +50,19 @@ public static class EngineHostLocator
     public static EngineHostLocateResult Locate() => Locate(
         AppContext.BaseDirectory,
         Environment.GetEnvironmentVariable(EnvironmentVariableName),
-        File.Exists);
+        File.Exists,
+        File.GetLastWriteTimeUtc);
 
-    /// <summary>Testable core: the probe order is deterministic given the inputs.</summary>
+    /// <summary>Testable core: the result is deterministic given the inputs.</summary>
     public static EngineHostLocateResult Locate(
         string baseDirectory,
         string? environmentOverride,
-        Func<string, bool> fileExists)
+        Func<string, bool> fileExists,
+        Func<string, DateTime> lastWriteTimeUtc)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(baseDirectory);
         ArgumentNullException.ThrowIfNull(fileExists);
+        ArgumentNullException.ThrowIfNull(lastWriteTimeUtc);
 
         var searched = new List<string>();
 
@@ -56,7 +71,7 @@ public static class EngineHostLocator
         searched.Add(alongside);
         if (fileExists(alongside))
         {
-            return new EngineHostLocateResult(alongside, searched);
+            return new EngineHostLocateResult(alongside, searched, "alongside");
         }
 
         // 2. Explicit environment override. Accept either a full executable path or a
@@ -70,28 +85,37 @@ public static class EngineHostLocator
             searched.Add(overrideCandidate);
             if (fileExists(overrideCandidate))
             {
-                return new EngineHostLocateResult(overrideCandidate, searched);
+                return new EngineHostLocateResult(overrideCandidate, searched, "environment");
             }
         }
 
         // 3. Repository developer build tree: ascend to the repo root (the folder that
-        // carries CMakePresets.json) then probe the well-known artifact layouts.
-        foreach (string candidate in EnumerateRepositoryCandidates(baseDirectory, fileExists))
+        // carries CMakePresets.json) then probe the well-known artifact layouts. Several
+        // configurations usually coexist; the newest build wins, ties keep probe order.
+        (string Path, string Origin)? newest = null;
+        DateTime newestWrite = DateTime.MinValue;
+        foreach ((string candidate, string origin) in
+            EnumerateRepositoryCandidates(baseDirectory, fileExists))
         {
             searched.Add(candidate);
-            if (fileExists(candidate))
+            if (!fileExists(candidate)) continue;
+            DateTime written = lastWriteTimeUtc(candidate);
+            if (newest is null || written > newestWrite)
             {
-                return new EngineHostLocateResult(candidate, searched);
+                newest = (candidate, origin);
+                newestWrite = written;
             }
         }
 
-        return new EngineHostLocateResult(null, searched);
+        return newest is { } chosen
+            ? new EngineHostLocateResult(chosen.Path, searched, chosen.Origin)
+            : new EngineHostLocateResult(null, searched);
     }
 
     private static bool HasExecutableExtension(string path) =>
         string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase);
 
-    private static IEnumerable<string> EnumerateRepositoryCandidates(
+    private static IEnumerable<(string Path, string Origin)> EnumerateRepositoryCandidates(
         string baseDirectory,
         Func<string, bool> fileExists)
     {
@@ -115,16 +139,18 @@ public static class EngineHostLocator
         {
             foreach (string configuration in new[] { "Debug", "Release", "RelWithDebInfo" })
             {
-                yield return Path.Combine(
-                    cmakeRoot, preset, "src", "InfiniTranseon.EngineHost",
-                    configuration, ExecutableFileName);
+                yield return (
+                    Path.Combine(
+                        cmakeRoot, preset, "src", "InfiniTranseon.EngineHost",
+                        configuration, ExecutableFileName),
+                    $"repository:{preset}/{configuration}");
             }
         }
 
         // Ninja single-config layout: artifacts/cmake/ninja-<config>/src/.../exe.
         foreach (string preset in new[] { "ninja-debug", "ninja-release", "ninja-asan" })
         {
-            yield return Path.Combine(cmakeRoot, preset, engineHostSubPath);
+            yield return (Path.Combine(cmakeRoot, preset, engineHostSubPath), $"repository:{preset}");
         }
     }
 }

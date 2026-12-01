@@ -73,6 +73,12 @@ public sealed record EngineRuntimeStatusChange
 
     /// <summary>Locations probed by the locator; only populated for <see cref="EngineRuntimeStatus.ExecutableNotFound"/>.</summary>
     public IReadOnlyList<string> SearchedPaths { get; }
+
+    /// <summary>
+    /// Which EngineHost the locator chose, as a stable identifier without user paths (for example
+    /// "repository:windows-x64/Release"); only populated for <see cref="EngineRuntimeStatus.Locating"/>.
+    /// </summary>
+    public string? HostOrigin { get; init; }
 }
 
 /// <summary>An OCR recognition result surfaced to the UI as it arrives from the EngineHost.</summary>

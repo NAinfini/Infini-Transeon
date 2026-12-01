@@ -244,7 +244,7 @@ public sealed class EngineRuntimeService :
                 throw new EngineHostNotFoundException(_locateResult.SearchedPaths);
             }
 
-            SetStatus(EngineRuntimeStatus.Locating);
+            SetStatus(EngineRuntimeStatus.Locating, hostOrigin: _locateResult.Origin);
             SetStatus(EngineRuntimeStatus.Starting);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken, _stop.Token);
@@ -658,14 +658,18 @@ public sealed class EngineRuntimeService :
     private void SetStatus(
         EngineRuntimeStatus status,
         string? errorCode = null,
-        IReadOnlyList<string>? searchedPaths = null)
+        IReadOnlyList<string>? searchedPaths = null,
+        string? hostOrigin = null)
     {
         lock (_stateLock)
         {
             _status = status;
         }
         StatusChanged?.Invoke(this, new EngineRuntimeStatusChange(
-            status, _timeProvider.GetUtcNow(), errorCode, searchedPaths));
+            status, _timeProvider.GetUtcNow(), errorCode, searchedPaths)
+        {
+            HostOrigin = hostOrigin,
+        });
     }
 
     private void SetStatusIfNot(EngineRuntimeStatus status, string? errorCode)
