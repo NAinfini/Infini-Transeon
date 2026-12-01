@@ -528,7 +528,7 @@ public sealed class AppBridge : IStartupUpdateDialog
         string name = parameters.Name?.Trim() ?? string.Empty;
         if (name.Length is 0 or > 80 || name.Any(char.IsControl))
             throw new BridgeException("provider.name.invalid");
-        if (!RealSettingsService.TryNormalizeEndpoint(parameters.Endpoint, out Uri endpoint))
+        if (!RealSettingsService.TryNormalizeEndpoint(parameters.Endpoint, allowLoopbackHttp: true, out Uri endpoint))
             throw new BridgeException("provider.endpoint.invalid");
         if (!RealSettingsService.TryNormalizeModel(parameters.Model, out string model))
             throw new BridgeException("provider.model.invalid");

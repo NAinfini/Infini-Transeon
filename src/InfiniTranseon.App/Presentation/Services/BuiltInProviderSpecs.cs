@@ -421,6 +421,7 @@ internal static class BuiltInProviderSpecs
             DefaultEndpoint = options.Endpoint,
             DefaultModel = options.Model,
             CanOverrideEndpoint = true,
+            AllowsLoopbackHttp = true,
             CanOverrideModel = true,
             CanOverrideReasoningEffort = true,
             AcceptsImageInput = true,

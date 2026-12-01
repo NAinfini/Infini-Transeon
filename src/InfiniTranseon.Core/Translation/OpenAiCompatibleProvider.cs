@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using InfiniTranseon.Contracts.Security;
 using InfiniTranseon.Contracts.Translation;
 using InfiniTranseon.Core.Privacy;
 
@@ -40,11 +41,11 @@ public sealed class OpenAiCompatibleProvider : ITranslationProvider
         ArgumentException.ThrowIfNullOrWhiteSpace(options.ProviderId);
         ArgumentException.ThrowIfNullOrWhiteSpace(options.Model);
         ArgumentException.ThrowIfNullOrWhiteSpace(options.CredentialReference);
-        if (!options.Endpoint.IsAbsoluteUri ||
-            options.Endpoint.Scheme != Uri.UriSchemeHttps ||
-            !string.IsNullOrEmpty(options.Endpoint.UserInfo))
+        if (!ProviderEndpointRule.IsAllowedEndpoint(options.Endpoint, allowLoopbackHttp: true))
         {
-            throw new ArgumentException("OpenAI-compatible endpoints must be absolute HTTPS URIs without user info.", nameof(options));
+            throw new ArgumentException(
+                "OpenAI-compatible endpoints must be HTTPS, or HTTP to a server on this PC, without user info, query or fragment.",
+                nameof(options));
         }
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaximumSseEvents, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaximumSseLineCharacters, 256);
@@ -76,13 +77,12 @@ public sealed class OpenAiCompatibleProvider : ITranslationProvider
     public static CredentialBinding CreateCredentialBinding(OpenAiCompatibleOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        int port = options.Endpoint.IsDefaultPort ? 443 : options.Endpoint.Port;
         return new CredentialBinding(
             options.ProviderId,
             "api-key",
             options.Endpoint.Scheme,
             options.Endpoint.IdnHost,
-            port,
+            options.Endpoint.Port,
             "bearer",
             options.ProxyPolicy);
     }

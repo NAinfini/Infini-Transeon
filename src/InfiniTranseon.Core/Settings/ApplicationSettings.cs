@@ -1,4 +1,5 @@
 using System.Globalization;
+using InfiniTranseon.Contracts.Security;
 using InfiniTranseon.Contracts.Translation;
 using InfiniTranseon.Core.Scheduling;
 
@@ -178,16 +179,14 @@ public sealed record ApplicationSettings
             if (string.IsNullOrWhiteSpace(providerId) || providerId.Length > 128 ||
                 endpointText.Length > 2048 ||
                 !Uri.TryCreate(endpointText, UriKind.Absolute, out Uri? endpoint) ||
-                endpoint.Scheme != Uri.UriSchemeHttps ||
-                string.IsNullOrWhiteSpace(endpoint.IdnHost) ||
-                !string.IsNullOrEmpty(endpoint.UserInfo) ||
-                !string.IsNullOrEmpty(endpoint.Query) ||
-                !string.IsNullOrEmpty(endpoint.Fragment) ||
+                // Which providers may use loopback HTTP is the catalog's decision; storage only
+                // refuses what no provider may use.
+                !ProviderEndpointRule.IsAllowedEndpoint(endpoint, allowLoopbackHttp: true) ||
                 string.Equals(providerId, "ocr.azure-ai-vision", StringComparison.Ordinal) &&
-                endpoint.AbsolutePath != "/")
+                (endpoint.Scheme != Uri.UriSchemeHttps || endpoint.AbsolutePath != "/"))
             {
                 throw new InvalidDataException(
-                    $"Provider endpoint '{providerId}' must be a safe HTTPS URL.");
+                    $"Provider endpoint '{providerId}' must be a safe HTTPS (or loopback HTTP) URL.");
             }
         }
         foreach ((string providerId, string model) in ProviderModels)

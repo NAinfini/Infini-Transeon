@@ -32,6 +32,10 @@ class MockError extends Error {
 
 const uuid = () => crypto.randomUUID();
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+// Mirrors the host's ProviderEndpointRule: HTTPS, or HTTP to this PC when the service allows it.
+const endpointAllowed = (url: string, allowLoopbackHttp: boolean) =>
+  /^https:\/\/[^/?#]+/.test(url) ||
+  (allowLoopbackHttp && /^http:\/\/(localhost|127(\.\d{1,3}){3}|\[::1\])(:\d+)?(\/[^?#]*)?$/i.test(url));
 
 export function createMockTransport(): Transport {
   const query = new URLSearchParams(window.location.search);
@@ -332,7 +336,8 @@ export function createMockTransport(): Transport {
     },
     'providers.configure': ({ providerId, endpoint, model, reasoningEffort, apiKey }) => {
       const p = findProvider(providerId);
-      if (endpoint !== null && !/^https:\/\/[^/?#]+/.test(endpoint)) throw new MockError('provider.endpoint.invalid');
+      // Only OpenAI-compatible services offer a reasoning effort, and only they may use a local HTTP server.
+      if (endpoint !== null && !endpointAllowed(endpoint, p.canOverrideReasoningEffort)) throw new MockError('provider.endpoint.invalid');
       const nextEndpoint = endpoint ?? p.defaultEndpoint;
       const host = (url: string | null) => (url ? new URL(url).host : null);
       if (host(nextEndpoint) !== host(p.endpoint) && p.credentials.some((c) => c.present) && !apiKey)
@@ -344,7 +349,7 @@ export function createMockTransport(): Transport {
     },
     'providers.addCustom': ({ name, endpoint, model, reasoningEffort, apiKey }) => {
       if (!name.trim()) throw new MockError('provider.name.invalid');
-      if (!/^https:\/\/[^/?#]+/.test(endpoint)) throw new MockError('provider.endpoint.invalid');
+      if (!endpointAllowed(endpoint, true)) throw new MockError('provider.endpoint.invalid');
       if (!model.trim()) throw new MockError('provider.model.invalid');
       if (!apiKey.trim()) throw new MockError('provider.credential.empty');
       const p = llm(`llm.custom.${uuid().replace(/-/g, '')}`, name.trim(), endpoint, model.trim(), 'custom');

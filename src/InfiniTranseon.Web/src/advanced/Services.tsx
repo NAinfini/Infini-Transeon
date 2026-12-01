@@ -306,8 +306,8 @@ function AddCustomService(props: { onClose: () => void; onAdded: (provider: Prov
       setBusy(false);
     }
   };
-  const text = (key: 'name' | 'endpoint' | 'model', label: string, placeholder?: string) => (
-    <Field label={label}>
+  const text = (key: 'name' | 'endpoint' | 'model', label: string, placeholder?: string, hint?: string) => (
+    <Field label={label} hint={hint}>
       {(id) => (
         <input
           id={id}
@@ -341,7 +341,7 @@ function AddCustomService(props: { onClose: () => void; onAdded: (provider: Prov
     >
       <p className="muted">{t('services.addHint')}</p>
       {text('name', t('services.name'), 'My LLM')}
-      {text('endpoint', t('services.endpoint'), 'https://api.example.com/v1')}
+      {text('endpoint', t('services.endpoint'), 'https://api.example.com/v1', t('services.endpointHint'))}
       {text('model', t('services.model'), 'gpt-4o-mini')}
       <Field label={t('services.reasoning')}>{(id) => <ReasoningSelect id={id} value={effort} onChange={setEffort} />}</Field>
       <Field label={t('step3.apiKey')}>

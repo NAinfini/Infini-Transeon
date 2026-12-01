@@ -290,9 +290,10 @@ public sealed class ProviderCompositionTests
                 "vendor/first",
                 ModelReasoningEffort.Medium,
                 TestContext.Current.CancellationToken);
+            // A local LLM server on this PC is reached over plain HTTP on loopback.
             ProviderRow second = await settings.AddOpenAiCompatibleProviderAsync(
-                "Second Gateway",
-                new Uri("https://second.example.test/v1/chat/completions"),
+                "Local Server",
+                new Uri("http://127.0.0.1:18080/v1"),
                 "vendor/second",
                 reasoningEffort: null,
                 TestContext.Current.CancellationToken);
@@ -339,6 +340,27 @@ public sealed class ProviderCompositionTests
                         : null)
                     .Single(registration => registration?.Descriptor.Id == first.Id)!
                     .Factory());
+            await secrets.SetSecretAsync(
+                second.Id,
+                Assert.Single(second.Credentials).ReferenceId,
+                "local-secret",
+                TestContext.Current.CancellationToken);
+            Assert.True(await secrets.HasSecretAsync(second.Id, TestContext.Current.CancellationToken));
+            Assert.True(registry.TryGet(second.Id, out Core.Translation.ProviderRegistration? local));
+            var localProvider = Assert.IsType<Core.Translation.OpenAiCompatibleProvider>(local!.Factory());
+            Assert.Equal(
+                ("http", "127.0.0.1", 18080),
+                (localProvider.CreateCredentialBinding().Scheme,
+                    localProvider.CreateCredentialBinding().Host,
+                    localProvider.CreateCredentialBinding().Port));
+            // Fixed-vendor adapters stay HTTPS-only.
+            await Assert.ThrowsAsync<InvalidOperationException>(() => settings.ConfigureProviderAsync(
+                "llm.anthropic",
+                "http://127.0.0.1:18080/v1",
+                model: null,
+                reasoningEffort: null,
+                apiKey: null,
+                TestContext.Current.CancellationToken));
 
             await settings.RemoveCustomProviderAsync(
                 first.Id,

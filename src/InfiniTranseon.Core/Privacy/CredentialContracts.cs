@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using InfiniTranseon.Contracts.Security;
 
 namespace InfiniTranseon.Core.Privacy;
 
@@ -28,9 +29,10 @@ public sealed record CredentialBinding(
         ArgumentException.ThrowIfNullOrWhiteSpace(AuthenticationScheme);
         if (!Enum.IsDefined(ProxyPolicy))
             throw new ArgumentException("Credential proxy policy is invalid.", nameof(ProxyPolicy));
-        if (!Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        if (!ProviderEndpointRule.IsAllowedOrigin(Scheme, Host, allowLoopbackHttp: true))
         {
-            throw new ArgumentException("Credential bindings require HTTPS.", nameof(Scheme));
+            throw new ArgumentException(
+                "Credential bindings require HTTPS, or HTTP to a server on this PC.", nameof(Scheme));
         }
         ArgumentOutOfRangeException.ThrowIfLessThan(Port, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(Port, 65535);

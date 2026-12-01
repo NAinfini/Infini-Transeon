@@ -1,4 +1,5 @@
 using InfiniTranseon.App.Controls;
+using InfiniTranseon.Contracts.Security;
 using InfiniTranseon.Contracts.Translation;
 using InfiniTranseon.Core.Privacy;
 
@@ -57,6 +58,9 @@ public sealed record CatalogProvider(
 
     public bool CanOverrideEndpoint { get; init; }
 
+    /// <summary>The endpoint may also be plain HTTP to a server on this PC (OpenAI-compatible local LLM servers).</summary>
+    public bool AllowsLoopbackHttp { get; init; }
+
     public bool CanOverrideModel { get; init; }
 
     public bool CanOverrideReasoningEffort { get; init; }
@@ -98,10 +102,7 @@ public sealed record CatalogProvider(
         ArgumentNullException.ThrowIfNull(providerEndpoints);
         if (providerEndpoints.TryGetValue(Id, out string? configured) &&
             Uri.TryCreate(configured, UriKind.Absolute, out Uri? endpoint) &&
-            endpoint.Scheme == Uri.UriSchemeHttps &&
-            string.IsNullOrEmpty(endpoint.UserInfo) &&
-            string.IsNullOrEmpty(endpoint.Query) &&
-            string.IsNullOrEmpty(endpoint.Fragment))
+            ProviderEndpointRule.IsAllowedEndpoint(endpoint, AllowsLoopbackHttp))
         {
             return endpoint;
         }

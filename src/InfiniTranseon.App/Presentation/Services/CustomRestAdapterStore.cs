@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using InfiniTranseon.Contracts.Security;
 using InfiniTranseon.Contracts.Translation;
 using InfiniTranseon.Core.Translation.Rest;
 
@@ -28,11 +29,10 @@ public sealed record CustomOpenAiCompatibleDefinition
         if (normalizedName.Length is 0 or > 80 || normalizedName.Any(char.IsControl))
             throw new InvalidDataException("Custom provider display name is invalid.");
         ArgumentNullException.ThrowIfNull(endpoint);
-        if (!endpoint.IsAbsoluteUri || endpoint.Scheme != Uri.UriSchemeHttps ||
-            string.IsNullOrWhiteSpace(endpoint.IdnHost) || endpoint.AbsoluteUri.Length > 2048 ||
-            !string.IsNullOrEmpty(endpoint.UserInfo) || !string.IsNullOrEmpty(endpoint.Query) ||
-            !string.IsNullOrEmpty(endpoint.Fragment))
-            throw new InvalidDataException("Custom provider endpoint must be a safe HTTPS URL.");
+        if (!ProviderEndpointRule.IsAllowedEndpoint(endpoint, allowLoopbackHttp: true) ||
+            endpoint.AbsoluteUri.Length > 2048)
+            throw new InvalidDataException(
+                "Custom provider endpoint must be a safe HTTPS URL, or HTTP to a server on this PC.");
 
         string normalizedModel = model?.Trim() ?? string.Empty;
         if (normalizedModel.Length is 0 or > 256 || normalizedModel.Any(char.IsControl))

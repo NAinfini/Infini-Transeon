@@ -420,6 +420,41 @@ public sealed class ProviderContractTests
             CancellationToken.None).AsTask());
         Assert.Throws<ArgumentException>(() =>
             (binding with { ProxyPolicy = (ProxyPolicy)255 }).Normalize());
+
+        // A key for a server on this PC is bound to that exact HTTP origin; HTTP elsewhere is refused.
+        var local = new CredentialBinding(
+            "llm.custom.local", "api-key", "http", "127.0.0.1", 18080, "bearer", ProxyPolicy.System);
+        await store.WriteAsync("cred-local", "local-secret", local, CancellationToken.None);
+        Assert.Equal("local-secret", await store.ReadAsync("cred-local", local, CancellationToken.None));
+        await Assert.ThrowsAsync<CredentialBindingException>(() => store.ReadAsync(
+            "cred-local", local with { Port = 18081 }, CancellationToken.None).AsTask());
+        await Assert.ThrowsAsync<CredentialBindingException>(() => store.ReadAsync(
+            "cred-local", local with { Scheme = "https" }, CancellationToken.None).AsTask());
+        Assert.Throws<ArgumentException>(() => (binding with { Scheme = "http" }).Normalize());
+        Assert.Throws<ArgumentException>(() => (local with { Host = "localhost.evil.com" }).Normalize());
+    }
+
+    [Theory]
+    [InlineData("https://api.example.com/v1", false, true)]
+    [InlineData("https://api.example.com/v1", true, true)]
+    [InlineData("http://127.0.0.1:18080/v1", true, true)]
+    [InlineData("http://localhost:11434/v1", true, true)]
+    [InlineData("http://[::1]:8000/v1", true, true)]
+    [InlineData("http://127.0.0.1:18080/v1", false, false)]
+    [InlineData("http://api.example.com/v1", true, false)]
+    [InlineData("http://192.168.1.20:8000/v1", true, false)]
+    [InlineData("http://127.0.0.1.evil.com/v1", true, false)]
+    [InlineData("http://127.evil.com/v1", true, false)]
+    [InlineData("http://localhost.evil.com/v1", true, false)]
+    [InlineData("http://user:pw@127.0.0.1:18080/v1", true, false)]
+    [InlineData("http://127.0.0.1:18080/v1?key=secret", true, false)]
+    [InlineData("https://api.example.com/v1#fragment", true, false)]
+    [InlineData("ftp://127.0.0.1/v1", true, false)]
+    public void ProviderEndpointRuleAllowsHttpsOrLoopbackHttpOnly(string endpoint, bool allowLoopbackHttp, bool allowed)
+    {
+        Assert.Equal(
+            allowed,
+            InfiniTranseon.Contracts.Security.ProviderEndpointRule.IsAllowedEndpoint(new Uri(endpoint), allowLoopbackHttp));
     }
 
     [Fact]
@@ -447,6 +482,10 @@ public sealed class ProviderContractTests
             new Uri("https://api.example.test/"),
             ProxyPolicy.Explicit,
             new Uri("http://user:secret@proxy.example.test/"))));
+        Assert.Throws<ArgumentException>(() => pool.GetClient(new ProviderHttpOrigin(
+            "provider", new Uri("http://api.example.test/"), ProxyPolicy.System)));
+        Assert.NotNull(pool.GetClient(new ProviderHttpOrigin(
+            "provider", new Uri("http://127.0.0.1:18080/"), ProxyPolicy.System)));
     }
 
     [Fact]

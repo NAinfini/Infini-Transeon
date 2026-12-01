@@ -1,4 +1,5 @@
 using System.Net;
+using InfiniTranseon.Contracts.Security;
 using InfiniTranseon.Core.Privacy;
 
 namespace InfiniTranseon.Core.Translation;
@@ -21,10 +22,10 @@ public sealed class ProviderHttpClientPool : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(origin.ProviderId);
         if (!Enum.IsDefined(origin.ProxyPolicy))
             throw new ArgumentException("Provider proxy policy is invalid.", nameof(origin));
-        if (!origin.Origin.IsAbsoluteUri || origin.Origin.Scheme != Uri.UriSchemeHttps ||
-            !string.IsNullOrEmpty(origin.Origin.UserInfo) || origin.Origin.AbsolutePath != "/" ||
-            !string.IsNullOrEmpty(origin.Origin.Query) || !string.IsNullOrEmpty(origin.Origin.Fragment))
-            throw new ArgumentException("Provider origin must be an HTTPS origin without path or user info.", nameof(origin));
+        if (!ProviderEndpointRule.IsAllowedEndpoint(origin.Origin, allowLoopbackHttp: true) ||
+            origin.Origin.AbsolutePath != "/")
+            throw new ArgumentException(
+                "Provider origin must be an HTTPS (or loopback HTTP) origin without path or user info.", nameof(origin));
         if (origin.ProxyPolicy == ProxyPolicy.Explicit && origin.ExplicitProxy is null)
             throw new ArgumentException("Explicit proxy policy requires a proxy URI.", nameof(origin));
         if (origin.ProxyPolicy != ProxyPolicy.Explicit && origin.ExplicitProxy is not null)

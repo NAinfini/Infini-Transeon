@@ -6,6 +6,7 @@ using CoreHotkeyTargetReference = InfiniTranseon.Core.Settings.HotkeyTargetRefer
 using CoreOcrBackend = InfiniTranseon.Core.Settings.OcrBackendPreference;
 using CorePerformancePreset = InfiniTranseon.Core.Scheduling.PerformancePreset;
 using CoreThemePreference = InfiniTranseon.Core.Settings.ThemePreference;
+using InfiniTranseon.Contracts.Security;
 using InfiniTranseon.Contracts.Translation;
 using LocalModelRuntimeAvailability =
     InfiniTranseon.Core.Translation.Local.LocalModelRuntimeAvailability;
@@ -400,7 +401,9 @@ public sealed class RealSettingsService : ISettingsService
             }
             else
             {
-                if (!TryNormalizeEndpoint(endpoint, out Uri normalized) ||
+                bool allowLoopbackHttp = CurrentProviders()
+                    .Any(row => row.AllowsLoopbackHttp && string.Equals(row.Id, provider.Id, StringComparison.Ordinal));
+                if (!TryNormalizeEndpoint(endpoint, allowLoopbackHttp, out Uri normalized) ||
                     (provider.RequiresEndpoint && normalized.AbsolutePath != "/"))
                     throw new InvalidOperationException("provider.endpoint.invalid");
                 configuredEndpoint = normalized;
@@ -462,17 +465,16 @@ public sealed class RealSettingsService : ISettingsService
             .First(row => string.Equals(row.Id, providerId, StringComparison.Ordinal));
     }
 
-    /// <summary>An HTTPS endpoint without credentials, query or fragment, at most 2048 characters.</summary>
-    public static bool TryNormalizeEndpoint(string? text, out Uri endpoint)
+    /// <summary>
+    /// An HTTPS endpoint (or, when allowed, HTTP to a server on this PC) without credentials, query
+    /// or fragment, at most 2048 characters.
+    /// </summary>
+    public static bool TryNormalizeEndpoint(string? text, bool allowLoopbackHttp, out Uri endpoint)
     {
         string trimmed = text?.Trim() ?? string.Empty;
         if (trimmed.Length is 0 or > 2048 ||
             !Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? candidate) ||
-            candidate.Scheme != Uri.UriSchemeHttps ||
-            string.IsNullOrWhiteSpace(candidate.IdnHost) ||
-            !string.IsNullOrEmpty(candidate.UserInfo) ||
-            !string.IsNullOrEmpty(candidate.Query) ||
-            !string.IsNullOrEmpty(candidate.Fragment))
+            !ProviderEndpointRule.IsAllowedEndpoint(candidate, allowLoopbackHttp))
         {
             endpoint = null!;
             return false;
