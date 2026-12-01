@@ -262,6 +262,14 @@ void OverlayDump::write(
             append_string(json, hex(region.id));
             json += ",\"bounds\":";
             append_rect(json, region.bounds);
+            json += ",\"backgroundExtent\":";
+            if (region.background_extent) append_rect(json, *region.background_extent);
+            else json += "null";
+            json += ",\"backgroundPixels\":";
+            if (region.background_pixels)
+                json += "{\"width\":" + std::to_string(region.background_pixels->width) +
+                    ",\"height\":" + std::to_string(region.background_pixels->height) + "}";
+            else json += "null";
             json += ",\"background\":";
             append_string(json, mode_name(region.style.background));
             json += ",\"sourceLines\":[";
