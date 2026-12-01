@@ -146,8 +146,7 @@ public sealed class StatusEventLog : IAsyncDisposable
                     nameof(statusEvents), "Serialized status event exceeds the configured log file budget.");
             byte[] line = new byte[json.Length + 1];
             json.CopyTo(line, 0);
-            line[^1] = (byte)'
-';
+            line[^1] = (byte)'\n';
             lines.Add(line);
         }
 
