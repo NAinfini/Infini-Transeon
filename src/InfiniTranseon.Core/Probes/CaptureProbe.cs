@@ -8,16 +8,51 @@ using InfiniTranseon.Core.Runtime;
 
 namespace InfiniTranseon.Core.Probes;
 
+/// <summary>One top-level window as Win32 reports it, before deciding whether it can be a game.</summary>
+public sealed record WindowCandidate(
+    ulong Handle,
+    string Title,
+    uint ProcessId,
+    bool Visible,
+    bool Cloaked,
+    bool ToolWindow,
+    bool AppWindow,
+    int ClientWidth,
+    int ClientHeight,
+    int Dpi);
+
 /// <summary>
-/// Enumerates real capture targets: top-level application windows (visible, titled,
-/// non-tool) and display monitors. Enumeration is performed entirely in-process through
-/// Win32 and requires no EngineHost; it is guarded by <see cref="WindowsPlatformGuard"/>
-/// so an unsupported platform fails loudly rather than returning fabricated data.
+/// Enumerates real capture targets: top-level windows that can be a game, then display monitors.
+/// Enumeration is performed entirely in-process through Win32 and requires no EngineHost; it is
+/// guarded by <see cref="WindowsPlatformGuard"/> so an unsupported platform fails loudly rather than
+/// returning fabricated data.
+///
+/// A window is listed only when it is visible, not cloaked (hidden shell surfaces such as the input
+/// experience host, windows on another virtual desktop), not a tool window, titled, has a client
+/// area, and belongs to another process than this app. Windows are ordered by client area, largest
+/// first, because the game is almost always the biggest window on the desktop; monitors come last.
 /// </summary>
 public sealed class CaptureProbe : ICaptureProbe
 {
     private const byte WindowTag = 1;
     private const byte MonitorTag = 2;
+
+    private readonly Func<CancellationToken, IEnumerable<WindowCandidate>> _windows;
+    private readonly uint _excludedProcessId;
+
+    public CaptureProbe()
+        : this(NativeWindows, (uint)Environment.ProcessId)
+    {
+    }
+
+    /// <param name="windows">Source of top-level windows (the native enumeration in production).</param>
+    /// <param name="excludedProcessId">This app's process, whose own windows are never a target.</param>
+    public CaptureProbe(Func<CancellationToken, IEnumerable<WindowCandidate>> windows, uint excludedProcessId)
+    {
+        ArgumentNullException.ThrowIfNull(windows);
+        _windows = windows;
+        _excludedProcessId = excludedProcessId;
+    }
 
     public ValueTask<CaptureProbeResult> ProbeAsync(
         CaptureProbeRequest request,
@@ -28,7 +63,24 @@ public sealed class CaptureProbe : ICaptureProbe
         WindowsPlatformGuard.EnsureCurrentSystemSupported();
 
         var targets = new List<CaptureProbeTarget>();
-        EnumerateWindows(targets, cancellationToken);
+        foreach (WindowCandidate window in _windows(cancellationToken)
+                     .Where(window => IsListable(window, _excludedProcessId))
+                     .OrderByDescending(window => (long)window.ClientWidth * window.ClientHeight))
+        {
+            targets.Add(new CaptureProbeTarget(
+                new CaptureTargetId(SynthesizeId(window.Handle, WindowTag)),
+                window.Title,
+                "Window",
+                window.ClientWidth,
+                window.ClientHeight,
+                window.Dpi == 0 ? 96 : window.Dpi,
+                Capturable: true,
+                ErrorCode: null)
+            {
+                NativeHandle = window.Handle,
+                ProcessName = TryResolveProcessName(window.ProcessId),
+            });
+        }
         EnumerateMonitors(targets, cancellationToken);
 
         IReadOnlyList<CaptureProbeTarget> filtered = string.IsNullOrWhiteSpace(request.NameFilter)
@@ -38,36 +90,37 @@ public sealed class CaptureProbe : ICaptureProbe
         return ValueTask.FromResult(new CaptureProbeResult(filtered));
     }
 
-    private static void EnumerateWindows(
-        List<CaptureProbeTarget> targets, CancellationToken cancellationToken)
+    /// <summary>Whether a window can be a game the user wants to translate.</summary>
+    public static bool IsListable(WindowCandidate window, uint excludedProcessId)
     {
+        ArgumentNullException.ThrowIfNull(window);
+        return window.Visible &&
+            !window.Cloaked &&
+            (!window.ToolWindow || window.AppWindow) &&
+            !string.IsNullOrWhiteSpace(window.Title) &&
+            window.ClientWidth > 0 &&
+            window.ClientHeight > 0 &&
+            window.ProcessId != excludedProcessId;
+    }
+
+    /// <summary>Every titled top-level window, as Win32 reports it.</summary>
+    public static IEnumerable<WindowCandidate> NativeWindows(CancellationToken cancellationToken)
+    {
+        var windows = new List<WindowCandidate>();
         bool Callback(IntPtr hwnd, IntPtr lParam)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!NativeMethods.IsWindowVisible(hwnd))
-            {
-                return true;
-            }
-            int extendedStyle = NativeMethods.GetWindowLong(
-                hwnd, NativeMethods.GwlExStyle);
-            if ((extendedStyle & NativeMethods.WsExToolWindow) != 0)
-            {
-                return true;
-            }
             int titleLength = NativeMethods.GetWindowTextLength(hwnd);
             if (titleLength <= 0)
             {
                 return true;
             }
-
             var builder = new StringBuilder(titleLength + 1);
             _ = NativeMethods.GetWindowText(hwnd, builder, builder.Capacity);
-            string title = builder.ToString();
-            if (string.IsNullOrWhiteSpace(title))
-            {
-                return true;
-            }
 
+            int extendedStyle = NativeMethods.GetWindowLong(hwnd, NativeMethods.GwlExStyle);
+            bool cloaked = NativeMethods.DwmGetWindowAttribute(
+                hwnd, NativeMethods.DwmwaCloaked, out int cloakedValue, sizeof(int)) == 0 && cloakedValue != 0;
             int width = 0;
             int height = 0;
             if (NativeMethods.GetClientRect(hwnd, out NativeMethods.Rect client))
@@ -75,23 +128,18 @@ public sealed class CaptureProbe : ICaptureProbe
                 width = client.Right - client.Left;
                 height = client.Bottom - client.Top;
             }
-            uint dpi = NativeMethods.GetDpiForWindow(hwnd);
             _ = NativeMethods.GetWindowThreadProcessId(hwnd, out uint processId);
-
-            ulong handle = unchecked((ulong)hwnd.ToInt64());
-            targets.Add(new CaptureProbeTarget(
-                new CaptureTargetId(SynthesizeId(handle, WindowTag)),
-                title,
-                "Window",
+            windows.Add(new WindowCandidate(
+                unchecked((ulong)hwnd.ToInt64()),
+                builder.ToString(),
+                processId,
+                NativeMethods.IsWindowVisible(hwnd),
+                cloaked,
+                (extendedStyle & NativeMethods.WsExToolWindow) != 0,
+                (extendedStyle & NativeMethods.WsExAppWindow) != 0,
                 width,
                 height,
-                dpi == 0 ? 96 : (int)dpi,
-                Capturable: width > 0 && height > 0,
-                ErrorCode: null)
-            {
-                NativeHandle = handle,
-                ProcessName = TryResolveProcessName(processId),
-            });
+                (int)NativeMethods.GetDpiForWindow(hwnd)));
             return true;
         }
 
@@ -104,6 +152,7 @@ public sealed class CaptureProbe : ICaptureProbe
                 throw new Win32Exception(error, "Window enumeration failed.");
             }
         }
+        return windows;
     }
 
     private static void EnumerateMonitors(
@@ -191,6 +240,8 @@ public sealed class CaptureProbe : ICaptureProbe
     {
         internal const int GwlExStyle = -20;
         internal const int WsExToolWindow = 0x00000080;
+        internal const int WsExAppWindow = 0x00040000;
+        internal const int DwmwaCloaked = 14;
         internal const int MdtEffectiveDpi = 0;
 
         internal delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
@@ -254,6 +305,10 @@ public sealed class CaptureProbe : ICaptureProbe
         [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", CharSet = CharSet.Unicode)]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfoEx info);
+
+        [DllImport("dwmapi.dll")]
+        internal static extern int DwmGetWindowAttribute(
+            IntPtr hwnd, int attribute, out int value, int size);
 
         [DllImport("shcore.dll")]
         internal static extern int GetDpiForMonitor(

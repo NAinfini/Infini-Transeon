@@ -39,7 +39,8 @@ public sealed class CaptureProbeTests
             return;
         }
 
-        var probe = new CaptureProbe();
+        // The window lives in this test's own process, which the default probe leaves out.
+        var probe = new CaptureProbe(CaptureProbe.NativeWindows, excludedProcessId: 0);
         CaptureProbeResult result = await probe.ProbeAsync(
             new CaptureProbeRequest(title), TestContext.Current.CancellationToken);
 
@@ -56,6 +57,42 @@ public sealed class CaptureProbeTests
         Assert.Equal(
             Process.GetCurrentProcess().ProcessName,
             match.ProcessName);
+    }
+
+    /// <summary>
+    /// The window list offers only windows that can be a game: this app's own windows, cloaked shell
+    /// surfaces, tool windows, hidden and zero-area windows are left out; the largest window comes first.
+    /// </summary>
+    [Fact]
+    public async Task ListsOnlyWindowsThatCanBeAGameLargestFirst()
+    {
+        const uint own = 42;
+        ulong next = 1;
+        WindowCandidate Window(string title, uint process = 7, bool visible = true, bool cloaked = false,
+            bool tool = false, bool app = false, int width = 800, int height = 600) =>
+            new(next++, title, process, visible, cloaked, tool, app, width, height, 96);
+        WindowCandidate[] windows =
+        [
+            Window("Notepad", width: 1280, height: 720),
+            Window("Infini-Transeon", process: own),
+            Window("Windows Input Experience", cloaked: true),
+            Window("Floating palette", tool: true),
+            Window("Tool window that asks for the taskbar", tool: true, app: true, width: 320, height: 240),
+            Window("Hidden", visible: false),
+            Window("Zero area", width: 0, height: 0),
+            Window("Elden Ring", width: 2560, height: 1440),
+        ];
+        var probe = new CaptureProbe(_ => windows, own);
+
+        CaptureProbeResult result = await probe.ProbeAsync(
+            new CaptureProbeRequest(NameFilter: null), TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            ["Elden Ring", "Notepad", "Tool window that asks for the taskbar"],
+            result.Targets.Where(target => target.Kind == "Window").Select(target => target.DisplayName));
+        Assert.All(
+            result.Targets.SkipWhile(target => target.Kind == "Window"),
+            target => Assert.Equal("Monitor", target.Kind));
     }
 
     private sealed class TestWindow : IDisposable
