@@ -64,6 +64,12 @@ public sealed class OpenAiCompatibleProvider : ITranslationProvider
     public CredentialBinding CreateCredentialBinding() => CreateCredentialBinding(_options);
 
     /// <summary>
+    /// An image travels as an OpenAI chat image_url content part; whether the configured model
+    /// can read it is decided by the endpoint, which rejects the request otherwise.
+    /// </summary>
+    public bool SupportsImageInput => true;
+
+    /// <summary>
     /// The exact binding this provider uses to read its credential. Configuration UIs must
     /// write the secret with this same binding or every read fails the origin check.
     /// </summary>
@@ -181,7 +187,9 @@ public sealed class OpenAiCompatibleProvider : ITranslationProvider
         message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
         message.Headers.TryAddWithoutValidation("Idempotency-Key", request.IdempotencyKey);
         byte[] requestBody = BuildRequestBody(request);
-        if (requestBody.Length > _options.MaximumRequestBytes)
+        // The image is already bounded by its encoder; the text budget applies to the rest.
+        long imageBytes = request.Image is null ? 0 : (request.Image.EncodedBytes.Length + 2L) / 3 * 4;
+        if (requestBody.Length - imageBytes > _options.MaximumRequestBytes)
             return new SendResult(null, new ProviderWireFailure("provider.requestLimit", false));
         message.Content = new ByteArrayContent(requestBody);
         message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json")
@@ -264,7 +272,26 @@ public sealed class OpenAiCompatibleProvider : ITranslationProvider
             writer.WriteEndObject();
             writer.WriteStartObject();
             writer.WriteString("role", "user");
-            writer.WriteString("content", BuildTranslationInput(request));
+            if (request.Image is { } image)
+            {
+                writer.WriteStartArray("content");
+                writer.WriteStartObject();
+                writer.WriteString("type", "text");
+                writer.WriteString("text", BuildTranslationInput(request));
+                writer.WriteEndObject();
+                writer.WriteStartObject();
+                writer.WriteString("type", "image_url");
+                writer.WriteStartObject("image_url");
+                writer.WriteString("url",
+                    $"data:{image.MimeType};base64,{Convert.ToBase64String(image.EncodedBytes.Span)}");
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+                writer.WriteEndArray();
+            }
+            else
+            {
+                writer.WriteString("content", BuildTranslationInput(request));
+            }
             writer.WriteEndObject();
             writer.WriteEndArray();
             writer.WriteEndObject();

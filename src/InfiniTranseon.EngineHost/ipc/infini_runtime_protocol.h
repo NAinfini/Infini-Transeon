@@ -120,6 +120,8 @@ struct ProcessingRegion final
     bool detect_orientation{};
     // Recognized only on a manual OCR request; the cadence scheduler skips it.
     bool on_demand{};
+    // Windows OCR that reads nothing hands the crop to the managed vision fallback.
+    bool vision_fallback{};
     enum class OcrBackend : std::uint8_t
     {
         windows = 0U,

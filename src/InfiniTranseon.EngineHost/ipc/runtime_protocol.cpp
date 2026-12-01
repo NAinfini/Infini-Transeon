@@ -666,6 +666,7 @@ std::optional<ProcessingConfigurationCommand> parse_processing_configuration(
         const std::uint8_t flags = std::to_integer<std::uint8_t>(bytes[offset + 51U]);
         region.detect_orientation = (flags & 1U) != 0U;
         region.on_demand = (flags & 2U) != 0U;
+        region.vision_fallback = (flags & 4U) != 0U;
         region.ocr_backend = static_cast<ProcessingRegion::OcrBackend>(
             std::to_integer<std::uint8_t>(bytes[offset + 57U]));
         region.recognition_interval_milliseconds = read_u32(bytes, offset + 52U);
@@ -678,7 +679,7 @@ std::optional<ProcessingConfigurationCommand> parse_processing_configuration(
         const std::size_t variable_bytes = static_cast<std::size_t>(provider_bytes) +
             language_bytes + pipeline_bytes;
         if (!unique_identity(region_ids, region.region_id) ||
-            bytes[offset + 50U] > std::byte{1} || flags > 3U ||
+            bytes[offset + 50U] > std::byte{1} || flags > 7U ||
             std::to_integer<std::uint8_t>(bytes[offset + 57U]) > 2U ||
             region.priority > 3U ||
             region.area_mode > 2U || region.line_break_mode > 4U ||

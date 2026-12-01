@@ -556,13 +556,14 @@ int main()
     require(!infini::runtime::parse_processing_configuration(
         processing_payload).has_value());
     processing_payload = valid_processing_configuration();
-    processing_payload[72U + 51U] = std::byte{3};
+    processing_payload[72U + 51U] = std::byte{7};
     const auto on_demand_processing = infini::runtime::parse_processing_configuration(
         processing_payload);
     require(on_demand_processing.has_value());
     require(on_demand_processing->regions.front().on_demand);
+    require(on_demand_processing->regions.front().vision_fallback);
     require(on_demand_processing->regions.front().detect_orientation);
-    processing_payload[72U + 51U] = std::byte{4};
+    processing_payload[72U + 51U] = std::byte{8};
     require(!infini::runtime::parse_processing_configuration(
         processing_payload).has_value());
     processing_payload = valid_processing_configuration();

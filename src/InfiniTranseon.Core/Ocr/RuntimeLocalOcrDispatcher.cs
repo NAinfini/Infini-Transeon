@@ -6,15 +6,22 @@ namespace InfiniTranseon.Core.Ocr;
 
 public sealed class RuntimeLocalOcrDispatcher
 {
-    private readonly IOcrProbe _probe;
+    private readonly IOcrProbe? _probe;
     private readonly IRuntimeOcrResultSink _sink;
+    private readonly VisionOcrFallback? _fallback;
 
-    public RuntimeLocalOcrDispatcher(IOcrProbe probe, IRuntimeOcrResultSink sink)
+    /// <param name="probe">The local PP-OCR reader; null when only vision-fallback crops arrive.</param>
+    public RuntimeLocalOcrDispatcher(
+        IOcrProbe? probe,
+        IRuntimeOcrResultSink sink,
+        VisionOcrFallback? fallback = null)
     {
-        ArgumentNullException.ThrowIfNull(probe);
         ArgumentNullException.ThrowIfNull(sink);
+        if (probe is null && fallback is null)
+            throw new ArgumentException("A local OCR dispatcher needs a reader or a vision fallback.", nameof(probe));
         _probe = probe;
         _sink = sink;
+        _fallback = fallback;
     }
 
     public async ValueTask DispatchAsync(
@@ -47,7 +54,20 @@ public sealed class RuntimeLocalOcrDispatcher
                 throw new RuntimeProtocolException(RuntimeProtocolError.InvalidDeadline);
 
             OcrResultSnapshot result;
-            try
+            // Windows OCR regions send their crop here only when the native recognizer read
+            // nothing; that crop goes to the vision fallback alone.
+            bool windowsRead = _fallback?.ReadsEveryCrop(crop.ExecutionToken.Source) == true;
+            if (windowsRead || _probe is null)
+            {
+                result = new OcrResultSnapshot(
+                    crop.ExecutionToken,
+                    [],
+                    windowsRead ? "windows.media.ocr" : "paddleocr.onnx",
+                    crop.RecognitionLanguage,
+                    IsStable: windowsRead,
+                    TerminalErrorCode: windowsRead ? null : "ocr.local.unavailable");
+            }
+            else try
             {
                 OcrProbeResult reading = await _probe.RecognizeAsync(
                     new OcrProbeRequest(
@@ -81,6 +101,9 @@ public sealed class RuntimeLocalOcrDispatcher
                     exception.ErrorCode);
             }
 
+            if (_fallback is not null)
+                result = await _fallback.ApplyAsync(
+                    result, crop.MimeType, crop.EncodedCrop, cancellationToken).ConfigureAwait(false);
             await _sink.SendAsync(result, cancellationToken).ConfigureAwait(false);
         }
     }

@@ -70,7 +70,8 @@ public static class ProfileRuntimeConfigurationFactory
             region.Ocr.ProviderId,
             region.Ocr.RecognitionLanguage,
             preprocessing,
-            region.TriggerMode == RegionTriggerMode.OnHotkey);
+            region.TriggerMode == RegionTriggerMode.OnHotkey,
+            region.Ocr.VisionFallbackEnabled);
     }
 
     private static int ToMilliseconds(TimeSpan value, int minimum, string parameterName)

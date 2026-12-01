@@ -119,6 +119,8 @@ public sealed class OnlineProviderService : IDisposable
             protocolFailure = "provider.adapterFault";
             provider = null;
         }
+        if (provider is not null && request.Image is not null && !provider.SupportsImageInput)
+            protocolFailure = "provider.imageInputUnsupported";
 
         try
         {
@@ -271,7 +273,9 @@ public sealed class OnlineProviderService : IDisposable
 
     private static void ValidateRequest(TranslationRequest request)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.SourceText);
+        if ((request.Operation == TranslationOperation.Transcribe) != (request.Image is not null))
+            throw new ArgumentException("Only a transcription carries an image.", nameof(request));
+        if (request.Image is null) ArgumentException.ThrowIfNullOrWhiteSpace(request.SourceText);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.TargetLanguage);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.IdempotencyKey);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(request.Timeout, TimeSpan.Zero);

@@ -1088,6 +1088,9 @@ struct RuntimeCaptureController::Implementation final
                     fail("ocr.preprocessing.failed");
                     continue;
                 }
+                // A Windows read that finds nothing in a changed crop goes on as a local crop
+                // request, so the managed vision fallback can read it.
+                bool vision_crop{};
                 if (work.region.ocr_backend == ProcessingRegion::OcrBackend::windows)
                 {
                     const ocr::windows_media_ocr_result recognized =
@@ -1096,57 +1099,63 @@ struct RuntimeCaptureController::Implementation final
                     if (recognized.status == ocr::windows_media_ocr_status::succeeded &&
                         recognized.lines.empty())
                         store_background(work.region, background, true);
-                    SecureZeroMemory(scaled.pixels.data(), scaled.pixels.size());
-                    OcrResultCommand result{};
-                    result.token = work.token;
-                    result.stable = recognized.status ==
-                        ocr::windows_media_ocr_status::succeeded;
-                    result.model_id = u"windows.media.ocr";
-                    result.model_version = u"windows-11";
-                    result.terminal_error_code = recognized.error_code;
-                    try
+                    vision_crop = work.region.vision_fallback &&
+                        recognized.status == ocr::windows_media_ocr_status::succeeded &&
+                        recognized.lines.empty();
+                    if (!vision_crop)
                     {
-                        result.lines.reserve(recognized.lines.size());
-                        for (const ocr::ocr_line& line : recognized.lines)
+                        SecureZeroMemory(scaled.pixels.data(), scaled.pixels.size());
+                        OcrResultCommand result{};
+                        result.token = work.token;
+                        result.stable = recognized.status ==
+                            ocr::windows_media_ocr_status::succeeded;
+                        result.model_id = u"windows.media.ocr";
+                        result.model_version = u"windows-11";
+                        result.terminal_error_code = recognized.error_code;
+                        try
                         {
-                            const winrt::hstring text = winrt::to_hstring(line.text);
-                            result.lines.push_back({
-                                std::u16string(
-                                    reinterpret_cast<const char16_t*>(text.c_str()),
-                                    text.size()),
-                                line.bounds.x,
-                                line.bounds.y,
-                                line.bounds.width,
-                                line.bounds.height,
-                                line.confidence,
-                                line.orientation_degrees,
-                                line.vertical,
-                            });
+                            result.lines.reserve(recognized.lines.size());
+                            for (const ocr::ocr_line& line : recognized.lines)
+                            {
+                                const winrt::hstring text = winrt::to_hstring(line.text);
+                                result.lines.push_back({
+                                    std::u16string(
+                                        reinterpret_cast<const char16_t*>(text.c_str()),
+                                        text.size()),
+                                    line.bounds.x,
+                                    line.bounds.y,
+                                    line.bounds.width,
+                                    line.bounds.height,
+                                    line.confidence,
+                                    line.orientation_degrees,
+                                    line.vertical,
+                                });
+                            }
                         }
-                    }
-                    catch (...)
-                    {
-                        fail("ocr.result.encodingFailed");
+                        catch (...)
+                        {
+                            fail("ocr.result.encodingFailed");
+                            continue;
+                        }
+                        bool sent{};
+                        try { sent = ocr_result && ocr_result(result); }
+                        catch (...) { sent = false; }
+                        if (!sent)
+                        {
+                            fail();
+                            continue;
+                        }
+                        {
+                            std::scoped_lock lock(gate);
+                            ++local_results_sent;
+                            auto state = ocr_regions.find(work.region.region_id);
+                            if (state != ocr_regions.end() &&
+                                state->second.generation == work.token.source_generation)
+                                state->second.outstanding_until = {};
+                        }
+                        commit_signature(work.region.region_id, work.token, std::move(signature));
                         continue;
                     }
-                    bool sent{};
-                    try { sent = ocr_result && ocr_result(result); }
-                    catch (...) { sent = false; }
-                    if (!sent)
-                    {
-                        fail();
-                        continue;
-                    }
-                    {
-                        std::scoped_lock lock(gate);
-                        ++local_results_sent;
-                        auto state = ocr_regions.find(work.region.region_id);
-                        if (state != ocr_regions.end() &&
-                            state->second.generation == work.token.source_generation)
-                            state->second.outstanding_until = {};
-                    }
-                    commit_signature(work.region.region_id, work.token, std::move(signature));
-                    continue;
                 }
 
                 ocr::cloud_crop_encode_result encoded = ocr::encode_png(scaled, 5'242'880U);
@@ -1155,17 +1164,23 @@ struct RuntimeCaptureController::Implementation final
                 SecureZeroMemory(scaled.pixels.data(), scaled.pixels.size());
                 if (encoded.status != ocr::cloud_crop_encode_status::succeeded)
                 {
-                    fail(work.region.ocr_backend == ProcessingRegion::OcrBackend::local
+                    fail(work.region.ocr_backend != ProcessingRegion::OcrBackend::cloud
                         ? "ocr.local.encodeFailed"
                         : "ocr.cloud.encodeFailed");
                     continue;
                 }
-                if (work.region.ocr_backend == ProcessingRegion::OcrBackend::local)
+                if (work.region.ocr_backend == ProcessingRegion::OcrBackend::local || vision_crop)
                 {
+                    // A local crop names an explicit language; an automatic Windows region's
+                    // vision crop is "und" (undetermined) and the model reads whatever it shows.
+                    const bool automatic_language = _stricmp(
+                        work.region.recognition_language.c_str(), "auto") == 0;
                     LocalOcrCropEvent event{
                         work.token,
                         "image/png",
-                        work.region.recognition_language,
+                        vision_crop && automatic_language
+                            ? std::string("und")
+                            : work.region.recognition_language,
                         std::move(encoded.bytes),
                         scaled_width,
                         scaled_height,

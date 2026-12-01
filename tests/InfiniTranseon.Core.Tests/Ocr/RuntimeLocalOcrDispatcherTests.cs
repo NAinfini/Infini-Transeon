@@ -4,6 +4,8 @@ using InfiniTranseon.Contracts.Probes;
 using InfiniTranseon.Contracts.Runtime;
 using InfiniTranseon.Core.Ocr;
 using InfiniTranseon.Core.Runtime;
+using InfiniTranseon.Core.Translation;
+using InfiniTranseon.Contracts.Translation;
 
 namespace InfiniTranseon.Core.Tests.Ocr;
 
@@ -32,6 +34,69 @@ public sealed class RuntimeLocalOcrDispatcherTests
         Assert.Equal("paddleocr.onnx", result.ModelId);
         Assert.Equal("ja", result.ModelVersion);
         Assert.Null(result.TerminalErrorCode);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LowConfidenceCropIsReadByTheVisionFallbackOrKeptWhenItCannotRead(bool imageCapable)
+    {
+        OcrExecutionToken token = Token();
+        var probe = new StubProbe(_ => new OcrProbeResult(
+            "攻撃",
+            [new TextLine("攻撃", new NormalizedRect(0.1, 0.2, 0.3, 0.2), 0.3)],
+            TimeSpan.FromMilliseconds(12),
+            "ja"));
+        var vision = new VisionProvider(imageCapable);
+        using var providers = new OnlineProviderService(
+            new ProviderRegistry([new ProviderRegistration(
+                ProviderDescriptor.Online("vision.test", ProviderKind.LargeLanguageModel), () => vision)]),
+            new ProviderServiceLimits());
+        var reports = new List<string>();
+        var fallback = new VisionOcrFallback(providers,
+            _ => new VisionOcrFallbackPolicy("vision.test", 0.6, "ja", "zh-Hans", StrictOffline: false),
+            reports.Add);
+        var sink = new RecordingSink();
+        var dispatcher = new RuntimeLocalOcrDispatcher(probe, sink, fallback);
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            using RuntimeEngineEvent runtimeEvent = Event(token);
+            await dispatcher.DispatchAsync(runtimeEvent, TestContext.Current.CancellationToken);
+        }
+
+        OcrResultSnapshot result = Assert.IsType<OcrResultSnapshot>(sink.Result);
+        Assert.Equal(token, result.ExecutionToken);
+        if (imageCapable)
+        {
+            Assert.Equal(["攻撃力 120", "防御 80"], result.Lines.Select(line => line.Text));
+            Assert.Equal("vision:vision.test", result.ModelId);
+            Assert.Equal([1, 2, 3], vision.LastImage);
+            Assert.Empty(reports);
+        }
+        else
+        {
+            Assert.Equal("paddleocr.onnx", result.ModelId);
+            Assert.Equal("provider.imageInputUnsupported", Assert.Single(reports));
+        }
+    }
+
+    private sealed class VisionProvider(bool imageCapable) : ITranslationProvider
+    {
+        public byte[]? LastImage { get; private set; }
+
+        public bool SupportsImageInput => imageCapable;
+
+        public async IAsyncEnumerable<ProviderWireEvent> StreamAsync(
+            TranslationRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.Yield();
+            Assert.Equal(TranslationOperation.Transcribe, request.Operation);
+            LastImage = request.Image!.EncodedBytes.ToArray();
+            yield return new ProviderDelta(1, "攻撃力 120\n防御 80\n");
+            yield return new ProviderDone(1, ProviderUsage.None);
+        }
     }
 
     [Fact]

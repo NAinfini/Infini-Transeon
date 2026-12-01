@@ -130,6 +130,16 @@ public sealed record ProfileOcrSettings
     public bool UseCloudOcr { get; init; }
     public long CloudConsentPolicyRevision { get; init; }
     public List<string> PreprocessingSteps { get; init; } = [];
+
+    /// <summary>
+    /// Off by default. When on, a crop the OCR read nothing from, or read with a mean line
+    /// confidence below <see cref="VisionFallbackMinimumConfidence"/>, is sent to the chosen
+    /// vision-capable provider to read its text instead. Turning it on is the consent to upload
+    /// those crops to that provider; strict offline mode forbids it.
+    /// </summary>
+    public bool VisionFallbackEnabled { get; init; }
+    public string VisionFallbackProviderId { get; init; } = string.Empty;
+    public double VisionFallbackMinimumConfidence { get; init; } = 0.6;
 }
 
 public sealed record ProfileOverlaySettings

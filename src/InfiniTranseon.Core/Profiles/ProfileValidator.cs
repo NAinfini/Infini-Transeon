@@ -207,6 +207,13 @@ public sealed class ProfileValidator
                 {
                     Error("profile.offline.cloudOcr", regionPath + ".ocr.useCloudOcr");
                 }
+                if (region.Ocr.VisionFallbackEnabled)
+                {
+                    RequireText(region.Ocr.VisionFallbackProviderId,
+                        "profile.ocr.visionFallbackProviderRequired", regionPath + ".ocr.visionFallbackProviderId");
+                    if (document.StrictOffline)
+                        Error("profile.offline.visionFallback", regionPath + ".ocr.visionFallbackEnabled");
+                }
                 if (region.Ocr.CloudConsentPolicyRevision < 0 ||
                     region.Ocr.UseCloudOcr != (region.Ocr.CloudConsentPolicyRevision > 0))
                 {
