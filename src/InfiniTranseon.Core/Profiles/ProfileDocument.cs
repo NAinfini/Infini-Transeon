@@ -45,6 +45,19 @@ public enum ProfileRegionContextRole
     Dialogue,
 }
 
+/// <summary>When a region is read and translated.</summary>
+public enum RegionTriggerMode
+{
+    /// <summary>Recognize on the region's cadence and translate every change.</summary>
+    Continuous,
+
+    /// <summary>
+    /// Recognize and translate once per manual OCR request (the ManualOcr hotkey), then hold
+    /// the result until the next request or a dismiss. No provider call happens in between.
+    /// </summary>
+    OnHotkey,
+}
+
 public enum OverlayMode
 {
     Replace,
@@ -117,6 +130,16 @@ public sealed record ProfileOcrSettings
     public bool UseCloudOcr { get; init; }
     public long CloudConsentPolicyRevision { get; init; }
     public List<string> PreprocessingSteps { get; init; } = [];
+
+    /// <summary>
+    /// Off by default. When on, a crop the OCR read nothing from, or read with a mean line
+    /// confidence below <see cref="VisionFallbackMinimumConfidence"/>, is sent to the chosen
+    /// vision-capable provider to read its text instead. Turning it on is the consent to upload
+    /// those crops to that provider; strict offline mode forbids it.
+    /// </summary>
+    public bool VisionFallbackEnabled { get; init; }
+    public string VisionFallbackProviderId { get; init; } = string.Empty;
+    public double VisionFallbackMinimumConfidence { get; init; } = 0.6;
 }
 
 public sealed record ProfileOverlaySettings
@@ -143,6 +166,23 @@ public sealed record ProfileHistorySettings
     public bool Enabled { get; init; }
     public int MaxAgeDays { get; init; } = 30;
     public long MaxBytes { get; init; } = 524_288_000;
+
+    /// <summary>
+    /// How many recent source/translation pairs the in-game history panel lists. The panel reads
+    /// the running session only, so it works whether or not persistent history is enabled.
+    /// </summary>
+    public int PanelEntryCount { get; init; } = 8;
+}
+
+/// <summary>
+/// Reads each new translation aloud with a Windows OneCore voice (EngineHost,
+/// Windows.Media.SpeechSynthesis). An empty <see cref="VoiceId"/> uses the system default voice;
+/// otherwise it is a <c>VoiceInformation.Id</c> from <c>SpeechSynthesizer.AllVoices</c>.
+/// </summary>
+public sealed record ProfileSpeechSettings
+{
+    public bool Enabled { get; init; }
+    public string VoiceId { get; init; } = string.Empty;
 }
 
 public sealed record ProfileHotkey
@@ -208,6 +248,7 @@ public sealed record ProfileRegion
     public CaptureAreaKind AreaMode { get; init; } = CaptureAreaKind.UserRegion;
     public RegionPriority Priority { get; init; }
     public TimeSpan RecognitionInterval { get; init; } = TimeSpan.FromMilliseconds(250);
+    public RegionTriggerMode TriggerMode { get; init; }
     public ProfileOcrSettings Ocr { get; init; } = new();
     public bool TranslationEnabled { get; init; } = true;
     public List<ProfileTranslationChannel> TranslationChannels { get; init; } = [];
@@ -269,6 +310,7 @@ public sealed record ProfileDocument
     public List<ProfileTarget> Targets { get; init; } = [];
     public List<ProfileHotkey> Hotkeys { get; init; } = [];
     public ProfileHistorySettings History { get; init; } = new();
+    public ProfileSpeechSettings Speech { get; init; } = new();
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement> ExtensionData { get; init; } = new(StringComparer.Ordinal);

@@ -167,6 +167,17 @@ public sealed class PausableRuntimeTranslationPipeline :
     public Task DrainAsync(CancellationToken cancellationToken) =>
         _inner.DrainAsync(cancellationToken);
 
+    public ValueTask<int> DismissOnDemandAsync(CancellationToken cancellationToken) =>
+        _inner.DismissOnDemandAsync(cancellationToken);
+
+    public ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
+        _inner.ToggleHistoryPanelAsync(cancellationToken);
+
+    public IReadOnlyList<string> RecentSourceText(Guid profileId) => _inner.RecentSourceText(profileId);
+
+    public ValueTask<bool> ReplaySpeechAsync(CancellationToken cancellationToken) =>
+        _inner.ReplaySpeechAsync(cancellationToken);
+
     public ValueTask DisposeAsync() => _inner.DisposeAsync();
 
     private async ValueTask SetInnerPausedAsync(
@@ -501,6 +512,19 @@ public sealed class DefaultEngineRuntimeControl :
         bool visible,
         CancellationToken cancellationToken) =>
         _overlay.SetTargetsVisibleAsync(targetInstanceIds, visible, cancellationToken);
+
+    public async ValueTask DismissOnDemandAsync(CancellationToken cancellationToken) =>
+        _ = await _pause.DismissOnDemandAsync(cancellationToken).ConfigureAwait(false);
+
+    public ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
+        _pause.ToggleHistoryPanelAsync(cancellationToken);
+
+    public ValueTask<IReadOnlyList<string>> GetRecentSourceTextAsync(
+        Guid profileId, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(_pause.RecentSourceText(profileId));
+
+    public ValueTask<bool> ReplaySpeechAsync(CancellationToken cancellationToken) =>
+        _pause.ReplaySpeechAsync(cancellationToken);
 
     public async ValueTask RequestManualOcrAsync(CancellationToken cancellationToken)
     {

@@ -93,6 +93,14 @@ struct ManualOcrRequest final
     std::vector<std::array<std::byte, 16U>> target_instance_ids;
 };
 
+/// Control operation 2: read one line aloud. Both strings are UTF-8; an empty voice id
+/// selects the system default voice.
+struct SpeechRequest final
+{
+    std::string text;
+    std::string voice_id;
+};
+
 struct PolicyRegionState final
 {
     std::array<std::byte, 16U> region_id{};
@@ -118,6 +126,10 @@ struct ProcessingRegion final
     std::uint8_t area_mode{};
     bool lock_degradation{};
     bool detect_orientation{};
+    // Recognized only on a manual OCR request; the cadence scheduler skips it.
+    bool on_demand{};
+    // Windows OCR that reads nothing hands the crop to the managed vision fallback.
+    bool vision_fallback{};
     enum class OcrBackend : std::uint8_t
     {
         windows = 0U,
@@ -236,6 +248,9 @@ private:
     std::span<const std::byte> bytes) noexcept;
 
 [[nodiscard]] std::optional<ManualOcrRequest> parse_manual_ocr_request(
+    std::span<const std::byte> bytes) noexcept;
+
+[[nodiscard]] std::optional<SpeechRequest> parse_speech_request(
     std::span<const std::byte> bytes) noexcept;
 
 [[nodiscard]] std::optional<overlay::desired_state> parse_overlay_desired_state(

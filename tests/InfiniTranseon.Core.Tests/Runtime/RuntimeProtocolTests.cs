@@ -313,7 +313,9 @@ public sealed class RuntimeProtocolTests
                 lineBreakMode: RuntimeLineBreakMode.KeyValueRows,
                 ocrProviderId: "ocr.windows.media",
                 recognitionLanguage: "ja-JP",
-                preprocessingPipeline: "grayscale|threshold")]);
+                preprocessingPipeline: "grayscale|threshold",
+                onDemand: true,
+                visionFallback: true)]);
 
         RuntimeProcessingConfiguration decoded = RuntimeProcessingConfigurationPayloadCodec.Decode(
             RuntimeProcessingConfigurationPayloadCodec.Encode(value));
@@ -326,6 +328,12 @@ public sealed class RuntimeProtocolTests
         Assert.Equal(value.ScanRemainingArea, decoded.ScanRemainingArea);
         Assert.Equal(value.RemainingAreaIntervalMilliseconds, decoded.RemainingAreaIntervalMilliseconds);
         Assert.Equal(value.Regions, decoded.Regions);
+        Assert.True(decoded.Regions[0].OnDemand);
+        Assert.True(decoded.Regions[0].VisionFallback);
+        byte[] invalidFlags = RuntimeProcessingConfigurationPayloadCodec.Encode(value);
+        invalidFlags[RuntimeProcessingConfigurationPayloadCodec.FixedPayloadBytes + 51] = 8;
+        Assert.Throws<InvalidDataException>(() =>
+            RuntimeProcessingConfigurationPayloadCodec.Decode(invalidFlags));
         byte[] invalidBackend = RuntimeProcessingConfigurationPayloadCodec.Encode(value);
         invalidBackend[RuntimeProcessingConfigurationPayloadCodec.FixedPayloadBytes + 57] = 3;
         Assert.Throws<InvalidDataException>(() =>

@@ -393,6 +393,39 @@ std::optional<ManualOcrRequest> parse_manual_ocr_request(
     }
 }
 
+std::optional<SpeechRequest> parse_speech_request(
+    const std::span<const std::byte> bytes) noexcept
+{
+    // schema u32 = 2, operation u8 = 2, reserved u8, voice id bytes u16, text bytes u32,
+    // then the voice id and the text, both UTF-8.
+    constexpr std::size_t header_bytes = 12U;
+    constexpr std::uint32_t schema_version = 2U;
+    constexpr std::byte speech_operation{2U};
+    if (bytes.size() < header_bytes || read_u32(bytes, 0U) != schema_version ||
+        bytes[4U] != speech_operation || bytes[5U] != std::byte{})
+        return std::nullopt;
+    const std::size_t voice_bytes = read_u16(bytes, 6U);
+    const std::size_t text_bytes = read_u32(bytes, 8U);
+    if (text_bytes == 0U || bytes.size() != header_bytes + voice_bytes + text_bytes)
+        return std::nullopt;
+
+    try
+    {
+        const auto as_string = [](const std::span<const std::byte> value)
+        {
+            return std::string(reinterpret_cast<const char*>(value.data()), value.size());
+        };
+        return SpeechRequest{
+            as_string(bytes.subspan(header_bytes + voice_bytes, text_bytes)),
+            as_string(bytes.subspan(header_bytes, voice_bytes)),
+        };
+    }
+    catch (...)
+    {
+        return std::nullopt;
+    }
+}
+
 std::optional<overlay::desired_state> parse_overlay_desired_state(
     const std::span<const std::byte> bytes) noexcept
 {
@@ -623,7 +656,7 @@ std::optional<ProcessingConfigurationCommand> parse_processing_configuration(
     constexpr std::size_t header_bytes = 72U;
     constexpr std::size_t region_bytes = 80U;
     constexpr std::uint32_t maximum_regions = 256U;
-    if (bytes.size() < header_bytes || read_u32(bytes, 0U) != 4U ||
+    if (bytes.size() < header_bytes || read_u32(bytes, 0U) != 5U ||
         std::to_integer<std::uint8_t>(bytes[64U]) > 1U ||
         !reserved_zero(bytes.subspan(65U, 7U)))
         return std::nullopt;
@@ -665,6 +698,8 @@ std::optional<ProcessingConfigurationCommand> parse_processing_configuration(
         region.lock_degradation = bytes[offset + 50U] == std::byte{1};
         const std::uint8_t flags = std::to_integer<std::uint8_t>(bytes[offset + 51U]);
         region.detect_orientation = (flags & 1U) != 0U;
+        region.on_demand = (flags & 2U) != 0U;
+        region.vision_fallback = (flags & 4U) != 0U;
         region.ocr_backend = static_cast<ProcessingRegion::OcrBackend>(
             std::to_integer<std::uint8_t>(bytes[offset + 57U]));
         region.recognition_interval_milliseconds = read_u32(bytes, offset + 52U);
@@ -677,7 +712,7 @@ std::optional<ProcessingConfigurationCommand> parse_processing_configuration(
         const std::size_t variable_bytes = static_cast<std::size_t>(provider_bytes) +
             language_bytes + pipeline_bytes;
         if (!unique_identity(region_ids, region.region_id) ||
-            bytes[offset + 50U] > std::byte{1} || flags > 1U ||
+            bytes[offset + 50U] > std::byte{1} || flags > 7U ||
             std::to_integer<std::uint8_t>(bytes[offset + 57U]) > 2U ||
             region.priority > 3U ||
             region.area_mode > 2U || region.line_break_mode > 4U ||

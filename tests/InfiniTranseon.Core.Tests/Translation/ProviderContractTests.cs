@@ -730,6 +730,19 @@ public sealed class ProviderContractTests
         Assert.Equal(
             "high",
             requestJson.RootElement.GetProperty("reasoning_effort").GetString());
+
+        // A transcription carries its image as an OpenAI image_url content part.
+        Assert.True(((ITranslationProvider)provider).SupportsImageInput);
+        await CollectWireAsync(provider.StreamAsync(CreateRequest(sourceText: string.Empty) with
+        {
+            Operation = TranslationOperation.Transcribe,
+            Image = new TranslationImage("image/png", new byte[] { 1, 2, 3 }),
+        }, CancellationToken.None));
+        using JsonDocument imageJson = JsonDocument.Parse(requestBody!);
+        JsonElement content = imageJson.RootElement.GetProperty("messages")[1].GetProperty("content");
+        Assert.Equal("text", content[0].GetProperty("type").GetString());
+        Assert.Equal("data:image/png;base64,AQID",
+            content[1].GetProperty("image_url").GetProperty("url").GetString());
     }
 
     [Fact]

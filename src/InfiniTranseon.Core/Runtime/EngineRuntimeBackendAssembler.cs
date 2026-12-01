@@ -104,16 +104,25 @@ public static class EngineRuntimeBackendAssembler
                 HashSet<TargetInstanceId> boundTargets = options.ProfileBinding.Targets
                     .Select(target => target.TargetInstanceId)
                     .ToHashSet();
+                VisionOcrFallback? vision = VisionOcrFallbackPolicy.FromProfile(
+                        options.ProfileBinding.Profile, options.OcrBackendResolver) is { } visionPolicy
+                    ? new VisionOcrFallback(options.Providers, visionPolicy, code =>
+                        publisher.PublishDiagnostic(new EngineDiagnostic(
+                            code, "ocr.visionFallback.failed", RuntimeDiagnosticSeverity.Warning,
+                            DateTimeOffset.UtcNow)))
+                    : null;
                 var cloudOcr = new RuntimeCloudOcrDispatcher(
                     cloudOcrRouter,
                     new RuntimeEngineHostOcrResultSink(session, options.CommandTimeout),
                     targetInstanceId => !boundTargets.Contains(targetInstanceId) ||
-                        options.ProfileBinding.Profile.StrictOffline);
-                var localOcr = localOcrProbe is null
+                        options.ProfileBinding.Profile.StrictOffline,
+                    vision);
+                var localOcr = localOcrProbe is null && vision is null
                     ? null
                     : new RuntimeLocalOcrDispatcher(
                         localOcrProbe,
-                        new RuntimeEngineHostOcrResultSink(session, options.CommandTimeout));
+                        new RuntimeEngineHostOcrResultSink(session, options.CommandTimeout),
+                        vision);
                 var overlayGate = new VisibilityGatingOverlaySink(
                     new RuntimeEngineHostOverlaySink(session, options.CommandTimeout));
                 var records = new EngineRuntimeTranslationRecordSink(publisher, options.HistorySink);
@@ -138,7 +147,8 @@ public static class EngineRuntimeBackendAssembler
                         progress: progress => publisher.PublishDiagnostic(new EngineDiagnostic(
                             "pipeline.translation.progress", "pipeline.translation.progress",
                             RuntimeDiagnosticSeverity.Information, DateTimeOffset.UtcNow)
-                            { TranslationProgress = progress })),
+                            { TranslationProgress = progress }),
+                        speech: new RuntimeEngineHostSpeechSink(session, options.CommandTimeout)),
                     publisher);
                 coordinator = new RuntimeBackendCoordinator(
                     session: session,

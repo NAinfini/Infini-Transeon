@@ -36,7 +36,13 @@ public enum TranslationOperation
 {
     Translate,
     Refine,
+
+    /// <summary>Read the text shown in <see cref="TranslationRequest.Image"/>; the source text is empty.</summary>
+    Transcribe,
 }
+
+/// <summary>An encoded image sent to a vision-capable model.</summary>
+public sealed record TranslationImage(string MimeType, ReadOnlyMemory<byte> EncodedBytes);
 
 public sealed record TranslationRequest(
     string SourceText,
@@ -56,6 +62,9 @@ public sealed record TranslationRequest(
 {
     /// <summary>LLM batch response uses explicit source IDs instead of newline alignment.</summary>
     public bool ReturnLineIds { get; init; }
+
+    /// <summary>The image a <see cref="TranslationOperation.Transcribe"/> request reads.</summary>
+    public TranslationImage? Image { get; init; }
 }
 
 public sealed record ProviderUsage(long InputUnits, long OutputUnits, string BillingUnit)

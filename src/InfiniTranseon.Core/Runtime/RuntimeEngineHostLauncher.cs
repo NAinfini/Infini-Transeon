@@ -104,6 +104,14 @@ public interface IRuntimeEngineHostSession : IAsyncDisposable
         CancellationToken cancellationToken) =>
         ValueTask.FromException<RuntimeManualOcrAcknowledgement>(
             new EngineRuntimeUnsupportedOperationException("targetScopedManualOcr"));
+
+    /// <summary>Reads one line aloud; returns null once playback started, otherwise the host's error code.</summary>
+    ValueTask<string?> SpeakAsync(
+        RuntimeSpeechRequest request,
+        TimeSpan timeout,
+        CancellationToken cancellationToken) =>
+        ValueTask.FromException<string?>(
+            new EngineRuntimeUnsupportedOperationException("speech"));
     ValueTask<RuntimeOcrResultAcknowledgement> SubmitOcrResultAsync(
         OcrResultSnapshot result,
         TimeSpan timeout,
@@ -399,6 +407,28 @@ public sealed class RuntimeEngineHostSession : IRuntimeEngineHostSession
         try
         {
             return RuntimeManualOcrPayloadCodec.DecodeAcknowledgement(responsePayload);
+        }
+        catch (InvalidDataException exception)
+        {
+            throw new RuntimeProtocolException(
+                RuntimeProtocolError.InvalidPayloadLength, exception);
+        }
+    }
+
+    public async ValueTask<string?> SpeakAsync(
+        RuntimeSpeechRequest request,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        byte[] responsePayload = await RequestAsync(
+            RuntimeMessageKind.ControlRequest,
+            RuntimeMessageKind.ControlResponse,
+            RuntimeSpeechPayloadCodec.EncodeRequest(request),
+            timeout,
+            cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return RuntimeSpeechPayloadCodec.DecodeAcknowledgement(responsePayload);
         }
         catch (InvalidDataException exception)
         {

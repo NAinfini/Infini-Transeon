@@ -69,7 +69,9 @@ public static class ProfileRuntimeConfigurationFactory
             (RuntimeLineBreakMode)region.LineBreakMode,
             region.Ocr.ProviderId,
             region.Ocr.RecognitionLanguage,
-            preprocessing);
+            preprocessing,
+            region.TriggerMode == RegionTriggerMode.OnHotkey,
+            region.Ocr.VisionFallbackEnabled);
     }
 
     private static int ToMilliseconds(TimeSpan value, int minimum, string parameterName)

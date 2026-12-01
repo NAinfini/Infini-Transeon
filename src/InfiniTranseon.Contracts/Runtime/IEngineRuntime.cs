@@ -146,8 +146,39 @@ public interface IEngineRuntime : IAsyncDisposable
     /// <summary>Show or hide the translation overlay for every active target.</summary>
     ValueTask SetOverlayVisibleAsync(bool visible, CancellationToken cancellationToken);
 
-    /// <summary>Request an out-of-cadence OCR pass, when the backend supports it.</summary>
+    /// <summary>
+    /// Request an out-of-cadence OCR pass, when the backend supports it. This is also the
+    /// trigger of on-hotkey regions (<see cref="RuntimeHotkeyActions.ManualOcr"/>): they read and
+    /// translate only on this request and hold the result afterwards.
+    /// </summary>
     ValueTask RequestManualOcrAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Clear the held result of every on-hotkey region (<see cref="RuntimeHotkeyActions.DismissTranslation"/>).
+    /// </summary>
+    ValueTask DismissOnDemandAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException(new NotSupportedException("engine.runtime.unsupported.dismissOnDemand"));
+
+    /// <summary>
+    /// Show or hide the in-game history panel on every target (<see cref="RuntimeHotkeyActions.ToggleHistoryPanel"/>);
+    /// returns whether it is now shown.
+    /// </summary>
+    ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException<bool>(new NotSupportedException("engine.runtime.unsupported.toggleHistoryPanel"));
+
+    /// <summary>
+    /// The running profile's recently translated source texts, newest first (session memory only;
+    /// cleared when the profile stops). Feed these to glossary-name suggestions.
+    /// </summary>
+    ValueTask<IReadOnlyList<string>> GetRecentSourceTextAsync(Guid profileId, CancellationToken cancellationToken) =>
+        ValueTask.FromException<IReadOnlyList<string>>(new NotSupportedException("engine.runtime.unsupported.recentSourceText"));
+
+    /// <summary>
+    /// Read the last spoken translation aloud again (<see cref="RuntimeHotkeyActions.ReplaySpeech"/>);
+    /// returns false when nothing was spoken yet or the host could not speak.
+    /// </summary>
+    ValueTask<bool> ReplaySpeechAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException<bool>(new NotSupportedException("engine.runtime.unsupported.replaySpeech"));
 
     /// <summary>Request one bounded preview frame for a running target.</summary>
     ValueTask<RuntimeThumbnail> RequestThumbnailAsync(

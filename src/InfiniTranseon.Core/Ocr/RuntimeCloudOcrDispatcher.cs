@@ -41,12 +41,15 @@ public sealed class RuntimeCloudOcrDispatcher
     private readonly CloudOcrRouter _router;
     private readonly IRuntimeOcrResultSink _sink;
     private readonly Func<TargetInstanceId, bool> _strictOffline;
+    private readonly VisionOcrFallback? _fallback;
 
     public RuntimeCloudOcrDispatcher(
         CloudOcrRouter router,
         IRuntimeOcrResultSink sink,
-        Func<TargetInstanceId, bool> strictOffline)
+        Func<TargetInstanceId, bool> strictOffline,
+        VisionOcrFallback? fallback = null)
     {
+        _fallback = fallback;
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(sink);
         ArgumentNullException.ThrowIfNull(strictOffline);
@@ -123,6 +126,9 @@ public sealed class RuntimeCloudOcrDispatcher
                     crop.ExecutionToken,
                     "ocr.provider.unhandledFailure");
             }
+            if (_fallback is not null)
+                result = await _fallback.ApplyAsync(
+                    result, crop.MimeType, crop.EncodedCrop, cancellationToken).ConfigureAwait(false);
             await _sink.SendAsync(result, cancellationToken).ConfigureAwait(false);
         }
     }

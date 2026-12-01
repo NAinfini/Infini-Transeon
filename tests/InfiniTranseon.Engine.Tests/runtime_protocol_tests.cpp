@@ -248,7 +248,7 @@ std::vector<std::byte> valid_processing_configuration()
     std::vector<std::byte> payload(
         72U + 80U + provider.size() + language.size() + pipeline.size());
     const auto bytes = std::span<std::byte>(payload);
-    write_u32(bytes, 0U, 4U);
+    write_u32(bytes, 0U, 5U);
     write_u32(bytes, 4U, 1U);
     write_u64(bytes, 8U, 9U);
     write_u64(bytes, 16U, 4U);
@@ -336,15 +336,20 @@ int main()
     require(!infini::runtime::runtime_capacity_available(8U, 1U, 8U));
     require(!infini::runtime::runtime_capacity_available(7U, 2U, 8U));
     require(!infini::runtime::manual_ocr_allows_region(
-        false, true, true, false));
+        false, true, true, false, false));
     require(!infini::runtime::manual_ocr_allows_region(
-        false, false, false, false));
+        false, false, false, false, false));
     require(!infini::runtime::manual_ocr_allows_region(
-        false, false, true, true));
+        false, false, true, true, false));
     require(infini::runtime::manual_ocr_allows_region(
-        true, true, false, false));
+        true, true, false, false, false));
     require(!infini::runtime::manual_ocr_allows_region(
-        true, true, false, true));
+        true, true, false, true, false));
+    // On-demand regions run only on an explicit request, never on cadence.
+    require(!infini::runtime::manual_ocr_allows_region(
+        false, false, true, false, true));
+    require(infini::runtime::manual_ocr_allows_region(
+        true, false, false, false, true));
     require(infini::runtime::manual_ocr_target_available(1U, true));
     require(infini::runtime::manual_ocr_target_available(4U, true));
     require(infini::runtime::manual_ocr_target_available(5U, true));
@@ -464,6 +469,25 @@ int main()
     explicit_manual_ocr.push_back(std::byte{});
     require(!infini::runtime::parse_manual_ocr_request(explicit_manual_ocr).has_value());
 
+    // Control operation 2 (speech): the same bytes RuntimeSpeechPayloadCodec writes.
+    std::vector<std::byte> speech_payload(16U);
+    write_u32(speech_payload, 0U, 2U);
+    speech_payload[4U] = std::byte{2};
+    write_u16(speech_payload, 6U, 2U);
+    write_u32(speech_payload, 8U, 2U);
+    speech_payload[12U] = std::byte{'v'};
+    speech_payload[13U] = std::byte{'1'};
+    speech_payload[14U] = std::byte{'H'};
+    speech_payload[15U] = std::byte{'i'};
+    const auto speech = infini::runtime::parse_speech_request(speech_payload);
+    require(speech.has_value() && speech->voice_id == "v1" && speech->text == "Hi");
+    require(!infini::runtime::parse_manual_ocr_request(speech_payload).has_value());
+    write_u32(speech_payload, 8U, 3U);
+    require(!infini::runtime::parse_speech_request(speech_payload).has_value());
+    write_u16(speech_payload, 6U, 4U);
+    write_u32(speech_payload, 8U, 0U);
+    require(!infini::runtime::parse_speech_request(speech_payload).has_value());
+
     std::array<std::byte, 24U> thumbnail_payload{};
     write_u32(thumbnail_payload, 0U, 1U);
     write_u32(thumbnail_payload, 4U, 960U);
@@ -532,6 +556,7 @@ int main()
     require(processing->regions.size() == 1U);
     require(processing->regions.front().ocr_provider_id == "ocr.windows.media");
     require(processing->regions.front().recognition_language == "ja-JP");
+    require(!processing->regions.front().on_demand);
     require(processing->regions.front().ocr_backend ==
         infini::runtime::ProcessingRegion::OcrBackend::windows);
     processing_payload[72U + 57U] = std::byte{1};
@@ -547,6 +572,17 @@ int main()
     require(infini::runtime::parse_processing_configuration(
         processing_payload).has_value());
     processing_payload[72U + 57U] = std::byte{3};
+    require(!infini::runtime::parse_processing_configuration(
+        processing_payload).has_value());
+    processing_payload = valid_processing_configuration();
+    processing_payload[72U + 51U] = std::byte{7};
+    const auto on_demand_processing = infini::runtime::parse_processing_configuration(
+        processing_payload);
+    require(on_demand_processing.has_value());
+    require(on_demand_processing->regions.front().on_demand);
+    require(on_demand_processing->regions.front().vision_fallback);
+    require(on_demand_processing->regions.front().detect_orientation);
+    processing_payload[72U + 51U] = std::byte{8};
     require(!infini::runtime::parse_processing_configuration(
         processing_payload).has_value());
     processing_payload = valid_processing_configuration();

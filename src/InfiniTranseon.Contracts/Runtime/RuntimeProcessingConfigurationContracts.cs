@@ -43,7 +43,9 @@ public sealed record RuntimeProcessingRegion
         RuntimeLineBreakMode lineBreakMode,
         string ocrProviderId,
         string recognitionLanguage,
-        string preprocessingPipeline)
+        string preprocessingPipeline,
+        bool onDemand = false,
+        bool visionFallback = false)
     {
         ArgumentNullException.ThrowIfNull(regionId);
         ArgumentNullException.ThrowIfNull(bounds);
@@ -83,6 +85,8 @@ public sealed record RuntimeProcessingRegion
         OcrProviderId = ocrProviderId;
         RecognitionLanguage = recognitionLanguage;
         PreprocessingPipeline = preprocessingPipeline;
+        OnDemand = onDemand;
+        VisionFallback = visionFallback;
     }
 
     public RegionId RegionId { get; }
@@ -100,6 +104,18 @@ public sealed record RuntimeProcessingRegion
     public string OcrProviderId { get; }
     public string RecognitionLanguage { get; }
     public string PreprocessingPipeline { get; }
+
+    /// <summary>
+    /// The region is recognized only when a manual OCR request arrives; the native scheduler
+    /// skips its cadence, so its last result stays on screen until the next trigger or a dismiss.
+    /// </summary>
+    public bool OnDemand { get; }
+
+    /// <summary>
+    /// A Windows-OCR region whose recognizer reads nothing from a changed crop sends that crop to
+    /// managed code as a local OCR crop request, where the vision fallback reads it.
+    /// </summary>
+    public bool VisionFallback { get; }
 }
 
 public sealed record RuntimeProcessingConfiguration
@@ -189,7 +205,7 @@ public sealed record RuntimeProcessingConfigurationAcknowledgement
 
 public static class RuntimeProcessingConfigurationPayloadCodec
 {
-    public const int SchemaVersion = 4;
+    public const int SchemaVersion = 5;
     public const int FixedPayloadBytes = 72;
     public const int FixedRegionBytes = 80;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
@@ -229,7 +245,8 @@ public static class RuntimeProcessingConfigurationPayloadCodec
             bytes[offset + 48] = (byte)region.Priority;
             bytes[offset + 49] = (byte)region.AreaMode;
             bytes[offset + 50] = region.LockDegradation ? (byte)1 : (byte)0;
-            bytes[offset + 51] = region.DetectOrientation ? (byte)1 : (byte)0;
+            bytes[offset + 51] = (byte)((region.DetectOrientation ? 1 : 0) | (region.OnDemand ? 2 : 0) |
+                (region.VisionFallback ? 4 : 0));
             BinaryPrimitives.WriteInt32LittleEndian(bytes[(offset + 52)..], region.RecognitionIntervalMilliseconds);
             bytes[offset + 56] = (byte)region.LineBreakMode;
             bytes[offset + 57] = (byte)region.OcrBackend;
@@ -268,7 +285,7 @@ public static class RuntimeProcessingConfigurationPayloadCodec
                 int pipelineBytes = BinaryPrimitives.ReadUInt16LittleEndian(payload[(offset + 62)..]);
                 int variableBytes = checked(providerBytes + languageBytes + pipelineBytes);
                 Require(payload, offset + FixedRegionBytes, variableBytes);
-                if (payload[offset + 50] > 1 || payload[offset + 51] > 1)
+                if (payload[offset + 50] > 1 || payload[offset + 51] > 7)
                     throw new InvalidDataException("Processing region flags are invalid.");
                 int textOffset = offset + FixedRegionBytes;
                 string provider = StrictUtf8.GetString(payload.Slice(textOffset, providerBytes));
@@ -287,14 +304,16 @@ public static class RuntimeProcessingConfigurationPayloadCodec
                     (CaptureAreaKind)payload[offset + 49],
                     BinaryPrimitives.ReadInt32LittleEndian(payload[(offset + 52)..]),
                     payload[offset + 50] == 1,
-                    payload[offset + 51] == 1,
+                    (payload[offset + 51] & 1) != 0,
                     (RuntimeOcrBackend)payload[offset + 57],
                     BinaryPrimitives.ReadInt64LittleEndian(payload[(offset + 72)..]),
                     BinaryPrimitives.ReadDoubleLittleEndian(payload[(offset + 64)..]),
                     (RuntimeLineBreakMode)payload[offset + 56],
                     provider,
                     language,
-                    pipeline));
+                    pipeline,
+                    (payload[offset + 51] & 2) != 0,
+                    (payload[offset + 51] & 4) != 0));
                 offset = checked(offset + FixedRegionBytes + variableBytes);
             }
             if (offset != payload.Length) throw new InvalidDataException("Processing configuration has trailing data.");

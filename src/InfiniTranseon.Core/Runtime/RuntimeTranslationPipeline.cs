@@ -4,6 +4,7 @@ using InfiniTranseon.Contracts.Runtime;
 using InfiniTranseon.Core.Ocr;
 using InfiniTranseon.Core.Profiles;
 using InfiniTranseon.Core.Scheduling;
+using InfiniTranseon.Core.Storage;
 using InfiniTranseon.Core.Translation;
 
 namespace InfiniTranseon.Core.Runtime;
@@ -11,6 +12,12 @@ namespace InfiniTranseon.Core.Runtime;
 public interface IRuntimeOverlaySink
 {
     ValueTask ApplyAsync(OverlayDesiredState state, CancellationToken cancellationToken);
+}
+
+public interface IRuntimeSpeechSink
+{
+    /// <summary>Starts reading the line aloud; throws with the host's error code when it cannot.</summary>
+    ValueTask SpeakAsync(RuntimeSpeechRequest request, CancellationToken cancellationToken);
 }
 
 public interface IRuntimeTranslationRecordSink
@@ -44,6 +51,34 @@ public interface IRuntimeTranslationPipeline : IAsyncDisposable
     void Unregister(TargetInstanceId targetInstanceId);
     ValueTask EnqueueAsync(OcrResultSnapshot result, CancellationToken cancellationToken);
     Task DrainAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Clears the held result of every <see cref="RegionTriggerMode.OnHotkey"/> region and
+    /// returns how many regions were cleared. Continuous regions are left alone.
+    /// </summary>
+    ValueTask<int> DismissOnDemandAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException<int>(
+            new EngineRuntimeUnsupportedOperationException("dismissOnDemand"));
+
+    /// <summary>
+    /// Shows or hides the in-game history panel on every target and returns whether it is now
+    /// shown.
+    /// </summary>
+    ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException<bool>(
+            new EngineRuntimeUnsupportedOperationException("toggleHistoryPanel"));
+
+    /// <summary>The running profile's recent translated source texts, newest first.</summary>
+    IReadOnlyList<string> RecentSourceText(Guid profileId) =>
+        throw new EngineRuntimeUnsupportedOperationException("recentSourceText");
+
+    /// <summary>
+    /// Reads the last spoken translation aloud again. Returns false when no line was spoken yet
+    /// or the host could not speak (that failure is reported like any other).
+    /// </summary>
+    ValueTask<bool> ReplaySpeechAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException<bool>(
+            new EngineRuntimeUnsupportedOperationException("replaySpeech"));
 }
 
 /// <summary>
@@ -97,6 +132,27 @@ public sealed class RuntimeEngineHostOverlaySink : IRuntimeOverlaySink
         if (!acknowledgement.Accepted)
             throw new InvalidOperationException(
                 acknowledgement.ErrorCode ?? "overlay.runtime.rejected");
+    }
+}
+
+public sealed class RuntimeEngineHostSpeechSink : IRuntimeSpeechSink
+{
+    private readonly IRuntimeEngineHostSession _session;
+    private readonly TimeSpan _timeout;
+
+    public RuntimeEngineHostSpeechSink(IRuntimeEngineHostSession session, TimeSpan timeout)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(timeout));
+        _session = session;
+        _timeout = timeout;
+    }
+
+    public async ValueTask SpeakAsync(RuntimeSpeechRequest request, CancellationToken cancellationToken)
+    {
+        string? errorCode = await _session.SpeakAsync(request, _timeout, cancellationToken)
+            .ConfigureAwait(false);
+        if (errorCode is not null) throw new InvalidOperationException(errorCode);
     }
 }
 
@@ -197,6 +253,11 @@ public sealed class RuntimeTranslationPipeline :
     private readonly HashSet<Guid> _pausedTargets = [];
     private readonly ConcurrentQueue<Exception> _observerFailures = new();
     private readonly RuntimeTranslationContextLedger _contextLedger = new();
+    private readonly RecentTranslationBuffer _recent = new();
+    private bool _historyPanelVisible;
+    private readonly IRuntimeSpeechSink? _speech;
+    private RuntimeSpeechRequest? _lastSpeech;
+    private string? _speechFailure;
     private int _disposed;
 
     public RuntimeTranslationPipeline(
@@ -208,7 +269,8 @@ public sealed class RuntimeTranslationPipeline :
         TimeProvider? timeProvider = null,
         ITranslationDegradationPolicy? degradationPolicy = null,
         Action<string>? activity = null,
-        Action<RuntimeTranslationProgress>? progress = null)
+        Action<RuntimeTranslationProgress>? progress = null,
+        IRuntimeSpeechSink? speech = null)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(overlay);
@@ -223,6 +285,7 @@ public sealed class RuntimeTranslationPipeline :
         _degradationPolicy = degradationPolicy;
         _activity = activity;
         _progress = progress;
+        _speech = speech;
     }
 
     public void Register(RuntimeTranslationTarget target)
@@ -336,7 +399,10 @@ public sealed class RuntimeTranslationPipeline :
         if (stoppedProfile is Guid profileId && _records is IRuntimeTranslationSessionSink session)
             session.ProfileStopped(profileId);
         if (stoppedProfile is Guid clearedProfileId)
+        {
             _contextLedger.Clear(clearedProfileId);
+            _recent.Clear(clearedProfileId);
+        }
     }
 
     public async ValueTask<RuntimeVisibleReplayResult> ReplayVisibleAsync(
@@ -664,6 +730,34 @@ public sealed class RuntimeTranslationPipeline :
         }
     }
 
+    public async ValueTask<int> DismissOnDemandAsync(CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        var held = new List<(RuntimeTranslationTarget Target, ProfileRegion Region,
+            OverlayStateCoordinator Coordinator, SourceGenerationToken Source)>();
+        lock (_gate)
+        {
+            foreach ((ExecutionKey key, OcrResultSnapshot snapshot) in _visibleOcr)
+            {
+                SourceGenerationToken source = snapshot.ExecutionToken.Source;
+                if (!_targets.TryGetValue(key.TargetInstanceId, out RuntimeTranslationTarget? target) ||
+                    !_overlays.TryGetValue(key.TargetInstanceId, out OverlayStateCoordinator? coordinator))
+                    continue;
+                ProfileRegion? region = ResolveRegion(target.ProfileTarget, source.Area);
+                if (region?.TriggerMode == RegionTriggerMode.OnHotkey)
+                    held.Add((target, region, coordinator, source));
+            }
+        }
+        // A manual result bypasses the text gate's unchanged-text check, so the next trigger
+        // republishes even an unchanged screen without resetting the gate here.
+        foreach (var item in held)
+        {
+            await ClearOverlayAsync(item.Target, item.Region, item.Coordinator, item.Source,
+                cancellationToken).ConfigureAwait(false);
+        }
+        return held.Count;
+    }
+
     public async Task DrainAsync(CancellationToken cancellationToken)
     {
         while (true)
@@ -854,7 +948,27 @@ public sealed class RuntimeTranslationPipeline :
             if (incremental is null)
                 _contextLedger.Append(target.Profile.ProfileId, generation.SourceText, latestTranslation);
             if (latestTranslation is not null)
+            {
+                _recent.Add(target.Profile.ProfileId, new RecentTranslationEntry(
+                    generation.SourceEventId.Value, generation.SourceText, [latestTranslation],
+                    generation.CapturedAtUtc));
+                if (Volatile.Read(ref _historyPanelVisible))
+                {
+                    try { await RepublishAsync(target.Profile.ProfileId, cancellationToken).ConfigureAwait(false); }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        await ReportAsync("pipeline.overlayUpdateFailed", generation.SourceToken, exception,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                if (target.Profile.Speech.Enabled)
+                {
+                    var speech = new RuntimeSpeechRequest(latestTranslation, target.Profile.Speech.VoiceId);
+                    Volatile.Write(ref _lastSpeech, speech);
+                    await SpeakAsync(speech, cancellationToken).ConfigureAwait(false);
+                }
                 _activity?.Invoke("pipeline.translation.completed");
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -971,10 +1085,80 @@ public sealed class RuntimeTranslationPipeline :
             {
                 if (!_overlays.TryGetValue(state.TargetInstanceId.Value, out var coordinator) ||
                     coordinator.Snapshot().OverlayRevision != state.OverlayRevision) return;
+                if (_historyPanelVisible &&
+                    _targets.TryGetValue(state.TargetInstanceId.Value, out RuntimeTranslationTarget? target) &&
+                    OverlayHistoryPanel.Create(
+                        _recent.Snapshot(target.Profile.ProfileId),
+                        target.Profile.History.PanelEntryCount,
+                        target.TargetPixelWidth,
+                        target.TargetPixelHeight) is { } panel)
+                {
+                    state = new OverlayDesiredState(state.RuntimeEpoch, state.TargetInstanceId,
+                        state.OverlayRevision, [.. state.Regions, panel]);
+                }
             }
             await _overlay.ApplyAsync(state, cancellationToken).ConfigureAwait(false);
         }
         finally { _overlayWrites.Release(); }
+    }
+
+    public IReadOnlyList<string> RecentSourceText(Guid profileId) =>
+        _recent.Snapshot(profileId).Select(entry => entry.SourceText).ToArray();
+
+    public async ValueTask<bool> ReplaySpeechAsync(CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        RuntimeSpeechRequest? last = Volatile.Read(ref _lastSpeech);
+        return last is not null && await SpeakAsync(last, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<bool> SpeakAsync(RuntimeSpeechRequest request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (_speech is null) throw new InvalidOperationException("speech.unavailable");
+            await _speech.SpeakAsync(request, cancellationToken).ConfigureAwait(false);
+            Volatile.Write(ref _speechFailure, null);
+            return true;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // A host without the voice fails every line the same way: report each new reason once.
+            if (Interlocked.Exchange(ref _speechFailure, exception.Message) != exception.Message)
+                await _failure(new RuntimePipelineFailure("pipeline.speechFailed", null, null, exception),
+                    cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+    }
+
+    public async ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        bool visible;
+        lock (_gate) visible = _historyPanelVisible = !_historyPanelVisible;
+        await RepublishAsync(profileId: null, cancellationToken).ConfigureAwait(false);
+        return visible;
+    }
+
+    /// <summary>
+    /// Resends the current overlay of every matching target so the history panel follows a toggle
+    /// or a new entry. A target that has not drawn anything yet gets the panel with its first state.
+    /// </summary>
+    private async ValueTask RepublishAsync(Guid? profileId, CancellationToken cancellationToken)
+    {
+        OverlayDesiredState[] states;
+        lock (_gate)
+        {
+            states = _overlays
+                .Where(item => profileId is null ||
+                    _targets.TryGetValue(item.Key, out RuntimeTranslationTarget? target) &&
+                    target.Profile.ProfileId == profileId)
+                .Select(item => item.Value.SnapshotOrNull())
+                .OfType<OverlayDesiredState>()
+                .ToArray();
+        }
+        foreach (OverlayDesiredState state in states)
+            await ApplyOverlayAsync(state, cancellationToken).ConfigureAwait(false);
     }
 
     private static OcrResultSnapshot RebindProfileRevision(

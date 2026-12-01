@@ -27,6 +27,19 @@ public interface IEngineRuntimeControl
     ValueTask ResumeAllAsync(CancellationToken cancellationToken);
     ValueTask SetOverlayVisibleAsync(bool visible, CancellationToken cancellationToken);
     ValueTask RequestManualOcrAsync(CancellationToken cancellationToken);
+    ValueTask DismissOnDemandAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException(
+            new EngineRuntimeUnsupportedOperationException("dismissOnDemand"));
+    ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException<bool>(
+            new EngineRuntimeUnsupportedOperationException("toggleHistoryPanel"));
+    ValueTask<IReadOnlyList<string>> GetRecentSourceTextAsync(
+        Guid profileId, CancellationToken cancellationToken) =>
+        ValueTask.FromException<IReadOnlyList<string>>(
+            new EngineRuntimeUnsupportedOperationException("recentSourceText"));
+    ValueTask<bool> ReplaySpeechAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromException<bool>(
+            new EngineRuntimeUnsupportedOperationException("replaySpeech"));
     ValueTask<RuntimeThumbnail> RequestThumbnailAsync(
         TargetInstanceId targetInstanceId,
         int maximumLongEdge,
@@ -311,6 +324,19 @@ public sealed class EngineRuntimeService :
 
     public ValueTask RequestManualOcrAsync(CancellationToken cancellationToken) =>
         WithControlAsync(control => control.RequestManualOcrAsync(cancellationToken));
+
+    public ValueTask DismissOnDemandAsync(CancellationToken cancellationToken) =>
+        WithControlAsync(control => control.DismissOnDemandAsync(cancellationToken));
+
+    public ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
+        WithControlAsync(control => control.ToggleHistoryPanelAsync(cancellationToken));
+
+    public ValueTask<IReadOnlyList<string>> GetRecentSourceTextAsync(
+        Guid profileId, CancellationToken cancellationToken) =>
+        WithControlAsync(control => control.GetRecentSourceTextAsync(profileId, cancellationToken));
+
+    public ValueTask<bool> ReplaySpeechAsync(CancellationToken cancellationToken) =>
+        WithControlAsync(control => control.ReplaySpeechAsync(cancellationToken));
 
     public ValueTask SetTargetsPausedAsync(
         IReadOnlyCollection<TargetInstanceId> targetInstanceIds,
