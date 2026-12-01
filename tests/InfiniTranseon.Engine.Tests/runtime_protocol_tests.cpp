@@ -531,6 +531,15 @@ int main()
     require(overlay->regions.front().ordered_slots.front().lines.front().bounds ==
         infini::overlay::rect_f{20.0F, 40.0F, 880.0F, 60.0F});
     require(overlay->regions.front().ordered_slots.front().lines.front().source_line_count == 1U);
+    // Background treatment byte 8 is Restore in OverlayBackgroundTreatment; it needs no destination.
+    auto restore_payload = valid_overlay_command();
+    restore_payload[48U + 32U] = std::byte{8};
+    std::fill(restore_payload.begin() + 48 + 92, restore_payload.begin() + 48 + 108, std::byte{});
+    const auto restore = infini::runtime::parse_overlay_desired_state(restore_payload);
+    require(restore.has_value());
+    require(restore->regions.front().style.background == infini::overlay::background_mode::restore);
+    restore_payload[48U + 32U] = std::byte{9};
+    require(!infini::runtime::parse_overlay_desired_state(restore_payload).has_value());
     overlay_payload[82U] = std::byte{1};
     require(!infini::runtime::parse_overlay_desired_state(overlay_payload).has_value());
 

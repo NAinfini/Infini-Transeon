@@ -494,7 +494,7 @@ std::optional<overlay::desired_state> parse_overlay_desired_state(
             destination_width == 0 && destination_height == 0;
         const bool destination_valid = destination_width > 0 && destination_height > 0 &&
             destination_width <= 16'384 && destination_height <= 16'384;
-        if (background > static_cast<std::uint8_t>(overlay::background_mode::no_cover) ||
+        if (background > static_cast<std::uint8_t>(overlay::background_mode::restore) ||
             alignment > static_cast<std::uint8_t>(overlay::text_alignment::right) ||
             !std::isfinite(opacity) || opacity < 0.0 || opacity > 1.0 ||
             !std::isfinite(blur) || blur < 0.0 || blur > 64.0 ||

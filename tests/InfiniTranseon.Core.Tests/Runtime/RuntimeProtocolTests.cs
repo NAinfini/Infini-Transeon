@@ -619,6 +619,22 @@ public sealed class RuntimeProtocolTests
         Assert.Equal(value.Regions[0].OrderedSlots[1].Lines, region.OrderedSlots[1].Lines);
         Assert.Equal("主译", region.OrderedSlots[0].Label);
         Assert.Equal(2, region.OrderedSlots[0].StageIndex);
+
+        // The native parser reads the treatment byte at region offset 32; Restore is 8 on both sides.
+        var restore = new OverlayDesiredState(
+            epoch,
+            target,
+            28,
+            [new OverlayRegionSnapshot(
+                regionId,
+                value.Regions[0].Bounds,
+                value.Regions[0].Style with { Background = OverlayBackgroundTreatment.Restore },
+                [])]);
+        byte[] restoreBytes = RuntimeOverlayDesiredStatePayloadCodec.Encode(restore);
+        Assert.Equal(8, restoreBytes[48 + 32]);
+        Assert.Equal(
+            OverlayBackgroundTreatment.Restore,
+            Assert.Single(RuntimeOverlayDesiredStatePayloadCodec.Decode(restoreBytes).Regions).Style.Background);
     }
 
     [Fact]
