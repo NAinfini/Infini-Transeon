@@ -32,6 +32,7 @@ public sealed partial class HomePage : Page
     private ApplicationSettings? _settings;
     private string _operationError = string.Empty;
     private bool _subscribed;
+    private readonly DispatcherTimer _flowTimer = new() { Interval = TimeSpan.FromSeconds(1) };
 
     public HomePage()
     {
@@ -44,6 +45,7 @@ public sealed partial class HomePage : Page
         _runtime = App.GetService<IRuntimeControlService>();
         _dialogs = new DialogService(() => XamlRoot);
         InitializeComponent();
+        _flowTimer.Tick += (_, _) => UpdateFlowProgress();
     }
 
     public ProfileCenterViewModel ProfilesViewModel { get; }
@@ -97,6 +99,7 @@ public sealed partial class HomePage : Page
             _operationError = exception.Message;
         }
         LoadRecentActivity();
+        UpdateFlowProgress();
         Bindings.Update();
     }
 
@@ -126,6 +129,7 @@ public sealed partial class HomePage : Page
         RuntimeViewModel.PropertyChanged -= OnRuntimePropertyChanged;
         RuntimeViewModel.Targets.CollectionChanged -= OnRuntimeCollectionChanged;
         _subscribed = false;
+        _flowTimer.Stop();
     }
 
     private void OnRuntimePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) =>
@@ -133,6 +137,7 @@ public sealed partial class HomePage : Page
         {
             Bindings.Update();
             RefreshProfileStartButtons();
+            UpdateFlowProgress();
         });
 
     /// <summary>
@@ -253,14 +258,25 @@ public sealed partial class HomePage : Page
     private void OnRuntimeCollectionChanged(
         object? sender,
         System.Collections.Specialized.NotifyCollectionChangedEventArgs e) =>
-        DispatcherQueue.TryEnqueue(Bindings.Update);
+        DispatcherQueue.TryEnqueue(() => { Bindings.Update(); UpdateFlowProgress(); });
 
     private void OnDiagnosticRaised(object? sender, RuntimeDiagnosticRaised diagnostic) =>
         DispatcherQueue.TryEnqueue(() =>
         {
+            if (diagnostic.TranslationProgress is not null) { UpdateFlowProgress(); return; }
             InsertDiagnostic(diagnostic);
             Bindings.Update();
         });
+
+    private void UpdateFlowProgress()
+    {
+        var progress = _runtimeEvents.TranslationProgress();
+        FlowProgressText.Text = TranslationFlowPresenter.Format(progress, RuntimeViewModel.IsPaused,
+            RuntimeViewModel.IsOverlayVisible, DateTimeOffset.UtcNow, Strings.GetString);
+        if (_subscribed && RuntimeViewModel.CanControlRuntime && !RuntimeViewModel.IsPaused &&
+            progress.Any(region => region.Phase == TranslationFlowPhase.CoolingDown)) _flowTimer.Start();
+        else _flowTimer.Stop();
+    }
 
     private void LoadRecentActivity()
     {

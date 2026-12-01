@@ -917,7 +917,7 @@ public sealed partial class SetupWizardPage : Page
         }
     }
 
-    private async void OnSaveAndStartTestClick(object sender, RoutedEventArgs e)
+    private async void OnSaveAndStartClick(object sender, RoutedEventArgs e)
     {
         await ViewModel.SaveCommand.ExecuteAsync(null);
         if (ViewModel.SavedProfileId == Guid.Empty || !string.IsNullOrEmpty(ViewModel.ErrorMessage))

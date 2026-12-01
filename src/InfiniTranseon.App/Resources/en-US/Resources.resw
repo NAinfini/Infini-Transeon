@@ -201,7 +201,7 @@
   <data name="OverlayOptionOffset.Content" xml:space="preserve"><value>Place translation in another area</value></data>
   <data name="OverlayOptionFloating.Content" xml:space="preserve"><value>Floating translation panel</value></data>
   <data name="OverlayOptionNoCover.Content" xml:space="preserve"><value>Keep original text visible</value></data>
-  <data name="BackgroundOptionAutomatic.Content" xml:space="preserve"><value>Automatic blur and contrast</value></data>
+  <data name="BackgroundOptionAutomatic.Content" xml:space="preserve"><value>Text-only background blur and contrast</value></data>
   <data name="BackgroundOptionSolid.Content" xml:space="preserve"><value>Solid color</value></data>
   <data name="BackgroundOptionTransparent.Content" xml:space="preserve"><value>Transparent</value></data>
   <data name="BackgroundOptionTranslucent.Content" xml:space="preserve"><value>Translucent</value></data>
@@ -350,9 +350,9 @@
   <data name="SetupStep1Caption.Text" xml:space="preserve"><value>Capture targets</value></data>
   <data name="SetupStep2Caption.Text" xml:space="preserve"><value>Languages &amp; services</value></data>
   <data name="SetupStep3Caption.Text" xml:space="preserve"><value>Regions</value></data>
-  <data name="SetupStep4Caption.Text" xml:space="preserve"><value>Test &amp; save</value></data>
+  <data name="SetupStep4Caption.Text" xml:space="preserve"><value>Review &amp; start</value></data>
   <data name="SetupStep1Heading.Text" xml:space="preserve"><value>Choose capture targets</value></data>
-  <data name="SetupStep1Body.Text" xml:space="preserve"><value>Check windows, displays, or desktop regions to add them; uncheck one to remove it. Each target keeps its real resolution and scaling.</value></data>
+  <data name="SetupStep1Body.Text" xml:space="preserve"><value>Open your game first, then select its window. Choose a display only if you want to capture everything visible on that screen. Uncheck a target to remove it.</value></data>
   <data name="SetupMissingTargetsBar.Title" xml:space="preserve"><value>One or more saved targets are offline</value></data>
   <data name="SetupMissingTargetsBar.Message" xml:space="preserve"><value>They remain in this profile. Rebind each one to a live window or explicitly remove it before saving.</value></data>
   <data name="SetupMissingTargetSelector.Header" xml:space="preserve"><value>Saved target</value></data>
@@ -370,8 +370,8 @@
   <data name="SetupRemoveTargetCancel" xml:space="preserve"><value>Keep target</value></data>
   <data name="SetupStep2Heading.Text" xml:space="preserve"><value>Languages &amp; services</value></data>
   <data name="SetupStep3Heading.Text" xml:space="preserve"><value>Regions</value></data>
-  <data name="SetupStep4Heading.Text" xml:space="preserve"><value>Test &amp; save</value></data>
-  <data name="SetupStep4Body.Text" xml:space="preserve"><value>Run capture, OCR, translation, and overlay checks, review close-to-tray behavior and hotkey status, then save the profile.</value></data>
+  <data name="SetupStep4Heading.Text" xml:space="preserve"><value>Review &amp; start</value></data>
+  <data name="SetupStep4Body.Text" xml:space="preserve"><value>Before starting, check the sample translation in step 2 and the recognized text in step 3. Save and start translation runs continuously; use Pause or Stop on Home. Closing the window may leave the app running in the tray, depending on your settings.</value></data>
   <data name="SetupBackButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Previous step</value></data>
   <data name="SetupBackButtonLabel.Text" xml:space="preserve"><value>Back</value></data>
   <data name="SetupNextButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Next step</value></data>
@@ -495,7 +495,7 @@
   <data name="SetupProviderReady.Content" xml:space="preserve"><value>Translator is selected and all required credentials are present</value></data>
   <data name="SetupSaveDraftExitButton.Content" xml:space="preserve"><value>Save draft &amp; exit</value></data>
   <data name="SetupSaveDraftExitButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Save profile draft and exit without starting the runtime</value></data>
-  <data name="SetupSaveButton.Content" xml:space="preserve"><value>Save and start test</value></data>
+  <data name="SetupSaveButton.Content" xml:space="preserve"><value>Save and start translation</value></data>
   <data name="SetupSaveOnlyButton.Content" xml:space="preserve"><value>Save only</value></data>
   <data name="SetupSaveOnlyButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Save profile without starting the runtime</value></data>
   <data name="SetupSaveErrorBar.Title" xml:space="preserve"><value>Couldn't save profile</value></data>
@@ -505,7 +505,7 @@
   <data name="SetupTargetPreviewRefused" xml:space="preserve"><value>This window will not render a still frame — fullscreen-exclusive and some DirectX games never do. Capture the monitor it runs on instead.</value></data>
   <data name="SetupTargetPreviewGone" xml:space="preserve"><value>This capture target has closed or reports no size. Refresh the list and pick it again.</value></data>
   <data name="SetupTestTranslationButton.Content" xml:space="preserve"><value>Test translation</value></data>
-  <data name="SetupTestTranslationSampleLabel.Text" xml:space="preserve"><value>Checks service connectivity with the English sample “Hello, adventurer.” Your OCR source language stays unchanged:</value></data>
+  <data name="SetupTestTranslationSampleLabel.Text" xml:space="preserve"><value>Sends “Hello, adventurer.” to the selected service. Check that the reply is a translation in your target language. This tests the service; use Test OCR in step 3 to check the game's text.</value></data>
   <data name="SetupTestTranslationErrorTitle.Title" xml:space="preserve"><value>Translation test failed</value></data>
   <data name="SetupTestTranslationLatencyFormat" xml:space="preserve"><value>{0} ms</value></data>
   <data name="SetupRegionListHeader.Text" xml:space="preserve"><value>Regions</value></data>
@@ -528,7 +528,7 @@
   <data name="SetupRegionsReadyButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Go to step 3: regions</value></data>
   <data name="SetupOverlayPreviewHeader.Text" xml:space="preserve"><value>Overlay preview</value></data>
   <data name="SetupOverlayPreviewSampleText.Text" xml:space="preserve"><value>Translated line appears here</value></data>
-  <data name="SetupOverlayPreviewDisclaimer.Text" xml:space="preserve"><value>Illustrative mock only — not a live render. The engine's capture protocol does not return overlay pixels, so this cannot preview real rendering.</value></data>
+  <data name="SetupOverlayPreviewDisclaimer.Text" xml:space="preserve"><value>Style example only. Start translation and return to the game to check actual text placement and readability.</value></data>
   <data name="SetupCompactStepperFormat" xml:space="preserve"><value>{0}/{1} · {2}</value></data>
   <data name="SetupGateNeedsProfileName" xml:space="preserve"><value>Enter a profile name first.</value></data>
   <data name="SetupGateNeedsCaptureTarget" xml:space="preserve"><value>Select at least one capturable target first.</value></data>
@@ -620,7 +620,7 @@
   <data name="HomeOpenWorkspaceButton.Content" xml:space="preserve"><value>Open workspace</value></data>
   <data name="HomePauseButton.Label" xml:space="preserve"><value>Pause</value></data>
   <data name="HomeOverlayButton.Label" xml:space="preserve"><value>Overlay</value></data>
-  <data name="HomeManualOcrButton.Label" xml:space="preserve"><value>Recognize now</value></data>
+  <data name="HomeManualOcrButton.Label" xml:space="preserve"><value>Refresh translation</value></data>
   <data name="HomeStopButton.Label" xml:space="preserve"><value>Stop</value></data>
   <data name="HomeRunningMetrics" xml:space="preserve"><value>{0} active regions · p95 {1}</value></data>
   <data name="NavHome.Content" xml:space="preserve"><value>Home</value></data>
@@ -689,7 +689,7 @@
   <data name="ProbeErrorCredentialMissing" xml:space="preserve"><value>No key is stored for this translator yet. Use "Configure" to enter it.</value></data>
   <data name="ProbeErrorCredentialRebind" xml:space="preserve"><value>The stored key was bound to a different endpoint. Re-enter it to confirm.</value></data>
   <data name="ProbeErrorAuthorization" xml:space="preserve"><value>The translator rejected the key. Check that it is correct and issued for this exact service tier — a DeepL Free key does not work on the Pro endpoint, and vice versa.</value></data>
-  <data name="ProbeErrorRateLimited" xml:space="preserve"><value>The translator is rate-limiting the request. Wait and try again.</value></data>
+  <data name="ProbeErrorRateLimited" xml:space="preserve"><value>The translator is rate-limiting requests. Running translations resume automatically after cooldown; retry connection tests later.</value></data>
   <data name="ProbeErrorQuotaExceeded" xml:space="preserve"><value>The account's translation quota is used up.</value></data>
   <data name="ProbeErrorRequestTooLarge" xml:space="preserve"><value>The request was too large for this translator.</value></data>
   <data name="ProbeErrorBadRequest" xml:space="preserve"><value>The translator rejected the request. The language pair may not be supported.</value></data>
@@ -852,7 +852,9 @@
   <data name="ProviderStateUnavailable" xml:space="preserve"><value>Unavailable</value></data>
   <data name="ProviderStateAvailable" xml:space="preserve"><value>Available</value></data>
   <data name="ProviderStateAvailableOffline" xml:space="preserve"><value>Available (offline)</value></data>
-  <data name="ProviderStateConnected" xml:space="preserve"><value>Connected</value></data>
+  <data name="ProviderStateCredentialsSaved" xml:space="preserve"><value>Credentials saved</value></data>
+  <data name="SetupTranslationReviewed.Content" xml:space="preserve"><value>Service returned a sample reply — check its content</value></data>
+  <data name="SetupTranslationReviewedButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Go to step 2 to test the translation service</value></data>
   <data name="ProviderStateCredentialMissing" xml:space="preserve"><value>Credential missing</value></data>
   <data name="ProviderStateEndpointMissing" xml:space="preserve"><value>Endpoint missing</value></data>
   <data name="ProviderStateCatalogInvalid" xml:space="preserve"><value>Catalog verification failed</value></data>
@@ -876,7 +878,7 @@
   <data name="ProviderDetailGoogleCloud" xml:space="preserve"><value>Translation v3 · service-account JSON · project ID read from the credential</value></data>
   <data name="ProviderDetailOpenAi" xml:space="preserve"><value>OpenAI endpoint · streaming · key in Windows Credential Manager</value></data>
   <data name="ProviderDetailGrok" xml:space="preserve"><value>xAI API · OpenAI-compatible streaming · game context enabled</value></data>
-  <data name="ProviderDetailOpenRouter" xml:space="preserve"><value>Free Models Router by default · enter any OpenRouter model ID, including :free variants · API key required</value></data>
+  <data name="ProviderDetailOpenRouter" xml:space="preserve"><value>Liquid LFM2.5 free model by default · API key required · free availability and speed vary; test before starting</value></data>
   <data name="ProviderDetailDeepSeek" xml:space="preserve"><value>OpenAI-compatible streaming · game context enabled</value></data>
   <data name="ProviderDetailQwen" xml:space="preserve"><value>Alibaba Model Studio · OpenAI-compatible streaming</value></data>
   <data name="ProviderDetailQianfan" xml:space="preserve"><value>ERNIE · OpenAI-compatible streaming</value></data>
@@ -996,4 +998,29 @@
   <data name="ChannelsTranslationGroupDeleteButton.Content" xml:space="preserve"><value>Delete</value></data>
   <data name="TrayTranslationGroup" xml:space="preserve"><value>Switch translator group</value></data>
   <data name="TrayTranslationGroupUnavailable" xml:space="preserve"><value>No alternate group</value></data>
+  <data name="RuntimeDiagnosticTranslationStarted" xml:space="preserve"><value>Text recognized. Waiting for the translator; free services can take longer.</value></data>
+  <data name="RuntimeDiagnosticTranslationCompleted" xml:space="preserve"><value>Translation received and sent to the overlay. If hidden, turn the overlay on.</value></data>
+  <data name="RuntimeDiagnosticTranslationCancelled" xml:space="preserve"><value>The translation request was cancelled after the source, configuration, or pause state changed.</value></data>
+  <data name="StatusCategoryRuntimeOcr" xml:space="preserve"><value>Text recognition</value></data>
+  <data name="StatusMessageRuntimeOcrResult" xml:space="preserve"><value>OCR observation received. The line count shows whether text was detected.</value></data>
+  <data name="RuntimeDiagnosticTranslationLineCountMismatch" xml:space="preserve">
+    <value>The provider changed the number of lines. This batch was not placed on screen because its text could not be matched safely. Try another model or translate a smaller region.</value>
+  </data>
+  <data name="RuntimeDiagnosticTranslationIncompleteBatch" xml:space="preserve">
+    <value>The model omitted or duplicated some item IDs. Valid translations are shown; unmatched items keep their original text.</value>
+  </data>
+  <data name="RuntimeDiagnosticTranslationInvalidBatch" xml:space="preserve">
+    <value>The model returned an unreadable translation response. Existing translations remain visible. Try manual recognition again.</value>
+  </data>
+  <data name="TranslationFlowCounts" xml:space="preserve"><value>{0}/{1} lines translated · {2}</value></data>
+  <data name="TranslationFlowScanning" xml:space="preserve"><value>Sampling and recognizing text…</value></data>
+  <data name="TranslationFlowQueued" xml:space="preserve"><value>New text queued for translation</value></data>
+  <data name="TranslationFlowTranslating" xml:space="preserve"><value>Waiting for the translator; results appear as they arrive</value></data>
+  <data name="TranslationFlowCooldown" xml:space="preserve"><value>Service cooling down; current screen resumes automatically in {0}s</value></data>
+  <data name="TranslationFlowResuming" xml:space="preserve"><value>Resuming translation of the current screen…</value></data>
+  <data name="TranslationFlowReady" xml:space="preserve"><value>Complete; watching for text changes</value></data>
+  <data name="TranslationFlowFailed" xml:space="preserve"><value>Some text could not be translated and remains visible; refresh to retry</value></data>
+  <data name="TranslationFlowPaused" xml:space="preserve"><value>Paused</value></data>
+  <data name="TranslationFlowHidden" xml:space="preserve"><value>Overlay hidden</value></data>
+  <data name="RuntimeDiagnosticTranslationProgress" xml:space="preserve"><value>Translation progress updated. See the running panel for completed lines and recovery status.</value></data>
 </root>

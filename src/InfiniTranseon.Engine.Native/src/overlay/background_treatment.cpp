@@ -30,6 +30,11 @@ background_result resolve_background(
     if (style.background == background_mode::no_cover) {
         return {color_rgba{0.0F, 0.0F, 0.0F, 0.0F}, style.text_color, false, false};
     }
+    if (style.background == background_mode::opaque) {
+        color_rgba background = style.background_color;
+        background.alpha = 1.0F;
+        return {background, style.text_color, false, true};
+    }
     if (style.background == background_mode::temporal_cache && temporal_cache_available) {
         return {sampled_background, style.text_color, true, true};
     }
@@ -40,7 +45,8 @@ background_result resolve_background(
             ? color_rgba{0.0F, 0.0F, 0.0F, 1.0F}
             : color_rgba{1.0F, 1.0F, 1.0F, 1.0F};
         color_rgba background = sampled_background;
-        background.alpha = std::clamp(style.background_color.alpha, 0.25F, 0.9F);
+        // Replacement covers the source. Transparency belongs to the explicit translucent mode.
+        background.alpha = 1.0F;
         return {background, text, false, true};
     }
     return {style.background_color, style.text_color, false,
@@ -93,6 +99,60 @@ namespace {
 }
 
 } // namespace
+
+std::optional<color_rgba> sample_text_color(
+    const background_frame& source, const rect_f extent, const rect_f bounds) noexcept {
+    if (!valid_dimensions(source.width, source.height, source.stride, source.pixels.size(),
+            source.pixels.size()) || !std::isfinite(extent.x) || !std::isfinite(extent.y) ||
+        !std::isfinite(extent.width) || !std::isfinite(extent.height) ||
+        extent.width <= 0 || extent.height <= 0 || !std::isfinite(bounds.x) || !std::isfinite(bounds.y) ||
+        !std::isfinite(bounds.width) || !std::isfinite(bounds.height) || bounds.width <= 0 || bounds.height <= 0)
+        return std::nullopt;
+    const auto map_x = [&](float x) { return static_cast<int>(std::clamp(
+        (x - extent.x) / extent.width * source.width, 0.0F, static_cast<float>(source.width))); };
+    const auto map_y = [&](float y) { return static_cast<int>(std::clamp(
+        (y - extent.y) / extent.height * source.height, 0.0F, static_cast<float>(source.height))); };
+    const int left = map_x(bounds.x), right = map_x(bounds.x + bounds.width);
+    const int top = map_y(bounds.y), bottom = map_y(bounds.y + bounds.height);
+    if (right <= left || bottom <= top) return std::nullopt;
+    struct bin { std::uint32_t count{}, red{}, green{}, blue{}; };
+    std::array<bin, 4096> colors{};
+    std::array<std::uint32_t, 4096> border{};
+    const auto sample = [&](int x, int y, bool edge) {
+        const auto offset = static_cast<std::size_t>(y) * source.stride + static_cast<std::size_t>(x) * 4U;
+        if (std::to_integer<unsigned>(source.pixels[offset + 3U]) < 128U) return;
+        const auto b = std::to_integer<unsigned>(source.pixels[offset]);
+        const auto g = std::to_integer<unsigned>(source.pixels[offset + 1U]);
+        const auto r = std::to_integer<unsigned>(source.pixels[offset + 2U]);
+        const auto key = ((r >> 4U) << 8U) | ((g >> 4U) << 4U) | (b >> 4U);
+        if (edge) ++border[key];
+        else { auto& bin = colors[key]; ++bin.count; bin.red += r; bin.green += g; bin.blue += b; }
+    };
+    const int border_top = (std::max)(0, top - 2), border_bottom = (std::min)(static_cast<int>(source.height) - 1, bottom + 1);
+    const int border_left = (std::max)(0, left - 2), border_right = (std::min)(static_cast<int>(source.width) - 1, right + 1);
+    for (int x = left; x < right; ++x) { sample(x, border_top, true); sample(x, border_bottom, true); }
+    for (int y = top; y < bottom; ++y) { sample(border_left, y, true); sample(border_right, y, true); }
+    const auto background = static_cast<unsigned>(std::max_element(border.begin(), border.end()) - border.begin());
+    // Bound work for large OCR bands; colors are estimated, never used to change text or geometry.
+    const int step = (std::max)(1, static_cast<int>(std::sqrt(static_cast<double>(right - left) * (bottom - top) / 16384.0)));
+    for (int y = top; y < bottom; y += step)
+        for (int x = left; x < right; x += step) sample(x, y, false);
+    const bin* best = nullptr;
+    float best_score{};
+    for (unsigned key = 0; key < colors.size(); ++key) {
+        const auto& candidate = colors[key];
+        if (candidate.count < 3U) continue;
+        const float dr = static_cast<float>((key >> 8U) & 15U) - static_cast<float>((background >> 8U) & 15U);
+        const float dg = static_cast<float>((key >> 4U) & 15U) - static_cast<float>((background >> 4U) & 15U);
+        const float db = static_cast<float>(key & 15U) - static_cast<float>(background & 15U);
+        const float distance = dr * dr + dg * dg + db * db;
+        const float score = distance * candidate.count;
+        if (distance >= 16.0F && score > best_score) { best = &candidate; best_score = score; }
+    }
+    if (!best) return std::nullopt;
+    const float divisor = 255.0F * best->count;
+    return color_rgba{best->red / divisor, best->green / divisor, best->blue / divisor, 1.0F};
+}
 
 std::shared_ptr<const background_frame> make_background_frame(
     const std::span<const std::byte> bgra_pixels,
@@ -308,24 +368,40 @@ void background_frame_cache::trim(const identity& protected_key) noexcept {
 std::shared_ptr<const background_frame> background_blur_cache::get(
     const std::shared_ptr<const background_frame>& source,
     const std::uint32_t radius,
-    const std::size_t maximum_bytes) noexcept {
-    if (!source) return {};
-    const auto key = std::pair{source.get(), radius};
+    const std::size_t maximum_bytes,
+    const rect_f extent,
+    const rect_f crop) noexcept {
+    if (!source || maximum_bytes == 0U || extent.width <= 0 || extent.height <= 0 ||
+        crop.width <= 0 || crop.height <= 0) return {};
+    const std::array coordinates{extent.x, extent.y, extent.width, extent.height,
+        crop.x, crop.y, crop.width, crop.height};
+    if (!std::ranges::all_of(coordinates, [](float value) { return std::isfinite(value); })) return {};
+    const auto key = std::tuple{source.get(), radius, coordinates};
     {
         std::scoped_lock lock(gate_);
+        std::erase_if(entries_, [](const auto& item) { return item.second.source.expired(); });
         const auto found = entries_.find(key);
         if (found != entries_.end() && found->second.source.lock() == source) {
-            if (const auto existing = found->second.blurred.lock()) return existing;
+            if (found->second.blurred->pixels.size() > maximum_bytes) return {};
+            found->second.access = ++access_;
+            return found->second.blurred;
         }
     }
-    const auto blurred = blur_background_frame(*source, radius, maximum_bytes);
+    const auto cropped = crop == extent ? source : crop_background_frame(*source, crop, extent, maximum_bytes);
+    if (!cropped || cropped->pixels.size() > maximum_bytes) return {};
+    const auto blurred = radius == 0U ? cropped : blur_background_frame(*cropped, radius, maximum_bytes);
     if (!blurred) return {};
     {
         std::scoped_lock lock(gate_);
-        entries_.insert_or_assign(key, entry{source, blurred});
-        std::erase_if(entries_, [](const auto& item) {
-            return item.second.source.expired() || item.second.blurred.expired();
-        });
+        entries_.insert_or_assign(key, entry{source, blurred, ++access_});
+        std::size_t retained{};
+        for (const auto& [_, item] : entries_) retained += item.blurred->pixels.size();
+        while (retained > maximum_bytes) {
+            const auto oldest = std::min_element(entries_.begin(), entries_.end(),
+                [](const auto& a, const auto& b) { return a.second.access < b.second.access; });
+            retained -= oldest->second.blurred->pixels.size();
+            entries_.erase(oldest);
+        }
     }
     return blurred;
 }
@@ -333,6 +409,7 @@ std::shared_ptr<const background_frame> background_blur_cache::get(
 void background_blur_cache::clear() noexcept {
     std::scoped_lock lock(gate_);
     entries_.clear();
+    access_ = 0U;
 }
 
 } // namespace infini::overlay

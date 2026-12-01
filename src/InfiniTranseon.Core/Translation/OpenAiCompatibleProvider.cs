@@ -143,16 +143,16 @@ public sealed class OpenAiCompatibleProvider : ITranslationProvider
             }
 
             ParseResult parsed = ParseChunk(data);
-            if (parsed.Failure is not null)
-            {
-                yield return parsed.Failure;
-                yield break;
-            }
             if (parsed.Usage is not null) usage = parsed.Usage;
             if (!string.IsNullOrEmpty(parsed.Text))
             {
                 sequence++;
                 yield return new ProviderDelta(sequence, parsed.Text);
+            }
+            if (parsed.Failure is not null)
+            {
+                yield return parsed.Failure;
+                yield break;
             }
         }
     }
@@ -216,8 +216,14 @@ public sealed class OpenAiCompatibleProvider : ITranslationProvider
                     >= 500 => "provider.http5xx",
                     _ => "provider.httpError",
                 };
+                TimeSpan? retryAfter = response.Headers.RetryAfter?.Delta;
+                if (response.Headers.RetryAfter?.Date is { } retryDate)
+                    retryAfter = retryDate - DateTimeOffset.UtcNow;
                 response.Dispose();
-                return new SendResult(null, new ProviderWireFailure(code, retryable));
+                return new SendResult(null, new ProviderWireFailure(code, retryable)
+                {
+                    RetryAfter = retryAfter,
+                });
             }
             return new SendResult(response, null);
         }
@@ -269,57 +275,8 @@ public sealed class OpenAiCompatibleProvider : ITranslationProvider
     private static string BuildSystemPrompt(TranslationRequest request) =>
         TranslationPromptPayload.CreateSystemPrompt(request);
 
-    private string BuildTranslationInput(TranslationRequest request)
-    {
-        using var destination = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(destination))
-        {
-            writer.WriteStartObject();
-            writer.WriteString("sourceLanguage", request.SourceLanguage);
-            writer.WriteString("targetLanguage", request.TargetLanguage);
-            writer.WriteString(
-                "operation",
-                request.Operation == TranslationOperation.Refine ? "refine" : "translate");
-            writer.WriteString("sourceText", request.SourceText);
-            WriteOptional(writer, "stylePrompt", request.StylePrompt);
-            if (_options.IncludeGameContext)
-            {
-                WriteOptional(writer, "gameName", request.Context.GameName);
-                WriteOptional(writer, "gameDescription", request.Context.GameDescription);
-                WriteOptional(writer, "scene", request.Context.Scene);
-                WriteOptional(writer, "speaker", request.Context.Speaker);
-            }
-            writer.WriteStartArray("glossary");
-            foreach (GlossaryEntry entry in request.Glossary)
-            {
-                writer.WriteStartObject();
-                writer.WriteString("source", entry.Source);
-                writer.WriteString("target", entry.Target);
-                writer.WriteEndObject();
-            }
-            writer.WriteEndArray();
-            if (_options.IncludeRecentHistory)
-            {
-                int count = Math.Min(8, Math.Min(
-                    request.Context.RecentSource.Count,
-                    request.Context.RecentTranslation.Count));
-                writer.WriteStartArray("recentTranslations");
-                for (int sourceIndex = request.Context.RecentSource.Count - count,
-                         translationIndex = request.Context.RecentTranslation.Count - count;
-                     sourceIndex < request.Context.RecentSource.Count;
-                     sourceIndex++, translationIndex++)
-                {
-                    writer.WriteStartObject();
-                    writer.WriteString("source", request.Context.RecentSource[sourceIndex]);
-                    writer.WriteString("translation", request.Context.RecentTranslation[translationIndex]);
-                    writer.WriteEndObject();
-                }
-                writer.WriteEndArray();
-            }
-            writer.WriteEndObject();
-        }
-        return Encoding.UTF8.GetString(destination.GetBuffer(), 0, checked((int)destination.Length));
-    }
+    private string BuildTranslationInput(TranslationRequest request) => TranslationPromptPayload.Create(
+        request, _options.IncludeGameContext, _options.IncludeRecentHistory);
 
     private async Task<LineResult> ReadLineAsync(
         BoundedUtf8LineReader reader,
@@ -368,7 +325,7 @@ public sealed class OpenAiCompatibleProvider : ITranslationProvider
                             new ProviderWireFailure("provider.malformedSse", false));
                     string reason = finishReason.GetString()!;
                     if (!string.IsNullOrEmpty(reason) && reason != "stop")
-                        return new ParseResult(null, null,
+                        return new ParseResult(reason == "length" ? content : null, null,
                             new ProviderWireFailure(
                                 reason == "length"
                                     ? "provider.openai.finish.length"
@@ -390,11 +347,6 @@ public sealed class OpenAiCompatibleProvider : ITranslationProvider
         {
             return new ParseResult(null, null, new ProviderWireFailure("provider.malformedSse", false));
         }
-    }
-
-    private static void WriteOptional(Utf8JsonWriter writer, string propertyName, string? value)
-    {
-        if (!string.IsNullOrWhiteSpace(value)) writer.WriteString(propertyName, value);
     }
 
     private sealed record SendResult(HttpResponseMessage? Response, ProviderWireEvent? Failure);

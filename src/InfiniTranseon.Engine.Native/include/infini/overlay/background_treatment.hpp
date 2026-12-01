@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <tuple>
 
 namespace infini::overlay {
 
@@ -22,6 +23,10 @@ struct background_result final {
     const region_style& style,
     color_rgba sampled_background,
     bool temporal_cache_available) noexcept;
+
+// Dominant contrasting glyph color, sampled from the unblurred capture in source coordinates.
+[[nodiscard]] std::optional<color_rgba> sample_text_color(
+    const background_frame& source, rect_f source_extent, rect_f text_bounds) noexcept;
 
 [[nodiscard]] std::shared_ptr<const background_frame> make_background_frame(
     std::span<const std::byte> bgra_pixels,
@@ -74,17 +79,21 @@ public:
     [[nodiscard]] std::shared_ptr<const background_frame> get(
         const std::shared_ptr<const background_frame>& source,
         std::uint32_t radius,
-        std::size_t maximum_bytes) noexcept;
+        std::size_t maximum_bytes,
+        rect_f source_extent,
+        rect_f crop) noexcept;
     void clear() noexcept;
 
 private:
     struct entry final {
         std::weak_ptr<const background_frame> source;
-        std::weak_ptr<const background_frame> blurred;
+        std::shared_ptr<const background_frame> blurred;
+        std::uint64_t access{};
     };
 
     std::mutex gate_;
-    std::map<std::pair<const background_frame*, std::uint32_t>, entry> entries_;
+    std::map<std::tuple<const background_frame*, std::uint32_t, std::array<float, 8>>, entry> entries_;
+    std::uint64_t access_{};
 };
 
 } // namespace infini::overlay

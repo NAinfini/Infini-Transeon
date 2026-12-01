@@ -95,7 +95,10 @@ public sealed record EngineDiagnostic(
     string ErrorCode,
     string MessageKey,
     RuntimeDiagnosticSeverity Severity,
-    DateTimeOffset OccurredAtUtc);
+    DateTimeOffset OccurredAtUtc)
+{
+    public RuntimeTranslationProgress? TranslationProgress { get; init; }
+}
 
 /// <summary>
 /// UI-facing facade over the EngineHost runtime. Implementations own the process

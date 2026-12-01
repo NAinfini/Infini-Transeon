@@ -70,6 +70,7 @@ struct overlay_runtime::implementation final {
         }
 
         renderer_state revisions;
+        RECT rendered_bounds = bounds;
         auto next_target_poll = std::chrono::steady_clock::now();
         auto next_cursor_poll = std::chrono::steady_clock::now();
         std::vector<identity> rendered_regions;
@@ -123,15 +124,17 @@ struct overlay_runtime::implementation final {
                 }
             }
             if (bounds_changed) {
-                if (window.set_bounds(new_bounds) != overlay_window_error::none ||
+                const bool moved = EqualRect(&rendered_bounds, &new_bounds) == FALSE;
+                if (moved && (window.set_bounds(new_bounds) != overlay_window_error::none ||
                     compositor.resize(
                         static_cast<std::uint32_t>(new_bounds.right - new_bounds.left),
-                        static_cast<std::uint32_t>(new_bounds.bottom - new_bounds.top)) != compositor_error::none) {
+                        static_cast<std::uint32_t>(new_bounds.bottom - new_bounds.top)) != compositor_error::none)) {
                     notify(overlay_runtime_status::device_failed, revisions.applied_revision());
                     break;
                 }
                 static_cast<void>(window.set_visible(should_show_overlay(new_visibility)));
-                rendered_regions.clear();
+                if (moved) rendered_regions.clear();
+                rendered_bounds = new_bounds;
             }
             if (!state) {
                 if (now < next_cursor_poll || revisions.current() == nullptr ||

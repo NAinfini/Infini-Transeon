@@ -8,6 +8,39 @@
         Background="{ThemeResource StatusNeutralBackgroundBrush}"
         CornerRadius="{StaticResource BadgeCornerRadius}"
         Padding="8,3">
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="SeverityStates">
+                <VisualState x:Name="Neutral" />
+                <VisualState x:Name="Success">
+                    <VisualState.Setters>
+                        <Setter Target="Root.Background" Value="{ThemeResource StatusSuccessBackgroundBrush}" />
+                        <Setter Target="Label.Foreground" Value="{ThemeResource StatusSuccessBrush}" />
+                        <Setter Target="Glyph.Foreground" Value="{ThemeResource StatusSuccessBrush}" />
+                    </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="Warning">
+                    <VisualState.Setters>
+                        <Setter Target="Root.Background" Value="{ThemeResource StatusWarningBackgroundBrush}" />
+                        <Setter Target="Label.Foreground" Value="{ThemeResource StatusWarningBrush}" />
+                        <Setter Target="Glyph.Foreground" Value="{ThemeResource StatusWarningBrush}" />
+                    </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="Critical">
+                    <VisualState.Setters>
+                        <Setter Target="Root.Background" Value="{ThemeResource StatusCriticalBackgroundBrush}" />
+                        <Setter Target="Label.Foreground" Value="{ThemeResource StatusCriticalBrush}" />
+                        <Setter Target="Glyph.Foreground" Value="{ThemeResource StatusCriticalBrush}" />
+                    </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="Info">
+                    <VisualState.Setters>
+                        <Setter Target="Root.Background" Value="{ThemeResource StatusInfoBackgroundBrush}" />
+                        <Setter Target="Label.Foreground" Value="{ThemeResource StatusInfoBrush}" />
+                        <Setter Target="Glyph.Foreground" Value="{ThemeResource StatusInfoBrush}" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
         <StackPanel Orientation="Horizontal" Spacing="5">
             <FontIcon
                 x:Name="Glyph"

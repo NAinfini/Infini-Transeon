@@ -154,7 +154,7 @@ public sealed class ProviderCompositionTests
         Assert.Equal(
             new Uri("https://openrouter.ai/api/v1/chat/completions"),
             openRouter.DefaultEndpoint);
-        Assert.Equal("openrouter/free", openRouter.DefaultModel);
+        Assert.Equal("liquid/lfm-2.5-2.6b:free", openRouter.DefaultModel);
         Assert.True(openRouter.CanOverrideEndpoint);
         Assert.True(openRouter.CanOverrideModel);
         Assert.Equal(freeModel, openRouter.ResolveModel(models));

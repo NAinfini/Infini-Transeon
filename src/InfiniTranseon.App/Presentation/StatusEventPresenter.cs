@@ -39,6 +39,7 @@ public static class StatusEventPresenter
             "runtime.configuration" => "StatusCategoryRuntimeConfiguration",
             "runtime.engine" => "StatusCategoryRuntimeEngine",
             "runtime.capture" => "StatusCategoryRuntimeCapture",
+            "runtime.ocr" => "StatusCategoryRuntimeOcr",
             "runtime.performance" => "StatusCategoryRuntimePerformance",
             "runtime.diagnostic" => "StatusCategoryRuntimeDiagnostic",
             "runtime.state" => "StatusCategoryRuntimeState",
@@ -84,6 +85,7 @@ public static class StatusEventPresenter
                 "StatusMessageRuntimeConfigurationRestartFallback",
             "status.runtime.engine.lifecycle" => "StatusMessageRuntimeEngineLifecycle",
             "status.runtime.capture.lifecycle" => "StatusMessageRuntimeCaptureLifecycle",
+            "status.runtime.ocr.result" => "StatusMessageRuntimeOcrResult",
             "status.runtime.pipeline.failure" => "StatusMessageRuntimePipelineFailure",
             "status.runtime.performance.budget" => "StatusMessageRuntimePerformanceBudget",
             "status.runtime.performance.degradation" =>

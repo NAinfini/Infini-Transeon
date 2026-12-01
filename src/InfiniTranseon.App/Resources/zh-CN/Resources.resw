@@ -212,7 +212,7 @@
   <data name="OverlayOptionOffset.Content" xml:space="preserve"><value>将译文放到其他区域</value></data>
   <data name="OverlayOptionFloating.Content" xml:space="preserve"><value>悬浮翻译面板</value></data>
   <data name="OverlayOptionNoCover.Content" xml:space="preserve"><value>保留原文可见</value></data>
-  <data name="BackgroundOptionAutomatic.Content" xml:space="preserve"><value>自动模糊与对比色</value></data>
+  <data name="BackgroundOptionAutomatic.Content" xml:space="preserve"><value>仅文字背景模糊与自动对比色</value></data>
   <data name="BackgroundOptionSolid.Content" xml:space="preserve"><value>纯色背景</value></data>
   <data name="BackgroundOptionTransparent.Content" xml:space="preserve"><value>透明背景</value></data>
   <data name="BackgroundOptionTranslucent.Content" xml:space="preserve"><value>半透明背景</value></data>
@@ -361,9 +361,9 @@
   <data name="SetupStep1Caption.Text" xml:space="preserve"><value>捕获目标</value></data>
   <data name="SetupStep2Caption.Text" xml:space="preserve"><value>语言与服务</value></data>
   <data name="SetupStep3Caption.Text" xml:space="preserve"><value>区域</value></data>
-  <data name="SetupStep4Caption.Text" xml:space="preserve"><value>测试并保存</value></data>
+  <data name="SetupStep4Caption.Text" xml:space="preserve"><value>检查并启动</value></data>
   <data name="SetupStep1Heading.Text" xml:space="preserve"><value>选择捕获目标</value></data>
-  <data name="SetupStep1Body.Text" xml:space="preserve"><value>勾选窗口、显示器或桌面区域即可添加；取消勾选即可删除。每个目标保留真实分辨率与缩放。</value></data>
+  <data name="SetupStep1Body.Text" xml:space="preserve"><value>先打开游戏，再选择游戏窗口。只有需要捕获整块屏幕上的所有内容时才选择显示器。取消勾选即可移除目标。</value></data>
   <data name="SetupMissingTargetsBar.Title" xml:space="preserve"><value>一个或多个已保存目标当前离线</value></data>
   <data name="SetupMissingTargetsBar.Message" xml:space="preserve"><value>它们仍保留在此档案中。保存前请将每个目标重绑到当前窗口，或明确删除。</value></data>
   <data name="SetupMissingTargetSelector.Header" xml:space="preserve"><value>已保存目标</value></data>
@@ -381,8 +381,8 @@
   <data name="SetupRemoveTargetCancel" xml:space="preserve"><value>保留目标</value></data>
   <data name="SetupStep2Heading.Text" xml:space="preserve"><value>语言与服务</value></data>
   <data name="SetupStep3Heading.Text" xml:space="preserve"><value>区域</value></data>
-  <data name="SetupStep4Heading.Text" xml:space="preserve"><value>测试并保存</value></data>
-  <data name="SetupStep4Body.Text" xml:space="preserve"><value>运行捕获、OCR、翻译与覆盖层检查，查看关闭到托盘的行为与热键状态，然后保存档案。</value></data>
+  <data name="SetupStep4Heading.Text" xml:space="preserve"><value>检查并启动</value></data>
+  <data name="SetupStep4Body.Text" xml:space="preserve"><value>启动前，建议核对第 2 步的示例译文和第 3 步的识别文本。「保存并开始翻译」会持续运行，可在首页暂停或停止。根据你的设置，关闭窗口后应用可能继续在托盘中运行。</value></data>
   <data name="SetupBackButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>上一步</value></data>
   <data name="SetupBackButtonLabel.Text" xml:space="preserve"><value>上一步</value></data>
   <data name="SetupNextButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>下一步</value></data>
@@ -495,7 +495,7 @@
   <data name="SetupProviderReady.Content" xml:space="preserve"><value>已选择翻译器，且所需凭据完整</value></data>
   <data name="SetupSaveDraftExitButton.Content" xml:space="preserve"><value>存草稿并退出</value></data>
   <data name="SetupSaveDraftExitButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>保存档案草稿并退出，不启动运行时</value></data>
-  <data name="SetupSaveButton.Content" xml:space="preserve"><value>保存并启动测试</value></data>
+  <data name="SetupSaveButton.Content" xml:space="preserve"><value>保存并开始翻译</value></data>
   <data name="SetupSaveOnlyButton.Content" xml:space="preserve"><value>仅保存</value></data>
   <data name="SetupSaveOnlyButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>保存档案但不启动运行时</value></data>
   <data name="SetupSaveErrorBar.Title" xml:space="preserve"><value>无法保存档案</value></data>
@@ -505,7 +505,7 @@
   <data name="SetupTargetPreviewRefused" xml:space="preserve"><value>该窗口不会渲染静态帧 —— 独占全屏和部分 DirectX 游戏一律如此。请改为捕获它所在的显示器。</value></data>
   <data name="SetupTargetPreviewGone" xml:space="preserve"><value>该捕获目标已关闭或没有有效尺寸。请刷新列表后重新选择。</value></data>
   <data name="SetupTestTranslationButton.Content" xml:space="preserve"><value>测试翻译</value></data>
-  <data name="SetupTestTranslationSampleLabel.Text" xml:space="preserve"><value>使用英语示例句 “Hello, adventurer.” 检查服务连通性；你的 OCR 源语言设置不会改变：</value></data>
+  <data name="SetupTestTranslationSampleLabel.Text" xml:space="preserve"><value>向所选服务发送 “Hello, adventurer.”，请确认返回内容是目标语言的译文。此处测试翻译服务；请在第 3 步点击「试跑 OCR」检查游戏文字识别。</value></data>
   <data name="SetupTestTranslationErrorTitle.Title" xml:space="preserve"><value>翻译测试失败</value></data>
   <data name="SetupTestTranslationLatencyFormat" xml:space="preserve"><value>{0} 毫秒</value></data>
   <data name="SetupRegionListHeader.Text" xml:space="preserve"><value>区域</value></data>
@@ -528,7 +528,7 @@
   <data name="SetupRegionsReadyButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>前往第 3 步：区域</value></data>
   <data name="SetupOverlayPreviewHeader.Text" xml:space="preserve"><value>覆盖层预览</value></data>
   <data name="SetupOverlayPreviewSampleText.Text" xml:space="preserve"><value>译文会显示在这里</value></data>
-  <data name="SetupOverlayPreviewDisclaimer.Text" xml:space="preserve"><value>仅为示意模拟图，非实时渲染。引擎捕获协议不返回覆盖层像素，因此无法在此预览真实渲染效果。</value></data>
+  <data name="SetupOverlayPreviewDisclaimer.Text" xml:space="preserve"><value>这里只展示样式示例。开始翻译后，请返回游戏检查实际文字位置与可读性。</value></data>
   <data name="SetupCompactStepperFormat" xml:space="preserve"><value>第 {0}/{1} 步 · {2}</value></data>
   <data name="SetupGateNeedsProfileName" xml:space="preserve"><value>请先填写档案名称。</value></data>
   <data name="SetupGateNeedsCaptureTarget" xml:space="preserve"><value>请先选择至少一个可捕获的目标。</value></data>
@@ -620,7 +620,7 @@
   <data name="HomeOpenWorkspaceButton.Content" xml:space="preserve"><value>打开工作区</value></data>
   <data name="HomePauseButton.Label" xml:space="preserve"><value>暂停</value></data>
   <data name="HomeOverlayButton.Label" xml:space="preserve"><value>覆盖层</value></data>
-  <data name="HomeManualOcrButton.Label" xml:space="preserve"><value>立即识别</value></data>
+  <data name="HomeManualOcrButton.Label" xml:space="preserve"><value>刷新翻译</value></data>
   <data name="HomeStopButton.Label" xml:space="preserve"><value>停止</value></data>
   <data name="HomeRunningMetrics" xml:space="preserve"><value>{0} 个活动区域 · p95 {1}</value></data>
   <data name="NavHome.Content" xml:space="preserve"><value>启动台</value></data>
@@ -689,7 +689,7 @@
   <data name="ProbeErrorCredentialMissing" xml:space="preserve"><value>尚未保存该服务商的密钥，请点「配置」填写。</value></data>
   <data name="ProbeErrorCredentialRebind" xml:space="preserve"><value>已保存的密钥绑定到了不同的端点，请重新输入以确认。</value></data>
   <data name="ProbeErrorAuthorization" xml:space="preserve"><value>服务商拒绝了该密钥。请确认密钥正确、且与所选套餐一致 —— DeepL 免费版密钥在 Pro 端点上无效，反之亦然。</value></data>
-  <data name="ProbeErrorRateLimited" xml:space="preserve"><value>服务商正在限流，请稍后重试。</value></data>
+  <data name="ProbeErrorRateLimited" xml:space="preserve"><value>服务商正在限流。运行中的翻译将在冷却后自动恢复；测试请求请稍后重试。</value></data>
   <data name="ProbeErrorQuotaExceeded" xml:space="preserve"><value>该账号的翻译额度已用尽。</value></data>
   <data name="ProbeErrorRequestTooLarge" xml:space="preserve"><value>请求体积超出该服务商的上限。</value></data>
   <data name="ProbeErrorBadRequest" xml:space="preserve"><value>服务商拒绝了该请求，可能是不支持这组语言。</value></data>
@@ -852,7 +852,9 @@
   <data name="ProviderStateUnavailable" xml:space="preserve"><value>不可用</value></data>
   <data name="ProviderStateAvailable" xml:space="preserve"><value>可用</value></data>
   <data name="ProviderStateAvailableOffline" xml:space="preserve"><value>可用（离线）</value></data>
-  <data name="ProviderStateConnected" xml:space="preserve"><value>已连接</value></data>
+  <data name="ProviderStateCredentialsSaved" xml:space="preserve"><value>凭据已保存</value></data>
+  <data name="SetupTranslationReviewed.Content" xml:space="preserve"><value>服务已返回示例结果，请核对内容</value></data>
+  <data name="SetupTranslationReviewedButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>返回第 2 步测试翻译服务</value></data>
   <data name="ProviderStateCredentialMissing" xml:space="preserve"><value>缺少凭据</value></data>
   <data name="ProviderStateEndpointMissing" xml:space="preserve"><value>缺少接入点</value></data>
   <data name="ProviderStateCatalogInvalid" xml:space="preserve"><value>目录校验失败</value></data>
@@ -876,7 +878,7 @@
   <data name="ProviderDetailGoogleCloud" xml:space="preserve"><value>Translation v3 · 服务账号 JSON · 项目 ID 从凭据中读取</value></data>
   <data name="ProviderDetailOpenAi" xml:space="preserve"><value>OpenAI 接入点 · 流式输出 · 密钥保存在 Windows 凭据管理器中</value></data>
   <data name="ProviderDetailGrok" xml:space="preserve"><value>xAI API · OpenAI 兼容流式输出 · 已启用游戏上下文</value></data>
-  <data name="ProviderDetailOpenRouter" xml:space="preserve"><value>默认使用免费模型路由 · 可填写任意 OpenRouter 模型 ID，包括 :free 变体 · 需要 API 密钥</value></data>
+  <data name="ProviderDetailOpenRouter" xml:space="preserve"><value>默认使用 Liquid LFM2.5 免费模型 · 需要 API 密钥 · 免费服务的可用性和速度会变化，启动前请测试</value></data>
   <data name="ProviderDetailDeepSeek" xml:space="preserve"><value>OpenAI 兼容流式输出 · 已启用游戏上下文</value></data>
   <data name="ProviderDetailQwen" xml:space="preserve"><value>阿里云百炼 · OpenAI 兼容流式输出</value></data>
   <data name="ProviderDetailQianfan" xml:space="preserve"><value>文心一言 · OpenAI 兼容流式输出</value></data>
@@ -996,4 +998,29 @@
   <data name="ChannelsTranslationGroupDeleteButton.Content" xml:space="preserve"><value>删除</value></data>
   <data name="TrayTranslationGroup" xml:space="preserve"><value>切换翻译器组</value></data>
   <data name="TrayTranslationGroupUnavailable" xml:space="preserve"><value>没有可切换的组</value></data>
+  <data name="RuntimeDiagnosticTranslationStarted" xml:space="preserve"><value>已识别文字，正在等待翻译服务；免费服务可能需要较长时间。</value></data>
+  <data name="RuntimeDiagnosticTranslationCompleted" xml:space="preserve"><value>已收到译文并发送到覆盖层。若已隐藏，请打开覆盖层显示。</value></data>
+  <data name="RuntimeDiagnosticTranslationCancelled" xml:space="preserve"><value>原文、配置或暂停状态发生变化，当前翻译请求已取消。</value></data>
+  <data name="StatusCategoryRuntimeOcr" xml:space="preserve"><value>文字识别</value></data>
+  <data name="StatusMessageRuntimeOcrResult" xml:space="preserve"><value>已收到 OCR 识别结果；行数表示是否检测到文字。</value></data>
+  <data name="RuntimeDiagnosticTranslationLineCountMismatch" xml:space="preserve">
+    <value>模型返回的行数与原文不一致，本次译文无法准确对应画面，已停止显示这批结果。请更换模型或缩小翻译区域。</value>
+  </data>
+  <data name="RuntimeDiagnosticTranslationIncompleteBatch" xml:space="preserve">
+    <value>模型遗漏或重复了部分条目编号。已显示可准确对应的译文，其余条目保留原文。</value>
+  </data>
+  <data name="RuntimeDiagnosticTranslationInvalidBatch" xml:space="preserve">
+    <value>模型返回的翻译格式无法读取。已有译文会保留，请再次执行手动识别。</value>
+  </data>
+  <data name="TranslationFlowCounts" xml:space="preserve"><value>已译 {0}/{1} 行 · {2}</value></data>
+  <data name="TranslationFlowScanning" xml:space="preserve"><value>正在采样并识别文字…</value></data>
+  <data name="TranslationFlowQueued" xml:space="preserve"><value>等待发送新增文字</value></data>
+  <data name="TranslationFlowTranslating" xml:space="preserve"><value>等待翻译服务，译文会逐条显示</value></data>
+  <data name="TranslationFlowCooldown" xml:space="preserve"><value>服务冷却中，{0} 秒后自动恢复当前画面</value></data>
+  <data name="TranslationFlowResuming" xml:space="preserve"><value>正在恢复当前画面的翻译…</value></data>
+  <data name="TranslationFlowReady" xml:space="preserve"><value>已完成，继续监测文字变化</value></data>
+  <data name="TranslationFlowFailed" xml:space="preserve"><value>部分文字未译出，保留原文；可手动刷新重试</value></data>
+  <data name="TranslationFlowPaused" xml:space="preserve"><value>已暂停</value></data>
+  <data name="TranslationFlowHidden" xml:space="preserve"><value>覆盖层已隐藏</value></data>
+  <data name="RuntimeDiagnosticTranslationProgress" xml:space="preserve"><value>翻译进度已更新，可在运行面板查看已译行数和恢复状态。</value></data>
 </root>

@@ -99,6 +99,15 @@ desired_state visible_state_for_cursor(
     const std::optional<point_f> cursor) {
     desired_state visible = state;
     std::erase_if(visible.regions, [&](const region& value) {
+        // Waiting or failed requests without text must not cover the game with an empty panel.
+        const bool has_text = std::ranges::any_of(value.ordered_slots, [](const slot& item) {
+            return std::ranges::any_of(item.lines, [](const slot_line& line) {
+                return std::ranges::any_of(line.text, [](const char16_t c) {
+                    return c != u' ' && c != u'\t' && c != u'\r' && c != u'\n';
+                });
+            });
+        });
+        if (!has_text) return true;
         if (value.style.background != background_mode::floating_panel) return false;
         if (!cursor.has_value()) return true;
         return cursor->x < value.bounds.x || cursor->y < value.bounds.y ||

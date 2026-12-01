@@ -51,6 +51,10 @@ public static class EngineRuntimeBackendAssembler
         ArgumentNullException.ThrowIfNull(options);
         var orchestrator = new TranslationOrchestrator(new TranslationChannelRunner(
             options.Providers,
+            // Live OCR can change continuously. Batch labels and pace each provider instead
+            // of spending an entire minute's allowance on one animated menu.
+            dispatch: new ProviderDispatchCoordinator(new ProviderDispatchLimits(
+                PerProviderConcurrency: 1, RequestsPerMinute: 20)),
             memory: options.TranslationMemory,
             corrections: options.Corrections));
 
@@ -128,7 +132,13 @@ public static class EngineRuntimeBackendAssembler
                             return ValueTask.CompletedTask;
                         },
                         records,
-                        degradationPolicy: performanceController?.DegradationPolicy),
+                        degradationPolicy: performanceController?.DegradationPolicy,
+                        activity: code => publisher.PublishDiagnostic(new EngineDiagnostic(
+                            code, code, RuntimeDiagnosticSeverity.Information, DateTimeOffset.UtcNow)),
+                        progress: progress => publisher.PublishDiagnostic(new EngineDiagnostic(
+                            "pipeline.translation.progress", "pipeline.translation.progress",
+                            RuntimeDiagnosticSeverity.Information, DateTimeOffset.UtcNow)
+                            { TranslationProgress = progress })),
                     publisher);
                 coordinator = new RuntimeBackendCoordinator(
                     session: session,

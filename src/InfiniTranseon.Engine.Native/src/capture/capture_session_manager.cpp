@@ -13,6 +13,7 @@ struct capture_session_manager::shared_state final {
     struct subscription final {
         capture_source::frame_callback on_frame;
         capture_source::lifecycle_callback on_lifecycle;
+        capture_source::demand_callback needs_frame;
     };
 
     struct source_entry final {
@@ -56,8 +57,9 @@ bool capture_session_manager::attach(
     const physical_source_identity identity,
     const capture_source_descriptor descriptor,
     capture_source::frame_callback on_frame,
-    capture_source::lifecycle_callback on_lifecycle) {
-    if (logical_target_id == 0U || !descriptor_matches(identity, descriptor) || !on_frame)
+    capture_source::lifecycle_callback on_lifecycle,
+    capture_source::demand_callback needs_frame) {
+    if (logical_target_id == 0U || !descriptor_matches(identity, descriptor) || !on_frame || !needs_frame)
         throw std::invalid_argument("invalid logical capture subscription");
 
     std::scoped_lock control_lock(control_gate_);
@@ -75,7 +77,7 @@ bool capture_session_manager::attach(
             }
             existing->second->subscriptions.emplace(
                 logical_target_id,
-                shared_state::subscription{std::move(on_frame), std::move(on_lifecycle)});
+                shared_state::subscription{std::move(on_frame), std::move(on_lifecycle), std::move(needs_frame)});
             state_->logical_sources.emplace(logical_target_id, identity);
             return true;
         }
@@ -89,7 +91,7 @@ bool capture_session_manager::attach(
     entry->source = std::move(source);
     entry->subscriptions.emplace(
         logical_target_id,
-        shared_state::subscription{std::move(on_frame), std::move(on_lifecycle)});
+        shared_state::subscription{std::move(on_frame), std::move(on_lifecycle), std::move(needs_frame)});
     {
         std::scoped_lock state_lock(state_->gate);
         state_->sources.emplace(identity, entry);
@@ -142,6 +144,20 @@ bool capture_session_manager::attach(
                         if (subscription.on_lifecycle) callbacks.push_back(subscription.on_lifecycle);
                 }
                 for (const auto& callback : callbacks) callback(lifecycle);
+            },
+            [weak_state, identity] {
+                const auto state = weak_state.lock();
+                if (!state) return false;
+                std::vector<capture_source::demand_callback> demands;
+                {
+                    std::scoped_lock lock(state->gate);
+                    const auto found = state->sources.find(identity);
+                    if (found == state->sources.end()) return false;
+                    for (const auto& [_, subscription] : found->second->subscriptions)
+                        demands.push_back(subscription.needs_frame);
+                }
+                for (const auto& demand : demands) if (demand()) return true;
+                return false;
             });
     } catch (...) {
         std::scoped_lock state_lock(state_->gate);

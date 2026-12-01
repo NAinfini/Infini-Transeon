@@ -375,6 +375,7 @@
                                 </StackPanel>
                                 <TextBlock
                                     x:Uid="SetupTestTranslationSampleLabel"
+                                    TextWrapping="Wrap"
                                     Style="{StaticResource CaptionTextStyle}" />
                                 <TextBlock
                                     Text="{x:Bind ViewModel.TranslationTestResult, Mode=OneWay}"
@@ -593,6 +594,12 @@
                                         IsChecked="{x:Bind ViewModel.HasReadyRegions, Mode=OneWay}"
                                         IsHitTestVisible="False" />
                                 </Button>
+                                <Button x:Uid="SetupTranslationReviewedButton" Click="OnReadinessItemClick" Tag="1"
+                                        HorizontalContentAlignment="Left" Background="Transparent" BorderThickness="0">
+                                    <CheckBox x:Uid="SetupTranslationReviewed"
+                                              IsChecked="{x:Bind HasText(ViewModel.TranslationTestResult), Mode=OneWay}"
+                                              IsHitTestVisible="False" />
+                                </Button>
                             </StackPanel>
                         </Border>
 
@@ -677,7 +684,7 @@
                     MinWidth="170"
                     Style="{StaticResource AccentButtonStyle}"
                     IsEnabled="{x:Bind ViewModel.CanSave, Mode=OneWay}"
-                    Click="OnSaveAndStartTestClick" />
+                    Click="OnSaveAndStartClick" />
             </StackPanel>
         </Grid>
 

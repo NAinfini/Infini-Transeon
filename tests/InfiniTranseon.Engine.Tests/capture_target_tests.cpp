@@ -13,6 +13,7 @@ struct fake_counts final {
     int stopped{};
     infini::capture::capture_source::frame_callback on_frame;
     infini::capture::capture_source::lifecycle_callback on_lifecycle;
+    infini::capture::capture_source::demand_callback needs_frame;
 };
 
 class fake_capture_source final : public infini::capture::capture_source {
@@ -22,12 +23,13 @@ public:
         std::shared_ptr<fake_counts> counts)
         : descriptor_(descriptor), counts_(std::move(counts)) { ++counts_->created; }
 
-    void start(frame_callback on_frame, lifecycle_callback on_lifecycle) override {
+    void start(frame_callback on_frame, lifecycle_callback on_lifecycle, demand_callback needs_frame) override {
         assert(on_frame);
         on_frame_ = std::move(on_frame);
         on_lifecycle_ = std::move(on_lifecycle);
         counts_->on_frame = on_frame_;
         counts_->on_lifecycle = on_lifecycle_;
+        counts_->needs_frame = std::move(needs_frame);
         running_ = true;
         ++counts_->started;
     }
@@ -54,6 +56,23 @@ private:
 } // namespace
 
 int main() {
+    {
+        infini::capture::capture_copy_admission admission;
+        using namespace std::chrono;
+        const steady_clock::time_point start{};
+        int copies{};
+        for (int frame = 0; frame < 2400; ++frame) {
+            if (admission.try_acquire(start + microseconds{frame * 1000000LL / 240})) {
+                ++copies;
+                admission.complete();
+            }
+        }
+        assert(copies == 100); // Ten seconds at 240 Hz still copies only 100 frames.
+        assert(admission.try_acquire(start + seconds{10}));
+        assert(!admission.try_acquire(start + seconds{20})); // GPU stall cannot build a queue.
+        admission.complete();
+        assert(admission.try_acquire(start + seconds{20}));
+    }
     using namespace infini::capture;
 
     const std::vector<monitor_geometry> monitors{
@@ -113,15 +132,23 @@ int main() {
     int second_lifecycle{};
     int first_frames{};
     int second_frames{};
+    bool first_due = false, second_due = false;
     assert(sessions.attach(501U, shared_monitor, descriptor, [&first_frames](const auto&) { ++first_frames; },
-        [&first_lifecycle](const auto) { ++first_lifecycle; }));
+        [&first_lifecycle](const auto) { ++first_lifecycle; }, [&] { return first_due; }));
     assert(sessions.attach(502U, shared_monitor, descriptor, [&second_frames](const auto&) { ++second_frames; },
-        [&second_lifecycle](const auto) { ++second_lifecycle; }));
+        [&second_lifecycle](const auto) { ++second_lifecycle; }, [&] { return second_due; }));
+    assert(!counts->needs_frame());
+    first_due = true;
+    assert(counts->needs_frame());
+    first_due = false; second_due = true;
+    assert(counts->needs_frame());
+    second_due = false;
+    assert(!counts->needs_frame());
     assert(counts->created == 1);
     assert(counts->started == 1);
     assert(sessions.physical_source_count() == 1U);
     assert(sessions.logical_target_count(shared_monitor) == 2U);
-    assert(!sessions.attach(501U, shared_monitor, descriptor, [](const auto&) {}, {}));
+    assert(!sessions.attach(501U, shared_monitor, descriptor, [](const auto&) {}, {}, [] { return true; }));
     auto wrong_adapter_frame = std::make_shared<captured_frame>();
     wrong_adapter_frame->adapter_luid.LowPart = 10U;
     counts->on_frame(wrong_adapter_frame);

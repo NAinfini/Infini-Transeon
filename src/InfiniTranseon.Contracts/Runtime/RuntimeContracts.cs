@@ -234,7 +234,10 @@ public sealed record TextGeneration(
     IReadOnlyList<TextLine> Lines,
     DateTimeOffset CapturedAtUtc,
     long CapturedAtQpc,
-    long FrameSequence);
+    long FrameSequence)
+{
+    public bool TranslateLinesIndependently { get; init; }
+}
 
 public enum TranslationStage
 {
@@ -281,4 +284,13 @@ public sealed record TranslationOutput(
     string? SupersededReason)
 {
     public bool EstimateOnly { get; init; }
+    public IReadOnlyList<TranslatedSourceLine>? SourceLines { get; init; }
+    public DateTimeOffset? RetryAtUtc { get; init; }
 }
+
+public sealed record TranslatedSourceLine(int SourceIndex, string Text);
+
+public enum TranslationFlowPhase { Scanning, Queued, Translating, CoolingDown, Ready, Failed }
+
+public sealed record RuntimeTranslationProgress(Guid RuntimeEpoch, TargetInstanceId TargetInstanceId,
+    Guid RegionId, TranslationFlowPhase Phase, int TranslatedLines, int TotalLines, DateTimeOffset? RetryAtUtc);

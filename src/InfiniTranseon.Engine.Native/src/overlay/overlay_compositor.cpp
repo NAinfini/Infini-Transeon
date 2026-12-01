@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <map>
 
 namespace infini::overlay {
 namespace {
@@ -23,28 +24,6 @@ using com_ptr = Microsoft::WRL::ComPtr<T>;
 
 [[nodiscard]] D2D1_COLOR_F to_d2d(const color_rgba value) noexcept {
     return {value.red, value.green, value.blue, value.alpha};
-}
-
-// The channel label appears only when the channel has stopped trying and has nothing to show: that
-// is the one case where the user needs to know which channel produced the marker. A line that has
-// its translation draws the translation alone, and a line still waiting on one draws nothing at all
-// rather than covering the words it is about to replace with a placeholder.
-[[nodiscard]] std::wstring display_text(
-    const slot_line& line,
-    const slot_state state,
-    const std::u16string& label) {
-    if (!line.text.empty()) return {line.text.begin(), line.text.end()};
-    const wchar_t* marker{};
-    switch (state) {
-    case slot_state::timeout: marker = L"\u23f1"; break;
-    case slot_state::failure: marker = L"\u00d7"; break;
-    case slot_state::cancelled: marker = L"\u2014"; break;
-    default: return {};
-    }
-    std::wstring result(label.begin(), label.end());
-    if (!result.empty()) result.append(L"  ");
-    result.append(marker);
-    return result;
 }
 
 } // namespace
@@ -95,13 +74,19 @@ compositor_error overlay_compositor::initialize(
     impl_->window = overlay_window;
     impl_->width = width;
     impl_->height = height;
-    impl_->d3d_device = device;
-
     com_ptr<IDXGIDevice> dxgi_device;
     if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi_device))))
         return compositor_error::device_creation_failed;
     com_ptr<IDXGIAdapter> adapter;
     if (FAILED(dxgi_device->GetAdapter(&adapter))) return compositor_error::device_creation_failed;
+    // Capture submits and maps textures on its own thread. Rendering must not use that
+    // device's immediate context concurrently; overlay backgrounds arrive as CPU pixels.
+    if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0U, D3D11_SDK_VERSION,
+            &impl_->d3d_device, nullptr, nullptr)))
+        return compositor_error::device_creation_failed;
+    dxgi_device.Reset();
+    if (FAILED(impl_->d3d_device.As(&dxgi_device))) return compositor_error::device_creation_failed;
     com_ptr<IDXGIFactory2> factory;
     if (FAILED(adapter->GetParent(IID_PPV_ARGS(&factory))))
         return compositor_error::device_creation_failed;
@@ -117,7 +102,7 @@ compositor_error overlay_compositor::initialize(
     description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
     description.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
     if (FAILED(factory->CreateSwapChainForComposition(
-            device, &description, nullptr, &impl_->swap_chain)))
+            impl_->d3d_device.Get(), &description, nullptr, &impl_->swap_chain)))
         return compositor_error::composition_creation_failed;
 
     if (FAILED(DCompositionCreateDevice(dxgi_device.Get(), IID_PPV_ARGS(&impl_->composition_device))) ||
@@ -175,9 +160,18 @@ compositor_error overlay_compositor::render(
     if (!impl_->d2d_context || dpi_scale <= 0.0F ||
         !std::isfinite(refinement_progress) || refinement_progress < 0.0F ||
         refinement_progress > 1.0F) return compositor_error::invalid_argument;
+    // All capture and layout coordinates are physical pixels.
+    impl_->d2d_context->SetDpi(96.0F, 96.0F);
+    impl_->d2d_context->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     impl_->d2d_context->BeginDraw();
     impl_->d2d_context->Clear(D2D1_COLOR_F{0.0F, 0.0F, 0.0F, 0.0F});
     for (const region& region : state.regions) {
+        const auto* previous_region = static_cast<const infini::overlay::region*>(nullptr);
+        if (previous != nullptr) {
+            const auto iterator = std::ranges::find_if(previous->regions,
+                [&region](const infini::overlay::region& value) { return value.id == region.id; });
+            if (iterator != previous->regions.end()) previous_region = &*iterator;
+        }
         const color_rgba sampled_background = region.background_pixels
             ? region.background_pixels->average
             : region.style.background_color;
@@ -192,6 +186,43 @@ compositor_error overlay_compositor::render(
             display.y,
             display.x + display.width,
             display.y + display.height);
+        // One union mask prevents overlapping line backgrounds from accumulating opacity. Measure
+        // real glyph layout so a merged paragraph does not blur its entire allocated capture band.
+        std::vector<com_ptr<ID2D1RectangleGeometry>> masks;
+        std::map<const slot*, std::vector<line_layout>> layouts;
+        const auto add_masks = [&](const slot& item) -> bool {
+            auto& layout = layouts[&item];
+            layout = layout_slot_lines(region, item, impl_->write_factory.Get(), dpi_scale);
+            if (layout.size() != item.lines.size()) return false;
+            for (std::size_t index{}; index < layout.size(); ++index) {
+                const auto& line = item.lines[index];
+                if (line.text.find_first_not_of(u" \t\r\n") == std::u16string::npos) continue;
+                const auto& placed = layout[index];
+                const rect_f bounds = text_background_bounds(region, line, placed,
+                    placed.ink_bounds, dpi_scale);
+                if (bounds.width <= 0.0F || bounds.height <= 0.0F) continue;
+                com_ptr<ID2D1RectangleGeometry> mask;
+                if (FAILED(impl_->d2d_factory->CreateRectangleGeometry(D2D1::RectF(
+                        bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height),
+                        &mask))) return false;
+                masks.push_back(std::move(mask));
+            }
+            return true;
+        };
+        for (const slot& item : region.ordered_slots)
+            if (!add_masks(item)) return compositor_error::drawing_failed;
+        if (previous_region != nullptr && refinement_progress < 1.0F)
+            for (const slot& item : previous_region->ordered_slots)
+                if (!add_masks(item)) return compositor_error::drawing_failed;
+        if (masks.empty()) continue;
+        std::vector<ID2D1Geometry*> mask_pointers;
+        for (const auto& mask : masks) mask_pointers.push_back(mask.Get());
+        com_ptr<ID2D1GeometryGroup> background_mask;
+        if (FAILED(impl_->d2d_factory->CreateGeometryGroup(D2D1_FILL_MODE_WINDING,
+                mask_pointers.data(), static_cast<UINT32>(mask_pointers.size()), &background_mask)))
+            return compositor_error::drawing_failed;
+        impl_->d2d_context->PushLayer(D2D1::LayerParameters(region_bounds,
+            background_mask.Get(), D2D1_ANTIALIAS_MODE_ALIASED), nullptr);
         if (region.background_pixels) {
             const background_frame& pixels = *region.background_pixels;
             const D2D1_BITMAP_PROPERTIES properties = D2D1::BitmapProperties(
@@ -221,34 +252,15 @@ compositor_error overlay_compositor::render(
                 return compositor_error::drawing_failed;
             impl_->d2d_context->FillRectangle(region_bounds, background_brush.Get());
         }
-        const auto* previous_region =
-            static_cast<const infini::overlay::region*>(nullptr);
-        if (previous != nullptr) {
-            const auto iterator = std::ranges::find_if(
-                previous->regions,
-                [&region](const infini::overlay::region& value) {
-                    return value.id == region.id;
-                });
-            if (iterator != previous->regions.end()) previous_region = &*iterator;
-        }
-        const DWRITE_TEXT_ALIGNMENT alignment =
-            region.style.alignment == text_alignment::center
-                ? DWRITE_TEXT_ALIGNMENT_CENTER
-                : region.style.alignment == text_alignment::right
-                    ? DWRITE_TEXT_ALIGNMENT_TRAILING
-                    : DWRITE_TEXT_ALIGNMENT_LEADING;
-        const float padding = region.style.padding * dpi_scale;
+        impl_->d2d_context->PopLayer();
         for (const slot& current : region.ordered_slots) {
             const auto draw_slot = [&](const slot& value, const float opacity) -> bool {
                 if (opacity <= 0.0F) return true;
-                const std::vector<line_layout> layout =
-                    layout_slot_lines(region, value, dpi_scale);
+                const auto& layout = layouts.at(&value);
                 if (layout.size() != value.lines.size()) return true;
-                color_rgba text_color = treatment.text;
-                text_color.alpha *= opacity;
                 com_ptr<ID2D1SolidColorBrush> text_brush;
                 if (FAILED(impl_->d2d_context->CreateSolidColorBrush(
-                        to_d2d(text_color), &text_brush))) return false;
+                        to_d2d(treatment.text), &text_brush))) return false;
                 com_ptr<ID2D1SolidColorBrush> outline_brush;
                 if (region.style.outline_width > 0.0F) {
                     color_rgba outline_color = region.style.outline_color;
@@ -257,52 +269,26 @@ compositor_error overlay_compositor::render(
                             to_d2d(outline_color), &outline_brush))) return false;
                 }
                 for (std::size_t index = 0; index < layout.size(); ++index) {
-                    const std::wstring text =
-                        display_text(value.lines[index], value.state, value.label);
-                    if (text.empty()) continue;
+                    if (value.lines[index].text.empty()) continue;
                     const line_layout& placed = layout[index];
-                    const D2D1_RECT_F bounds = D2D1::RectF(
-                        placed.bounds.x + padding,
-                        placed.bounds.y,
-                        placed.bounds.x + placed.bounds.width - padding,
-                        placed.bounds.y + placed.bounds.height);
-                    com_ptr<IDWriteTextFormat> format;
-                    if (FAILED(impl_->write_factory->CreateTextFormat(
-                            L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-                            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                            placed.font_size, L"", &format))) return false;
-                    static_cast<void>(format->SetTextAlignment(alignment));
-                    static_cast<void>(
-                        format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER));
-                    static_cast<void>(format->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP));
-                    com_ptr<IDWriteInlineObject> trimming_sign;
-                    if (placed.overflow && region.style.no_scroll_overflow) {
-                        const DWRITE_TRIMMING trimming{
-                            DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0U, 0U};
-                        if (SUCCEEDED(impl_->write_factory->CreateEllipsisTrimmingSign(
-                                format.Get(), &trimming_sign)))
-                            static_cast<void>(format->SetTrimming(&trimming, trimming_sign.Get()));
-                    }
-                    if (outline_brush) {
-                        const float outline = region.style.outline_width * dpi_scale;
+                    color_rgba text_color = value.lines[index].source_color.value_or(treatment.text);
+                    text_color.alpha *= opacity;
+                    text_brush->SetColor(to_d2d(text_color));
+                    if (outline_brush && placed.outline_width > 0.0F) {
+                        const float outline = placed.outline_width;
                         for (const D2D1_POINT_2F offset : {
                                 D2D1::Point2F(-outline, 0.0F),
                                 D2D1::Point2F(outline, 0.0F),
                                 D2D1::Point2F(0.0F, -outline),
                                 D2D1::Point2F(0.0F, outline)}) {
-                            const D2D1_RECT_F outline_bounds = D2D1::RectF(
-                                bounds.left + offset.x, bounds.top + offset.y,
-                                bounds.right + offset.x, bounds.bottom + offset.y);
-                            impl_->d2d_context->DrawText(
-                                text.c_str(), static_cast<UINT32>(text.size()), format.Get(),
-                                outline_bounds, outline_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                DWRITE_MEASURING_MODE_NATURAL);
+                            impl_->d2d_context->DrawTextLayout(
+                                D2D1::Point2F(placed.origin.x + offset.x, placed.origin.y + offset.y),
+                                placed.text.Get(), outline_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
                         }
                     }
-                    impl_->d2d_context->DrawText(
-                        text.c_str(), static_cast<UINT32>(text.size()), format.Get(), bounds,
-                        text_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL);
+                    impl_->d2d_context->DrawTextLayout(
+                        D2D1::Point2F(placed.origin.x, placed.origin.y), placed.text.Get(),
+                        text_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
                 }
                 return true;
             };

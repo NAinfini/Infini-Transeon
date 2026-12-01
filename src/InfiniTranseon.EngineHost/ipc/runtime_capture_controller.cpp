@@ -392,6 +392,7 @@ struct RuntimeCaptureController::Implementation final
             OcrExecutionIdentity token;
             AdapterBinding binding;
             bool forced{};
+            std::chrono::milliseconds interval{};
         };
 
         mutable std::mutex gate;
@@ -416,6 +417,7 @@ struct RuntimeCaptureController::Implementation final
         bool processing_supported{};
         std::optional<capture::pixel_rect> target_crop;
         std::shared_ptr<capture::captured_frame> latest_frame;
+        bool processing_busy{};
         std::shared_ptr<capture::captured_frame> reserved_manual_frame;
         bool manual_reserved{};
         bool manual_requested{};
@@ -438,6 +440,8 @@ struct RuntimeCaptureController::Implementation final
               worker([this](std::shared_ptr<capture::captured_frame> frame)
             {
                 process(std::move(frame));
+                std::scoped_lock lock(gate);
+                processing_busy = false;
             })
         {
             if (!worker.start())
@@ -494,8 +498,32 @@ struct RuntimeCaptureController::Implementation final
             {
                 std::scoped_lock lock(gate);
                 latest_frame = frame;
+                if (processing_busy) return;
+                processing_busy = true;
             }
             static_cast<void>(worker.submit(std::move(frame)));
+        }
+
+        [[nodiscard]] bool needs_frame() const noexcept
+        {
+            const auto now = std::chrono::steady_clock::now();
+            std::scoped_lock lock(gate);
+            if (processing_busy) return false;
+            if (!latest_frame) return true; // One initial snapshot also enables manual capture.
+            if (!configuration || !processing_supported) return false;
+            if (manual_requested) return true;
+            for (const auto& region : configuration->regions)
+            {
+                if (region.area_mode == 2U && !configuration->scan_remaining_area) continue;
+                const auto policy = policy_actions.find(region.region_id);
+                const auto actions = policy == policy_actions.end() ? 0U : policy->second;
+                if ((actions & 1U) || ((actions & (1U << 3U)) && region.area_mode == 2U)) continue;
+                const auto due = next_due.find(region.region_id);
+                const auto state = ocr_regions.find(region.region_id);
+                if ((due == next_due.end() || due->second <= now) &&
+                    (state == ocr_regions.end() || state->second.outstanding_until <= now)) return true;
+            }
+            return false;
         }
 
         [[nodiscard]] std::size_t manual_region_count() const noexcept
@@ -570,6 +598,7 @@ struct RuntimeCaptureController::Implementation final
                 if (!manual_reserved || !reserved_manual_frame) return;
                 manual_reserved = false;
                 manual_requested = true;
+                processing_busy = true;
                 frame = std::move(reserved_manual_frame);
             }
 
@@ -582,6 +611,7 @@ struct RuntimeCaptureController::Implementation final
             {
                 std::scoped_lock lock(gate);
                 manual_requested = false;
+                processing_busy = false;
                 ++processing_failures;
             }
         }
@@ -694,32 +724,36 @@ struct RuntimeCaptureController::Implementation final
                 region.region_id, frame, confirmed_clean));
         }
 
-        [[nodiscard]] std::shared_ptr<const overlay::background_frame> background_for(
+        struct BackgroundSource {
+            std::shared_ptr<const overlay::background_frame> frame;
+            overlay::rect_f extent;
+        };
+
+        [[nodiscard]] BackgroundSource background_for(
             const target_key& region_id,
-            const overlay::rect_f bounds,
             const bool require_clean,
             const std::uint32_t target_width,
             const std::uint32_t target_height) noexcept
         {
             std::shared_ptr<const overlay::background_frame> frame;
-            bool crop_from_target{};
+            overlay::rect_f extent{0.0F, 0.0F, static_cast<float>(target_width), static_cast<float>(target_height)};
             {
                 std::scoped_lock lock(gate);
                 frame = background_cache.snapshot(region_id, require_clean);
+                if (frame && configuration)
+                    for (const auto& configured : configuration->regions)
+                        if (configured.region_id == region_id && configured.area_mode == 0U)
+                            extent = {static_cast<float>(configured.x * target_width),
+                                static_cast<float>(configured.y * target_height),
+                                static_cast<float>(configured.width * target_width),
+                                static_cast<float>(configured.height * target_height)};
                 if (!frame && non_user_background_key.has_value())
                 {
                     frame = background_cache.snapshot(
                         *non_user_background_key, require_clean);
-                    crop_from_target = frame != nullptr;
                 }
             }
-            if (!crop_from_target) return frame;
-            return overlay::crop_background_frame(
-                *frame,
-                bounds,
-                {0.0F, 0.0F, static_cast<float>(target_width),
-                    static_cast<float>(target_height)},
-                background_cache_bytes);
+            return {std::move(frame), extent};
         }
 
         [[nodiscard]] bool should_process_signature(
@@ -862,16 +896,15 @@ struct RuntimeCaptureController::Implementation final
                         forced_manual, policy_suppressed, true, false))
                         continue;
                     bool cadence_due = true;
+                    std::uint64_t interval = region.recognition_interval_milliseconds;
+                    if ((actions & (1U << 1U)) != 0U ||
+                        ((actions & (1U << 2U)) != 0U && region.area_mode == 2U))
+                        interval = (std::min<std::uint64_t>)(interval * 2U, 3'600'000U);
                     if (!forced_manual)
                     {
                         auto [due, inserted] = next_due.try_emplace(region.region_id, now);
                         cadence_due = inserted || due->second <= now;
                         if (!cadence_due) continue;
-                        std::uint64_t interval = region.recognition_interval_milliseconds;
-                        if (((actions & (1U << 1U)) != 0U && region.priority >= 2U) ||
-                            ((actions & (1U << 2U)) != 0U && region.area_mode == 2U))
-                            interval = (std::min<std::uint64_t>)(
-                                interval * 2U, 3'600'000U);
                         due->second = now + std::chrono::milliseconds(interval);
                     }
                     OcrRegionState& region_state = ocr_regions[region.region_id];
@@ -914,7 +947,7 @@ struct RuntimeCaptureController::Implementation final
                     region_state.ocr_run_id = *run_id;
                     token.attempt = 1U;
                     token.result_sequence = 1U;
-                    scheduled.push_back({region, token, binding->second, forced_manual});
+                    scheduled.push_back({region, token, binding->second, forced_manual, std::chrono::milliseconds(interval)});
                 }
             }
             for (ScheduledOcrRegion& work : scheduled)
@@ -1176,6 +1209,19 @@ struct RuntimeCaptureController::Implementation final
                 }
                 commit_signature(work.region.region_id, work.token, std::move(signature));
             }
+            if (!scheduled.empty())
+            {
+                std::scoped_lock lock(gate);
+                if (configuration == active_configuration)
+                    for (const auto& work : scheduled)
+                    {
+                        // The same deadline controls source demand and OCR admission. Long jobs
+                        // cannot immediately consume another frame; measured overload policy still
+                        // controls the configured cadence, without a second wall-time multiplier.
+                        auto& due = next_due[work.region.region_id];
+                        due = (std::max)(due, std::chrono::steady_clock::now() + work.interval);
+                    }
+            }
         }
 
         [[nodiscard]] bool accept(
@@ -1392,7 +1438,7 @@ struct RuntimeCaptureController::Implementation final
             [this, status](const capture::capture_lifecycle lifecycle) noexcept
             {
                 notify(status, lifecycle_state(lifecycle));
-            });
+            }, [processing_state] { return processing_state->needs_frame(); });
         if (!attached) return false;
         std::uint32_t expected_state = state_available;
         static_cast<void>(status->state.compare_exchange_strong(
@@ -1650,30 +1696,28 @@ struct RuntimeCaptureController::Implementation final
                 region.style.background == overlay::background_mode::automatic_contrast ||
                 (region.style.background == overlay::background_mode::translucent &&
                     region.style.blur_radius > 0.0F);
-            if (!captured_background_required) continue;
-            region.background_pixels = value.processing_state->background_for(
+            const auto original = value.processing_state->background_for(
                 region.id,
-                region.bounds,
-                temporal,
+                false,
                 value.status->pixel_width.load(),
                 value.status->pixel_height.load());
-            if (!region.background_pixels)
+            if (original.frame)
+                for (auto& slot : region.ordered_slots)
+                    for (auto& line : slot.lines)
+                        line.source_color = overlay::sample_text_color(*original.frame, original.extent, line.bounds);
+            if (!captured_background_required) continue;
+            const auto background = temporal ? value.processing_state->background_for(
+                region.id, true, value.status->pixel_width.load(), value.status->pixel_height.load()) : original;
+            if (!background.frame)
                 return {false, status_background_unavailable,
-                    temporal
-                        ? "overlay.temporalBackgroundUnavailable"
-                        : "overlay.capturedBackgroundUnavailable"};
-            if (!temporal && region.style.blur_radius > 0.0F)
-            {
-                const auto blurred = value.processing_state->background_blurs.get(
-                    region.background_pixels,
-                    static_cast<std::uint32_t>((std::clamp)(
-                        std::lround(region.style.blur_radius), 0L, 64L)),
-                    ProcessingState::background_frame_bytes);
-                if (!blurred)
-                    return {false, status_background_unavailable,
-                        "overlay.backgroundBlurFailed"};
-                region.background_pixels = blurred;
-            }
+                    temporal ? "overlay.temporalBackgroundUnavailable" : "overlay.capturedBackgroundUnavailable"};
+            const auto radius = (region.style.background == overlay::background_mode::translucent ||
+                    region.style.background == overlay::background_mode::automatic_contrast)
+                ? static_cast<std::uint32_t>((std::clamp)(std::lround(region.style.blur_radius), 0L, 64L)) : 0U;
+            region.background_pixels = value.processing_state->background_blurs.get(background.frame,
+                radius, ProcessingState::background_frame_bytes, background.extent, region.bounds);
+            if (!region.background_pixels)
+                return {false, status_background_unavailable, "overlay.backgroundBlurFailed"};
         }
 
         if (!value.overlay_runtime)

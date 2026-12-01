@@ -75,6 +75,8 @@ overlay_window_error overlay_window::create(const RECT bounds) noexcept {
 overlay_window_error overlay_window::set_bounds(const RECT bounds) noexcept {
     if (!on_owner_thread()) return overlay_window_error::wrong_thread;
     if (window_ == nullptr) return overlay_window_error::window_creation_failed;
+    RECT current{};
+    if (GetWindowRect(window_, &current) && EqualRect(&current, &bounds)) return overlay_window_error::none;
     return SetWindowPos(
         window_, HWND_TOPMOST, bounds.left, bounds.top,
         bounds.right - bounds.left, bounds.bottom - bounds.top,
@@ -86,6 +88,7 @@ overlay_window_error overlay_window::set_bounds(const RECT bounds) noexcept {
 overlay_window_error overlay_window::set_visible(const bool visible) noexcept {
     if (!on_owner_thread()) return overlay_window_error::wrong_thread;
     if (window_ == nullptr) return overlay_window_error::window_creation_failed;
+    if ((IsWindowVisible(window_) != FALSE) == visible) return overlay_window_error::none;
     ShowWindow(window_, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
     return overlay_window_error::none;
 }

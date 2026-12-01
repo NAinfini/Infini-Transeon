@@ -7,6 +7,73 @@ namespace InfiniTranseon.Core.Tests.Translation;
 
 public sealed class TranslationOrchestratorTests
 {
+    [Theory]
+    [InlineData(0, 60)]
+    [InlineData(120, 120)]
+    public async Task RateLimitBlocksNewBatchesAndRetriesUntilProviderCooldownExpires(int retryAfter, int cooldown)
+    {
+        int calls = 0;
+        var clock = new AdjustableClock();
+        using var providers = new OnlineProviderService(new ProviderRegistry([
+            new ProviderRegistration(ProviderDescriptor.Online("primary", ProviderKind.Translation),
+                () => new ScriptProvider(_ => ++calls == 1
+                    ? [new ProviderWireFailure("provider.http429", true) { RetryAfter = TimeSpan.FromSeconds(retryAfter) }]
+                    : Success("译文")))]), new ProviderServiceLimits(), clock);
+        var retry = new RecordingRetryPolicy();
+        var runner = new TranslationChannelRunner(providers, retryPolicy: retry);
+        var channel = CreateChannel("primary", 0);
+        for (int i = 0; i < 20; i++)
+        {
+            var output = await CollectAsync(runner.RunAsync(CreateSource(), channel, CreateOptions(), TestContext.Current.CancellationToken));
+            Assert.Equal("provider.http429", Assert.Single(output).TerminalErrorCode);
+        }
+        Assert.Equal(1, calls);
+        Assert.Empty(retry.FailedAttempts);
+        clock.Now += TimeSpan.FromSeconds(cooldown - 1);
+        await CollectAsync(runner.RunAsync(CreateSource(), channel, CreateOptions(), TestContext.Current.CancellationToken));
+        Assert.Equal(1, calls);
+        clock.Now += TimeSpan.FromSeconds(1);
+        var resumed = await CollectAsync(runner.RunAsync(CreateSource(), channel, CreateOptions(), TestContext.Current.CancellationToken));
+        Assert.Equal(2, calls);
+        Assert.True(resumed[^1].StreamCompleted);
+    }
+
+    private sealed class AdjustableClock : TimeProvider
+    {
+        public DateTimeOffset Now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IdentifiedStreamPublishesCompleteItemsBeforeFinishAndWithdrawsDuplicateIds(bool duplicate)
+    {
+        const string first = "```json\n{\"translations\":[{\"id\":1,\"text\":\"退出\"}";
+        string remainder = duplicate
+            ? ",{\"id\":1,\"text\":\"矛盾\"},{\"id\":0,\"text\":\"开始\"}]}\n```"
+            : ",{\"id\":0,\"text\":\"开始\"}]}\n```";
+        ProviderWireEvent[] events = [
+            .. (first + remainder).Select((character, index) => new ProviderDelta(index + 1, character.ToString())),
+            new ProviderDone(first.Length + remainder.Length, ProviderUsage.None)];
+        using var providers = new OnlineProviderService(new ProviderRegistry([
+            new ProviderRegistration(ProviderDescriptor.Online("llm", ProviderKind.LargeLanguageModel),
+                () => new ScriptProvider(_ => events))]), new ProviderServiceLimits());
+        var runner = new TranslationChannelRunner(providers);
+        var outputs = await CollectAsync(runner.RunAsync(CreateSource() with
+        {
+            SourceText = "Start\nQuit", TranslateLinesIndependently = true,
+        }, CreateChannel("llm", 0), CreateOptions(), TestContext.Current.CancellationToken));
+
+        Assert.Equal("退出", outputs[0].Text);
+        Assert.False(outputs[0].StreamCompleted);
+        Assert.Equal(1, Assert.Single(outputs[0].SourceLines!).SourceIndex);
+        Assert.Equal(duplicate ? "开始" : "开始\n退出", outputs[^1].Text);
+        Assert.Equal(!duplicate, outputs[^1].StreamCompleted);
+        Assert.Equal(duplicate ? "provider.translation.incompleteBatch" : null, outputs[^1].TerminalErrorCode);
+        if (duplicate) Assert.Contains(outputs, output => output.SourceLines is { Count: 0 });
+    }
+
     [Fact]
     public async Task ThreeChannelsRunIndependentlyIntoFixedSlotsWithoutWinnerSelection()
     {
@@ -40,7 +107,7 @@ public sealed class TranslationOrchestratorTests
             ["primary"] = _ =>
             {
                 primaryCalls++;
-                return [new ProviderWireFailure("provider.http429", true)];
+                return [new ProviderWireFailure("provider.http5xx", true)];
             },
             ["fallback"] = _ => Success("基础译文"),
             ["refine"] = request =>

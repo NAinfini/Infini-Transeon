@@ -55,6 +55,7 @@ struct color_rgba final {
     float green{};
     float blue{};
     float alpha{1.0F};
+    [[nodiscard]] friend bool operator==(const color_rgba&, const color_rgba&) = default;
 };
 
 struct background_frame final {
@@ -73,6 +74,7 @@ struct slot_line final {
     std::u16string text;
     rect_f bounds{};
     std::uint32_t source_line_count{1U};
+    std::optional<color_rgba> source_color;
 
     [[nodiscard]] friend bool operator==(const slot_line&, const slot_line&) = default;
 };

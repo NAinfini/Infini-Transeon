@@ -1,7 +1,5 @@
 using System.Collections.Concurrent;
-using System.Buffers.Binary;
 using System.Diagnostics;
-using System.Security.Cryptography;
 using InfiniTranseon.Contracts.Runtime;
 using InfiniTranseon.Core.Ocr;
 using InfiniTranseon.Core.Profiles;
@@ -168,13 +166,18 @@ public sealed class RuntimeTranslationPipeline :
 {
     private readonly record struct ExecutionKey(Guid TargetInstanceId, Guid RegionId);
 
-    private sealed class ActiveExecution(CancellationTokenSource cancellation)
+    private sealed class ActiveExecution(CancellationTokenSource cancellation, TextGeneration generation)
     {
         public CancellationTokenSource Cancellation { get; } = cancellation;
         public Task Task { get; set; } = Task.CompletedTask;
+        public Task Completion { get; set; } = Task.CompletedTask;
+        public TextGeneration Generation { get; set; } = generation;
+        public TextGeneration? Pending { get; set; }
+        public DateTimeOffset? RetryAtUtc { get; set; }
     }
 
     private readonly object _gate = new();
+    private readonly SemaphoreSlim _overlayWrites = new(1, 1);
     private readonly TranslationOrchestrator _orchestrator;
     private readonly IRuntimeOverlaySink _overlay;
     private readonly OcrTextGenerationGate _textGate;
@@ -182,11 +185,15 @@ public sealed class RuntimeTranslationPipeline :
     private readonly IRuntimeTranslationRecordSink? _records;
     private readonly ITranslationDegradationPolicy? _degradationPolicy;
     private readonly TimeProvider _timeProvider;
+    private readonly Action<string>? _activity;
+    private readonly Action<RuntimeTranslationProgress>? _progress;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Dictionary<Guid, RuntimeTranslationTarget> _targets = [];
     private readonly Dictionary<Guid, OverlayStateCoordinator> _overlays = [];
     private readonly Dictionary<ExecutionKey, ActiveExecution> _executions = [];
+    private readonly HashSet<ActiveExecution> _workers = [];
     private readonly Dictionary<ExecutionKey, OcrResultSnapshot> _visibleOcr = [];
+    private readonly Dictionary<ExecutionKey, IncrementalTranslationRegion> _incremental = [];
     private readonly HashSet<Guid> _pausedTargets = [];
     private readonly ConcurrentQueue<Exception> _observerFailures = new();
     private readonly RuntimeTranslationContextLedger _contextLedger = new();
@@ -199,7 +206,9 @@ public sealed class RuntimeTranslationPipeline :
         Func<RuntimePipelineFailure, CancellationToken, ValueTask> failure,
         IRuntimeTranslationRecordSink? records = null,
         TimeProvider? timeProvider = null,
-        ITranslationDegradationPolicy? degradationPolicy = null)
+        ITranslationDegradationPolicy? degradationPolicy = null,
+        Action<string>? activity = null,
+        Action<RuntimeTranslationProgress>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(overlay);
@@ -212,6 +221,8 @@ public sealed class RuntimeTranslationPipeline :
         _records = records;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _degradationPolicy = degradationPolicy;
+        _activity = activity;
+        _progress = progress;
     }
 
     public void Register(RuntimeTranslationTarget target)
@@ -268,6 +279,12 @@ public sealed class RuntimeTranslationPipeline :
                 }
             }
             cancelled = active.ToArray();
+            foreach (ExecutionKey key in _incremental.Keys.Where(key =>
+                         key.TargetInstanceId == target.TargetInstanceId.Value).ToArray())
+                _incremental.Remove(key);
+            foreach (var region in coordinator.Snapshot().Regions)
+                _progress?.Invoke(new(target.RuntimeEpoch, target.TargetInstanceId, region.RegionId,
+                    TranslationFlowPhase.Scanning, 0, 0, null));
             _targets[target.TargetInstanceId.Value] = target;
             _textGate.Clear(target.TargetInstanceId);
         }
@@ -285,7 +302,7 @@ public sealed class RuntimeTranslationPipeline :
         }
 
         if (coordinator.Clear(out OverlayDesiredState? cleared))
-            await _overlay.ApplyAsync(cleared!, cancellationToken).ConfigureAwait(false);
+            await ApplyOverlayAsync(cleared!, cancellationToken).ConfigureAwait(false);
     }
 
     public void Unregister(TargetInstanceId targetInstanceId)
@@ -297,10 +314,14 @@ public sealed class RuntimeTranslationPipeline :
         {
             if (!_targets.Remove(targetInstanceId.Value, out RuntimeTranslationTarget? removed)) return;
             _overlays.Remove(targetInstanceId.Value);
+            _textGate.Clear(targetInstanceId);
             _pausedTargets.Remove(targetInstanceId.Value);
             foreach (ExecutionKey key in _visibleOcr.Keys
                          .Where(key => key.TargetInstanceId == targetInstanceId.Value).ToArray())
+            {
                 _visibleOcr.Remove(key);
+                _incremental.Remove(key);
+            }
             ExecutionKey[] keys = _executions.Keys
                 .Where(key => key.TargetInstanceId == targetInstanceId.Value)
                 .ToArray();
@@ -348,7 +369,7 @@ public sealed class RuntimeTranslationPipeline :
             snapshots = replay.ToArray();
         }
         foreach (OcrResultSnapshot snapshot in snapshots)
-            await EnqueueCoreAsync(snapshot, cancellationToken, reconcileRemainingArea: false)
+            await EnqueueCoreAsync(snapshot, cancellationToken)
                 .ConfigureAwait(false);
         return new RuntimeVisibleReplayResult(targets.Length - waiting, waiting);
     }
@@ -395,6 +416,7 @@ public sealed class RuntimeTranslationPipeline :
             else
             {
                 _pausedTargets.ExceptWith(targetIds);
+                foreach (var id in targets) _textGate.Clear(id);
             }
         }
 
@@ -419,12 +441,11 @@ public sealed class RuntimeTranslationPipeline :
     public ValueTask EnqueueAsync(
         OcrResultSnapshot result,
         CancellationToken cancellationToken) =>
-        EnqueueCoreAsync(result, cancellationToken, reconcileRemainingArea: true);
+        EnqueueCoreAsync(result, cancellationToken);
 
     private async ValueTask EnqueueCoreAsync(
         OcrResultSnapshot result,
-        CancellationToken cancellationToken,
-        bool reconcileRemainingArea)
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(result);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -473,6 +494,12 @@ public sealed class RuntimeTranslationPipeline :
             return;
         }
         if (!region.Enabled) return;
+        if (result.TerminalErrorCode is string ocrError)
+        {
+            await ReportAsync(ocrError, source, new OcrTextGenerationException(ocrError),
+                cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
         if (source.Area.Kind == CaptureAreaKind.RemainingArea)
         {
@@ -481,52 +508,6 @@ public sealed class RuntimeTranslationPipeline :
                     explicitRegion.Enabled && OverlapFraction(
                         line.Bounds, explicitRegion.Bounds) >= 0.5)).ToArray();
             result = result with { Lines = Array.AsReadOnly(filtered) };
-            TextLine[] ordered = filtered
-                .OrderBy(line => line.Bounds.Y)
-                .ThenBy(line => line.Bounds.X)
-                .ToArray();
-            if (reconcileRemainingArea)
-            {
-                Guid[] retainedRegionIds = ordered.Length > 1
-                    ? ordered.Select(line => DeriveAutomaticTrack(source, line).Value).ToArray()
-                    : ordered.Length == 1
-                        ? [source.TextTrackId.Value]
-                        : [];
-                await ReconcileAutomaticOverlaysAsync(
-                    target,
-                    coordinator,
-                    source,
-                    retainedRegionIds.ToHashSet(),
-                    cancellationToken).ConfigureAwait(false);
-            }
-            if (filtered.Length > 1)
-            {
-                for (int index = 0; index < ordered.Length; index++)
-                {
-                    TextTrackId track = DeriveAutomaticTrack(source, ordered[index]);
-                    var childSource = new SourceGenerationToken(
-                        source.RuntimeEpoch,
-                        source.TargetInstanceId,
-                        source.Area,
-                        track,
-                        source.SourceGeneration,
-                        source.ProfileRevision);
-                    var childExecution = new OcrExecutionToken(
-                        childSource,
-                        result.ExecutionToken.OcrRunId,
-                        result.ExecutionToken.Attempt,
-                        result.ExecutionToken.ResultSequence);
-                    await EnqueueCoreAsync(
-                        result with
-                        {
-                            ExecutionToken = childExecution,
-                            Lines = Array.AsReadOnly([ordered[index]]),
-                        },
-                        cancellationToken,
-                        reconcileRemainingArea: false).ConfigureAwait(false);
-                }
-                return;
-            }
         }
 
         TextGeneration? generation;
@@ -589,19 +570,60 @@ public sealed class RuntimeTranslationPipeline :
             ? region.RegionId
             : source.TextTrackId.Value;
         var key = new ExecutionKey(target.TargetInstanceId.Value, displayRegionId);
-        ActiveExecution execution;
+        OverlayDesiredState? retained = null;
         lock (_gate)
         {
-            if (_executions.Remove(key, out ActiveExecution? previous))
-                previous.Cancellation.Cancel();
-            var linked = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
-            execution = new ActiveExecution(linked);
-            execution.Task = RunDeferredAsync(
-                key, execution, target, region, coordinator, generation, channels);
-            _executions.Add(key, execution);
+            if (!_targets.TryGetValue(key.TargetInstanceId, out var current) ||
+                current.ProfileRevision != target.ProfileRevision || _pausedTargets.Contains(key.TargetInstanceId)) return;
             _visibleOcr[key] = result;
+            // Preserve-lines is the independent-label mode. Paragraph/multi-channel modes
+            // retain their whole-text semantics and their normal slot layout.
+            bool incremental = region.LineBreakMode == LineBreakMode.PreserveLines && channels.Count == 1;
+            bool sourceChanged = true;
+            if (incremental)
+            {
+                if (!_incremental.TryGetValue(key, out var content))
+                    _incremental[key] = content = new IncrementalTranslationRegion(generation, channels[0].Cache.MemoryEnabled);
+                else
+                    sourceChanged = content.Latest.SourceText != generation.SourceText;
+                content.Update(generation, result.ExecutionToken.IsManual);
+                retained = content.Present(coordinator, displayRegionId, target, region, channels);
+                PublishProgress(content, displayRegionId, _executions.ContainsKey(key), channels);
+                if (!_executions.ContainsKey(key) && content.NextWorkAt(channels, _timeProvider.GetUtcNow()) is not null)
+                    sourceChanged = true;
+            }
+            if (sourceChanged || result.ExecutionToken.IsManual)
+            {
+                if (_executions.TryGetValue(key, out ActiveExecution? previous) && incremental &&
+                    !result.ExecutionToken.IsManual && _incremental[key].SharesSceneWith(previous.Generation))
+                {
+                    // One active batch plus one latest snapshot. OCR can keep observing while
+                    // the provider finishes; intermediate screen versions never form a backlog.
+                    previous.Pending = generation.SourceText == previous.Generation.SourceText ? null : generation;
+                }
+                else
+                {
+                    if (_executions.Remove(key, out ActiveExecution? cancelled)) cancelled.Cancellation.Cancel();
+                    var linked = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
+                    var execution = new ActiveExecution(linked, generation);
+                    execution.Task = RunDeferredAsync(key, execution, target, region, coordinator, generation, channels);
+                    _executions.Add(key, execution);
+                    _workers.Add(execution);
+                    execution.Completion = ObserveCompletionAsync(key, execution);
+                }
+            }
         }
-        _ = ObserveCompletionAsync(key, execution);
+        if (retained is not null)
+        {
+            try { await ApplyOverlayAsync(retained, cancellationToken).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception exception)
+            {
+                try { await ReportAsync("pipeline.overlayUpdateFailed", source, exception, cancellationToken)
+                    .ConfigureAwait(false); }
+                catch (Exception reportingFailure) { _observerFailures.Enqueue(reportingFailure); }
+            }
+        }
     }
 
     private async ValueTask ClearOverlayAsync(
@@ -617,6 +639,14 @@ public sealed class RuntimeTranslationPipeline :
         var key = new ExecutionKey(target.TargetInstanceId.Value, displayRegionId);
         lock (_gate)
         {
+            _visibleOcr.Remove(key);
+            if (_incremental.TryGetValue(key, out var content))
+            {
+                content.ClearVisible();
+                PublishProgress(content, displayRegionId, false, ProfileTranslationFactory.CreateChannels(target.Profile, region));
+            }
+            else _progress?.Invoke(new(source.RuntimeEpoch, source.TargetInstanceId, displayRegionId,
+                TranslationFlowPhase.Scanning, 0, 0, null));
             if (_executions.Remove(key, out ActiveExecution? execution))
                 execution.Cancellation.Cancel();
         }
@@ -624,7 +654,7 @@ public sealed class RuntimeTranslationPipeline :
         try
         {
             if (coordinator.RemoveRegion(displayRegionId, out OverlayDesiredState? state))
-                await _overlay.ApplyAsync(state!, cancellationToken).ConfigureAwait(false);
+                await ApplyOverlayAsync(state!, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -634,46 +664,12 @@ public sealed class RuntimeTranslationPipeline :
         }
     }
 
-    private async ValueTask ReconcileAutomaticOverlaysAsync(
-        RuntimeTranslationTarget target,
-        OverlayStateCoordinator coordinator,
-        SourceGenerationToken source,
-        IReadOnlySet<Guid> retainedRegionIds,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            if (!coordinator.RemoveAreaRegionsExcept(
-                    source.Area,
-                    retainedRegionIds,
-                    out IReadOnlyList<Guid> removedRegionIds,
-                    out OverlayDesiredState? state))
-                return;
-            lock (_gate)
-            {
-                foreach (Guid regionId in removedRegionIds)
-                {
-                    var key = new ExecutionKey(target.TargetInstanceId.Value, regionId);
-                    if (_executions.Remove(key, out ActiveExecution? execution))
-                        execution.Cancellation.Cancel();
-                }
-            }
-            await _overlay.ApplyAsync(state!, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception exception)
-        {
-            await ReportAsync(
-                "pipeline.overlayReconciliationFailed", source, exception, cancellationToken)
-                .ConfigureAwait(false);
-        }
-    }
-
     public async Task DrainAsync(CancellationToken cancellationToken)
     {
         while (true)
         {
             Task[] active;
-            lock (_gate) active = _executions.Values.Select(item => item.Task).ToArray();
+            lock (_gate) active = _workers.Select(item => item.Completion).ToArray();
             if (active.Length == 0) break;
             await Task.WhenAll(active).WaitAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -688,13 +684,13 @@ public sealed class RuntimeTranslationPipeline :
         ActiveExecution[] active;
         lock (_gate)
         {
-            active = _executions.Values.ToArray();
+            active = _workers.ToArray();
             foreach (ActiveExecution execution in active) execution.Cancellation.Cancel();
         }
         var failures = new List<Exception>();
         try
         {
-            await Task.WhenAll(active.Select(item => item.Task)).ConfigureAwait(false);
+            await Task.WhenAll(active.Select(item => item.Completion)).ConfigureAwait(false);
         }
         catch
         {
@@ -709,8 +705,8 @@ public sealed class RuntimeTranslationPipeline :
         }
         finally
         {
-            foreach (ActiveExecution execution in active) execution.Cancellation.Dispose();
             _shutdown.Dispose();
+            _overlayWrites.Dispose();
         }
         while (_observerFailures.TryDequeue(out Exception? observerFailure))
         {
@@ -735,16 +731,33 @@ public sealed class RuntimeTranslationPipeline :
         IReadOnlyList<TranslationChannelDefinition> channels)
     {
         CancellationToken cancellationToken = execution.Cancellation.Token;
+        execution.RetryAtUtc = null;
+        IncrementalTranslationRegion? incremental = null;
+        bool requested = false;
+        RuntimeTranslationProgress? lastProgress = null;
+        var outputs = new List<TranslationOutput>();
         try
         {
+            lock (_gate)
+            {
+                if (!IsCurrentExecution(key, execution, target.ProfileRevision)) return;
+                _incremental.TryGetValue(key, out incremental);
+                if (incremental is not null)
+                {
+                    TextGeneration? missing = incremental.CreateRequest(incremental.Latest, channels, _timeProvider.GetUtcNow());
+                    if (missing is null) return;
+                    generation = missing;
+                    requested = true;
+                    PublishProgress(incremental, key.RegionId, true, channels);
+                }
+            }
+            _activity?.Invoke("pipeline.translation.started");
             (OverlayPixelRect bounds, OverlayRegionStyleSnapshot style) =
                 ProfileOverlaySnapshotFactory.Create(
                     region,
                     target.TargetPixelWidth,
                     target.TargetPixelHeight,
-                    generation.SourceToken.Area.Kind == CaptureAreaKind.UserRegion
-                        ? null
-                        : generation.SourceBounds,
+                    generation.SourceBounds,
                     target.ReducedMotion);
             Guid displayRegionId = generation.SourceToken.Area.Kind == CaptureAreaKind.UserRegion
                 ? region.RegionId
@@ -752,32 +765,75 @@ public sealed class RuntimeTranslationPipeline :
             OverlayPixelRect[] sourceLines = [.. generation.Lines.Select(line =>
                 ProfileOverlaySnapshotFactory.ToPixels(
                     line.Bounds, target.TargetPixelWidth, target.TargetPixelHeight))];
-            OverlayDesiredState initial = coordinator.BeginRegion(
-                displayRegionId, generation.SourceToken, bounds, style, sourceLines, channels);
-            if (!IsCurrentExecution(key, execution, target.ProfileRevision)) return;
-            await _overlay.ApplyAsync(initial, cancellationToken).ConfigureAwait(false);
-            var outputs = new List<TranslationOutput>();
-            TranslationRunOptions runOptions = _contextLedger.Apply(
-                target.RunOptions,
-                target.Profile.Context.RecentLineCount);
+            if (incremental is null)
+            {
+                OverlayDesiredState initial = coordinator.BeginRegion(
+                    displayRegionId, generation.SourceToken, bounds, style, sourceLines, channels);
+                lastProgress = new(generation.SourceToken.RuntimeEpoch, generation.SourceToken.TargetInstanceId,
+                    displayRegionId, TranslationFlowPhase.Translating, 0, generation.Lines.Count * channels.Count, null);
+                _progress?.Invoke(lastProgress);
+                if (!IsCurrentExecution(key, execution, target.ProfileRevision)) return;
+                await ApplyOverlayAsync(initial, cancellationToken).ConfigureAwait(false);
+            }
+            bool mappingFailed = false;
+            TranslationRunOptions runOptions = incremental is null ? _contextLedger.Apply(
+                target.RunOptions, target.Profile.Context.RecentLineCount) : target.RunOptions with
+                {
+                    Context = target.RunOptions.Context with { Scene = null, Speaker = null, RecentSource = [], RecentTranslation = [] },
+                };
             await foreach (TranslationOutput output in _orchestrator.RunAsync(
                                generation,
                                channels,
                                runOptions,
                                cancellationToken).ConfigureAwait(false))
             {
+                if (!IsCurrentExecution(key, execution, target.ProfileRevision)) return;
                 outputs.Add(output);
-                TimeSpan refinementDelay = coordinator.GetRefinementDelay(
-                    output, region.Overlay.MinimumDwell);
-                if (refinementDelay > TimeSpan.Zero)
+                if (output.RetryAtUtc is { } retryAt) execution.RetryAtUtc = retryAt;
+                if (output.TerminalErrorCode is string providerError)
+                    await ReportAsync(providerError, generation.SourceToken,
+                        new InvalidOperationException("Translation provider returned an error."),
+                        cancellationToken).ConfigureAwait(false);
+                OverlayDesiredState? state = null;
+                if (incremental is not null)
                 {
-                    await Task.Delay(refinementDelay, _timeProvider, cancellationToken)
-                        .ConfigureAwait(false);
+                    bool valid;
+                    lock (_gate)
+                    {
+                        if (!IsCurrentExecution(key, execution, target.ProfileRevision)) return;
+                        valid = incremental.Accept(generation, output);
+                        PublishProgress(incremental, displayRegionId, true, channels);
+                        if (output.StreamCompleted || output.SourceLines is not null)
+                            state = incremental.Present(coordinator, displayRegionId, target, region, channels);
+                    }
+                    if (!valid)
+                    {
+                        mappingFailed = true;
+                        await ReportAsync("pipeline.translation.lineCountMismatch", generation.SourceToken,
+                            new InvalidOperationException("Translation batch did not preserve source lines."),
+                            cancellationToken).ConfigureAwait(false);
+                    }
                 }
-                if (coordinator.TryApply(output, out OverlayDesiredState? state))
+                else
+                {
+                    TimeSpan refinementDelay = coordinator.GetRefinementDelay(output, region.Overlay.MinimumDwell);
+                    if (refinementDelay > TimeSpan.Zero)
+                        await Task.Delay(refinementDelay, _timeProvider, cancellationToken).ConfigureAwait(false);
+                    coordinator.TryApply(output, out state);
+                    int completedChannels = outputs.Where(item => item.StreamCompleted && item.TerminalErrorCode is null)
+                        .Select(item => item.ChannelId).Distinct().Count();
+                    var progress = new RuntimeTranslationProgress(generation.SourceToken.RuntimeEpoch, generation.SourceToken.TargetInstanceId,
+                        displayRegionId, output.RetryAtUtc is not null ? TranslationFlowPhase.CoolingDown :
+                        output.TerminalErrorCode is not null ? TranslationFlowPhase.Failed :
+                        completedChannels == channels.Count ? TranslationFlowPhase.Ready : TranslationFlowPhase.Translating,
+                        completedChannels * generation.Lines.Count, generation.Lines.Count * channels.Count, output.RetryAtUtc);
+                    if (progress != lastProgress) _progress?.Invoke(progress);
+                    lastProgress = progress;
+                }
+                if (state is not null)
                 {
                     if (!IsCurrentExecution(key, execution, target.ProfileRevision)) return;
-                    await _overlay.ApplyAsync(state!, cancellationToken).ConfigureAwait(false);
+                    await ApplyOverlayAsync(state, cancellationToken).ConfigureAwait(false);
                 }
             }
             if (_records is not null)
@@ -787,7 +843,7 @@ public sealed class RuntimeTranslationPipeline :
                     region.Name,
                     outputs.AsReadOnly(),
                     cancellationToken).ConfigureAwait(false);
-            string? latestTranslation = outputs
+            string? latestTranslation = mappingFailed ? null : outputs
                 .Where(output => output.StreamCompleted &&
                     output.TerminalErrorCode is null &&
                     output.Text.Length > 0)
@@ -795,13 +851,15 @@ public sealed class RuntimeTranslationPipeline :
                 .ThenByDescending(output => output.Attempt)
                 .Select(output => output.Text)
                 .FirstOrDefault();
-            _contextLedger.Append(
-                target.Profile.ProfileId,
-                generation.SourceText,
-                latestTranslation);
+            if (incremental is null)
+                _contextLedger.Append(target.Profile.ProfileId, generation.SourceText, latestTranslation);
+            if (latestTranslation is not null)
+                _activity?.Invoke("pipeline.translation.completed");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            if (!_shutdown.IsCancellationRequested)
+                _activity?.Invoke("pipeline.translation.cancelled");
         }
         catch (Exception exception)
         {
@@ -810,6 +868,24 @@ public sealed class RuntimeTranslationPipeline :
                 generation.SourceToken,
                 exception,
                 _shutdown.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            OverlayDesiredState? final = null;
+            lock (_gate)
+            {
+                if (requested && incremental is not null && !cancellationToken.IsCancellationRequested &&
+                    IsCurrentExecution(key, execution, target.ProfileRevision))
+                {
+                    incremental.Complete(generation, channels, outputs, _timeProvider.GetUtcNow());
+                    PublishProgress(incremental, key.RegionId, false, channels);
+                    final = incremental.Present(coordinator, key.RegionId, target, region, channels);
+                }
+            }
+            if (final is not null)
+                try { await ApplyOverlayAsync(final, cancellationToken).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+                catch (Exception exception) { _observerFailures.Enqueue(exception); }
         }
     }
 
@@ -823,9 +899,50 @@ public sealed class RuntimeTranslationPipeline :
         IReadOnlyList<TranslationChannelDefinition> channels)
     {
         await Task.Yield();
-        await RunAsync(
-            key, execution, target, region, coordinator, generation, channels)
-            .ConfigureAwait(false);
+        while (true)
+        {
+            await RunAsync(key, execution, target, region, coordinator, generation, channels)
+                .ConfigureAwait(false);
+            TimeSpan delay = TimeSpan.Zero;
+            lock (_gate)
+            {
+                if (!IsCurrentExecution(key, execution, target.ProfileRevision)) return;
+                if (_incremental.TryGetValue(key, out var content))
+                {
+                    DateTimeOffset? next = content.NextWorkAt(channels, _timeProvider.GetUtcNow());
+                    if (next is null) { _executions.Remove(key); return; }
+                    execution.Generation = generation = content.Latest;
+                    delay = next.Value - _timeProvider.GetUtcNow();
+                    execution.Pending = null;
+                }
+                else if (execution.Pending is TextGeneration pending)
+                {
+                    execution.Pending = null;
+                    execution.Generation = generation = pending;
+                }
+                else if (execution.RetryAtUtc is { } retryAt)
+                {
+                    delay = retryAt - _timeProvider.GetUtcNow();
+                }
+                else
+                {
+                    // Retire under the same lock used by enqueue, so a last-moment OCR
+                    // observation cannot be stranded on a worker that has already exited.
+                    _executions.Remove(key);
+                    return;
+                }
+            }
+            if (delay > TimeSpan.Zero)
+                try { await Task.Delay(delay, _timeProvider, execution.Cancellation.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (execution.Cancellation.IsCancellationRequested) { return; }
+        }
+    }
+
+    private void PublishProgress(IncrementalTranslationRegion content, Guid regionId, bool processing,
+        IReadOnlyList<TranslationChannelDefinition> channels)
+    {
+        if (content.Progress(regionId, processing, _timeProvider.GetUtcNow(), channels) is { } progress)
+            _progress?.Invoke(progress);
     }
 
     private bool IsCurrentExecution(
@@ -837,9 +954,27 @@ public sealed class RuntimeTranslationPipeline :
         {
             return _executions.TryGetValue(key, out ActiveExecution? current) &&
                 ReferenceEquals(current, execution) &&
+                !execution.Cancellation.IsCancellationRequested &&
                 _targets.TryGetValue(key.TargetInstanceId, out RuntimeTranslationTarget? target) &&
                 target.ProfileRevision == profileRevision;
         }
+    }
+
+    private async ValueTask ApplyOverlayAsync(OverlayDesiredState state, CancellationToken cancellationToken)
+    {
+        // Serialize IPC writes and discard superseded snapshots: an OCR observation and a
+        // provider response may finish together, but must never publish revisions backwards.
+        await _overlayWrites.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            lock (_gate)
+            {
+                if (!_overlays.TryGetValue(state.TargetInstanceId.Value, out var coordinator) ||
+                    coordinator.Snapshot().OverlayRevision != state.OverlayRevision) return;
+            }
+            await _overlay.ApplyAsync(state, cancellationToken).ConfigureAwait(false);
+        }
+        finally { _overlayWrites.Release(); }
     }
 
     private static OcrResultSnapshot RebindProfileRevision(
@@ -874,6 +1009,7 @@ public sealed class RuntimeTranslationPipeline :
                 if (_executions.TryGetValue(key, out ActiveExecution? current) &&
                     ReferenceEquals(current, execution))
                     _executions.Remove(key);
+                _workers.Remove(execution);
             }
             execution.Cancellation.Dispose();
         }
@@ -917,25 +1053,4 @@ public sealed class RuntimeTranslationPipeline :
             (candidate.Width * candidate.Height);
     }
 
-    private static TextTrackId DeriveAutomaticTrack(
-        SourceGenerationToken parent,
-        TextLine line)
-    {
-        Span<byte> identity = stackalloc byte[32];
-        parent.TextTrackId.Value.TryWriteBytes(identity[..16]);
-        WriteCoordinate(identity[16..20], line.Bounds.X);
-        WriteCoordinate(identity[20..24], line.Bounds.Y);
-        WriteCoordinate(identity[24..28], line.Bounds.Width);
-        WriteCoordinate(identity[28..32], line.Bounds.Height);
-        Span<byte> digest = stackalloc byte[32];
-        SHA256.HashData(identity, digest);
-        digest[7] = (byte)((digest[7] & 0x0f) | 0x50);
-        digest[8] = (byte)((digest[8] & 0x3f) | 0x80);
-        return new TextTrackId(new Guid(digest[..16]));
-
-        static void WriteCoordinate(Span<byte> destination, double value) =>
-            BinaryPrimitives.WriteInt32LittleEndian(
-                destination,
-                checked((int)Math.Round(value * 1024, MidpointRounding.AwayFromZero)));
-    }
 }

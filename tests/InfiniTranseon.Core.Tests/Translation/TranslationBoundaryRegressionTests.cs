@@ -125,10 +125,14 @@ public sealed class TranslationBoundaryRegressionTests
             body);
     }
 
-    [Fact]
-    public async Task OpenAiCompatibleRejectsLengthFinishReason()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenAiCompatibleRejectsLengthFinishReasonButKeepsLastContent(bool combined)
     {
-        const string response =
+        string response = combined
+            ? "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n"
+            :
             "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n" +
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n" +
             "data: [DONE]\n\n";

@@ -1,4 +1,4 @@
-﻿using System.Runtime.CompilerServices;
+using System.Runtime.CompilerServices;
 using InfiniTranseon.Contracts.Runtime;
 using InfiniTranseon.Contracts.Translation;
 using InfiniTranseon.Core.Ocr;
@@ -11,6 +11,449 @@ namespace InfiniTranseon.Core.Tests.Runtime;
 
 public sealed class RuntimeTranslationPipelineTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CooldownRecoversOnlyLatestScreenAndStopCancelsRecovery(bool stop)
+    {
+        var clock = new InfiniTranseon.Testing.Fakes.ManualClock();
+        var provider = new RecoveringProvider();
+        using var providers = new OnlineProviderService(new ProviderRegistry([
+            new ProviderRegistration(ProviderDescriptor.Online("recover", ProviderKind.Translation), () => provider)]),
+            new ProviderServiceLimits(), clock);
+        var cooled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sink = new RecordingOverlaySink();
+        await using var pipeline = new RuntimeTranslationPipeline(
+            new TranslationOrchestrator(new TranslationChannelRunner(providers)), sink,
+            new OcrTextGenerationGate(new TextStabilizerOptions(1, TimeSpan.Zero, TimeSpan.FromSeconds(1))),
+            (_, _) => ValueTask.CompletedTask, timeProvider: clock,
+            progress: progress => { if (progress.Phase == TranslationFlowPhase.CoolingDown) cooled.TrySetResult(); });
+        var target = Target("recover");
+        pipeline.Register(target);
+        var original = Result(target, "Old page");
+        await pipeline.EnqueueAsync(original, TestContext.Current.CancellationToken);
+        await cooled.Task.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+        var token = original.ExecutionToken.Source;
+        await pipeline.EnqueueAsync(original with
+        {
+            ExecutionToken = new OcrExecutionToken(new SourceGenerationToken(token.RuntimeEpoch, token.TargetInstanceId,
+                token.Area, token.TextTrackId, 2, token.ProfileRevision), Guid.NewGuid(), 1, 1),
+            Lines = [new("Current page", new NormalizedRect(0, 0, .5, .1), .99)],
+        }, TestContext.Current.CancellationToken);
+        for (int i = 0; i < 200 && clock.PendingTimers == 0; i++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+        Assert.True(clock.PendingTimers > 0);
+        clock.Advance(TimeSpan.FromSeconds(59));
+        Assert.Single(provider.Sources);
+        if (stop) pipeline.Unregister(target.TargetInstanceId);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(4), TestContext.Current.CancellationToken);
+        Assert.Equal(stop ? ["Old page"] : ["Old page", "Current page"], provider.Sources);
+        if (!stop) Assert.Equal("译:Current page", sink.States.Last().Regions.Single().OrderedSlots.Single().Text);
+        Assert.Equal(0, clock.PendingTimers);
+    }
+
+    private sealed class RecoveringProvider : ITranslationProvider
+    {
+        public List<string> Sources { get; } = [];
+        public async IAsyncEnumerable<ProviderWireEvent> StreamAsync(TranslationRequest request,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            Sources.Add(request.SourceText);
+            await Task.Yield();
+            if (Sources.Count == 1) yield return new ProviderWireFailure("provider.http429", true);
+            else
+            {
+                yield return new ProviderDelta(1, "译:" + request.SourceText);
+                yield return new ProviderDone(1, ProviderUsage.None);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ReturningToMenuReusesLabelsEvenAfterAnEmptyFrame()
+    {
+        var provider = new ControlledProvider();
+        using var providers = new OnlineProviderService(new ProviderRegistry([
+            new ProviderRegistration(ProviderDescriptor.Online("cache", ProviderKind.Translation), () => provider)]), new ProviderServiceLimits());
+        var sink = new RecordingOverlaySink();
+        await using var pipeline = new RuntimeTranslationPipeline(new TranslationOrchestrator(new TranslationChannelRunner(providers)),
+            sink, new OcrTextGenerationGate(new TextStabilizerOptions(1, TimeSpan.Zero, TimeSpan.FromSeconds(1))),
+            (_, _) => ValueTask.CompletedTask);
+        var target = Target("cache");
+        pipeline.Register(target);
+        var original = Result(target, "Menu");
+        long sequence = 0;
+        async Task Observe(string text)
+        {
+            var token = original.ExecutionToken.Source;
+            await pipeline.EnqueueAsync(original with
+            {
+                ExecutionToken = new OcrExecutionToken(new SourceGenerationToken(token.RuntimeEpoch, token.TargetInstanceId,
+                    token.Area, token.TextTrackId, ++sequence, token.ProfileRevision), Guid.NewGuid(), 1, 1),
+                Lines = text.Length == 0 ? [] : [new(text, new NormalizedRect(0, 0, .5, .1), .99)],
+            }, TestContext.Current.CancellationToken);
+        }
+        await Observe("Menu");
+        (await provider.NextAsync()).Reply.SetResult("菜单");
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        await Observe("Other page");
+        (await provider.NextAsync()).Reply.SetResult("其他页面");
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        await Observe("");
+        await Observe("Menu");
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(2, provider.Started);
+        Assert.Equal("菜单", sink.States.Last().Regions.Single().OrderedSlots.Single().Text);
+    }
+
+    [Fact]
+    public async Task IncompleteBatchDoesNotResubmitFailedVisibleLabelsWhenNewTextArrives()
+    {
+        var provider = new ControlledProvider();
+        using var providers = new OnlineProviderService(new ProviderRegistry([
+            new ProviderRegistration(new ProviderDescriptor("controlled", ProviderKind.LargeLanguageModel,
+                false, true, true, false), () => provider)]), new ProviderServiceLimits());
+        await using var pipeline = new RuntimeTranslationPipeline(
+            new TranslationOrchestrator(new TranslationChannelRunner(providers)), new RecordingOverlaySink(),
+            new OcrTextGenerationGate(new TextStabilizerOptions(1, TimeSpan.Zero, TimeSpan.FromSeconds(1))),
+            (_, _) => ValueTask.CompletedTask);
+        var target = Target("controlled");
+        pipeline.Register(target);
+        var original = Result(target, "Start");
+        await pipeline.EnqueueAsync(original, TestContext.Current.CancellationToken);
+        (await provider.NextAsync()).Reply.SetResult("invalid batch");
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        var source = original.ExecutionToken.Source;
+        var changed = original with
+        {
+            ExecutionToken = new OcrExecutionToken(new SourceGenerationToken(source.RuntimeEpoch,
+                source.TargetInstanceId, source.Area, source.TextTrackId, 2, source.ProfileRevision), Guid.NewGuid(), 1, 1),
+            Lines = [new("Start", new NormalizedRect(0, 0, .5, .1), .99),
+                new("Quit", new NormalizedRect(0, .5, .5, .1), .99)],
+        };
+        await pipeline.EnqueueAsync(changed, TestContext.Current.CancellationToken);
+        var second = await provider.NextAsync();
+        Assert.Equal("Quit", second.Source);
+        second.Reply.SetResult("{\"translations\":[{\"id\":0,\"text\":\"退出\"}]}");
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        await pipeline.EnqueueAsync(changed with
+        {
+            ExecutionToken = new OcrExecutionToken(changed.ExecutionToken.Source, Guid.NewGuid(), 1, 1, true),
+        }, TestContext.Current.CancellationToken);
+        var manual = await provider.NextAsync();
+        Assert.Equal("Start", manual.Source);
+        manual.Reply.SetResult("{\"translations\":[{\"id\":0,\"text\":\"开始\"}]}");
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(3, provider.Started);
+    }
+
+    [Theory]
+    [InlineData("{\"translations\":[{\"id\":1,\"text\":\"退出\\n游戏\"},{\"id\":0,\"text\":\"开始\"}]}", "开始\n退出 游戏", null)]
+    [InlineData("{\"translations\":[{\"id\":1,\"text\":\"退出\"}]}", "退出", "provider.translation.incompleteBatch")]
+    [InlineData("{\"translations\":[{\"id\":0,\"text\":\"错误\"},{\"id\":0,\"text\":\"重复\"},{\"id\":1,\"text\":\"退出\"},{\"id\":99,\"text\":\"无关\"}]}", "退出", "provider.translation.incompleteBatch")]
+    [InlineData("unstructured text", "", "provider.translation.invalidBatch")]
+    [InlineData("{\"translations\":[{\"id\":1,\"text\":\"退出\"},{\"id\":0,\"text\":\"未完", "退出", "provider.openai.finish.length", true)]
+    public async Task IdentifiedBatchPlacesReorderedItemsAndKeepsValidItemsWhenOthersAreMissing(
+        string response, string expected, string? error, bool truncated = false)
+    {
+        var provider = new ControlledProvider(truncated ? error : null);
+        using var providers = new OnlineProviderService(new ProviderRegistry(
+        [new ProviderRegistration(new ProviderDescriptor("controlled", ProviderKind.LargeLanguageModel,
+            false, true, true, false), () => provider)]), new ProviderServiceLimits());
+        var sink = new RecordingOverlaySink();
+        var failures = new List<RuntimePipelineFailure>();
+        await using var pipeline = new RuntimeTranslationPipeline(
+            new TranslationOrchestrator(new TranslationChannelRunner(providers)), sink,
+            new OcrTextGenerationGate(new TextStabilizerOptions(1, TimeSpan.Zero, TimeSpan.FromSeconds(1))),
+            (failure, _) => { failures.Add(failure); return ValueTask.CompletedTask; });
+        RuntimeTranslationTarget target = Target("controlled");
+        pipeline.Register(target);
+        await pipeline.EnqueueAsync(Result(target, "Start") with
+        {
+            Lines = [new("Start", new NormalizedRect(0, 0, .5, .1), .99),
+                new("Quit", new NormalizedRect(0, .5, .5, .1), .99)],
+        }, TestContext.Current.CancellationToken);
+        var request = await provider.NextAsync();
+        Assert.True(provider.LastRequest!.ReturnLineIds);
+        request.Reply.SetResult(response);
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        var slot = sink.States.Last().Regions.Single().OrderedSlots.Single();
+        Assert.Equal(expected, slot.Text);
+        if (expected.StartsWith("退出", StringComparison.Ordinal))
+            Assert.Equal(new OverlayPixelRect(192, 863, 768, 23), Assert.Single(slot.Lines).Bounds);
+        if (error is null) Assert.Empty(failures);
+        else Assert.Equal(error, Assert.Single(failures).ErrorCode);
+        Assert.DoesNotContain(sink.States.SelectMany(state => state.Regions)
+            .SelectMany(region => region.OrderedSlots), item => item.Text.Contains("translations", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChangingCounterKeepsBatchAliveCoalescesLatestAndReusesMovedLabels(bool automatic)
+    {
+        var provider = new ControlledProvider();
+        using var providers = new OnlineProviderService(new ProviderRegistry(
+        [new ProviderRegistration(new ProviderDescriptor("controlled", ProviderKind.Translation,
+            false, true, true, false), () => provider)]), new ProviderServiceLimits());
+        var sink = new RecordingOverlaySink();
+        var failures = new List<RuntimePipelineFailure>();
+        await using var pipeline = new RuntimeTranslationPipeline(
+            new TranslationOrchestrator(new TranslationChannelRunner(providers)), sink,
+            new OcrTextGenerationGate(new TextStabilizerOptions(1, TimeSpan.Zero, TimeSpan.FromSeconds(1))),
+            (failure, _) => { failures.Add(failure); return ValueTask.CompletedTask; });
+        RuntimeTranslationTarget target = automatic ? RemainingTarget("controlled") : Target("controlled");
+        pipeline.Register(target);
+        OcrResultSnapshot original = Result(target, "Menu");
+        SourceGenerationToken token = original.ExecutionToken.Source;
+        long sequence = 0;
+        async Task Observe(string counter, double y = 0.1, string label = "Menu")
+        {
+            var source = new SourceGenerationToken(token.RuntimeEpoch, token.TargetInstanceId,
+                automatic ? CaptureAreaKey.RemainingArea : token.Area, token.TextTrackId,
+                ++sequence, token.ProfileRevision);
+            await pipeline.EnqueueAsync(original with
+            {
+                ExecutionToken = new OcrExecutionToken(source, Guid.NewGuid(), 1, 1),
+                Lines = [new(label, new NormalizedRect(0.8, y, 0.1, 0.04), 0.99),
+                    new(counter, new NormalizedRect(0.8, y + 0.1, 0.1, 0.04), 0.99)],
+            }, TestContext.Current.CancellationToken);
+        }
+
+        await Observe("Time 10");
+        var first = await provider.NextAsync();
+        Assert.Equal("Menu\nTime 10", first.Source);
+        for (int i = 11; i <= 30; i++) await Observe($"Time {i}");
+        Assert.Equal(0, provider.Cancelled);
+        Assert.Equal(1, provider.Started);
+        first.Reply.SetResult("菜单\n时间10");
+        var second = await provider.NextAsync();
+        Assert.Equal("Time 30", second.Source);
+        Assert.Equal("菜单", sink.States.Last().Regions.Single().OrderedSlots.Single().Text);
+        Assert.DoesNotContain("时间10", sink.States.Last().Regions.Single().OrderedSlots.Single().Text);
+        second.Reply.SetResult("时间30");
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("菜单\n时间30", sink.States.Last().Regions.Single().OrderedSlots.Single().Text);
+
+        var beforeMove = sink.States.Last().Regions.Single().OrderedSlots.Single().Lines[0].Bounds;
+        await Observe("Time 30", y: 0.2);
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(2, provider.Started);
+        Assert.True(sink.States.Last().Regions.Single().OrderedSlots.Single().Lines[0].Bounds.Y > beforeMove.Y);
+
+        await Observe("Time 31");
+        var obsolete = await provider.NextAsync();
+        await Observe("Quit", label: "New scene");
+        var replacement = await provider.NextAsync();
+        Assert.Equal("New scene\nQuit", replacement.Source);
+        Assert.Empty(sink.States.Last().Regions.Single().OrderedSlots.Single().Lines);
+        replacement.Reply.SetResult("新场景\n退出");
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("新场景\n退出", sink.States.Last().Regions.Single().OrderedSlots.Single().Text);
+        Assert.Equal(1, provider.Cancelled);
+        Assert.Empty(failures);
+    }
+
+    private sealed class ControlledProvider(string? terminalError = null) : ITranslationProvider
+    {
+        private readonly System.Threading.Channels.Channel<(string Source, TaskCompletionSource<string> Reply)> _requests =
+            System.Threading.Channels.Channel.CreateUnbounded<(string, TaskCompletionSource<string>)>();
+        public int Started;
+        public int Cancelled;
+        public TranslationRequest? LastRequest;
+        public async Task<(string Source, TaskCompletionSource<string> Reply)> NextAsync() =>
+            await _requests.Reader.ReadAsync(TestContext.Current.CancellationToken).AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+        public async IAsyncEnumerable<ProviderWireEvent> StreamAsync(TranslationRequest request,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            LastRequest = request;
+            Interlocked.Increment(ref Started);
+            await _requests.Writer.WriteAsync((request.SourceText, reply), cancellationToken);
+            string text;
+            try { text = await reply.Task.WaitAsync(cancellationToken); }
+            catch (OperationCanceledException) { Interlocked.Increment(ref Cancelled); throw; }
+            yield return new ProviderDelta(1, text);
+            if (terminalError is not null) yield return new ProviderWireFailure(terminalError, false);
+            else yield return new ProviderDone(1, ProviderUsage.None);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DuplicateLabelsShareTranslationAndMalformedBatchNeverCoversUnrelatedLines(bool duplicate)
+    {
+        var provider = new ControlledProvider();
+        using var providers = new OnlineProviderService(new ProviderRegistry(
+        [new ProviderRegistration(new ProviderDescriptor("controlled", ProviderKind.Translation,
+            false, true, true, false), () => provider)]), new ProviderServiceLimits());
+        var sink = new RecordingOverlaySink();
+        var failures = new List<RuntimePipelineFailure>();
+        var activity = new List<string>();
+        await using var pipeline = new RuntimeTranslationPipeline(
+            new TranslationOrchestrator(new TranslationChannelRunner(providers)), sink,
+            new OcrTextGenerationGate(new TextStabilizerOptions(1, TimeSpan.Zero, TimeSpan.FromSeconds(1))),
+            (failure, _) => { failures.Add(failure); return ValueTask.CompletedTask; }, activity: activity.Add);
+        RuntimeTranslationTarget target = Target("controlled");
+        pipeline.Register(target);
+        await pipeline.EnqueueAsync(Result(target, "Menu") with
+        {
+            Lines = [new("Menu", new NormalizedRect(0, 0, .5, .1), .99),
+                new(duplicate ? "Menu" : "Quit", new NormalizedRect(0, .5, .5, .1), .99)],
+        }, TestContext.Current.CancellationToken);
+        var request = await provider.NextAsync();
+        Assert.Equal(duplicate ? "Menu" : "Menu\nQuit", request.Source);
+        request.Reply.SetResult("菜单");
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        var lines = sink.States.Last().Regions.Single().OrderedSlots.Single().Lines;
+        if (duplicate)
+        {
+            Assert.Equal(2, lines.Count);
+            Assert.All(lines, line => Assert.Equal("菜单", line.Text));
+            Assert.NotEqual(lines[0].Bounds, lines[1].Bounds);
+            Assert.Empty(failures);
+        }
+        else
+        {
+            Assert.Empty(lines);
+            Assert.Equal("pipeline.translation.lineCountMismatch", Assert.Single(failures).ErrorCode);
+            Assert.DoesNotContain("pipeline.translation.completed", activity);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReportsProgressAndProviderFailureWithoutClaimingSuccess(bool fail)
+    {
+        const string providerId = "test.provider";
+        using var providers = new OnlineProviderService(new ProviderRegistry(
+        [
+            new ProviderRegistration(new ProviderDescriptor(providerId, ProviderKind.Translation,
+                false, true, true, false), () => fail ? new RateLimitedProvider() : new PrefixProvider("译:")),
+        ]), new ProviderServiceLimits());
+        var failures = new List<RuntimePipelineFailure>();
+        var activity = new List<string>();
+        var cooled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var pipeline = new RuntimeTranslationPipeline(
+            new TranslationOrchestrator(new TranslationChannelRunner(providers)), new RecordingOverlaySink(),
+            new OcrTextGenerationGate(new TextStabilizerOptions(1, TimeSpan.Zero, TimeSpan.FromSeconds(1))),
+            (failure, _) => { failures.Add(failure); return ValueTask.CompletedTask; }, activity: activity.Add,
+            progress: state => { if (state.Phase == TranslationFlowPhase.CoolingDown) cooled.TrySetResult(); });
+        RuntimeTranslationTarget target = Target(providerId);
+        pipeline.Register(target);
+        await pipeline.EnqueueAsync(Result(target, "Menu"), TestContext.Current.CancellationToken);
+        if (fail)
+        {
+            await cooled.Task.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+            pipeline.Unregister(target.TargetInstanceId);
+        }
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("pipeline.translation.started", activity[0]);
+        if (fail)
+        {
+            Assert.Single(activity);
+            Assert.Equal("provider.http429", Assert.Single(failures).ErrorCode);
+        }
+        else
+        {
+            Assert.Empty(failures);
+            Assert.Equal(["pipeline.translation.started", "pipeline.translation.completed"], activity);
+        }
+    }
+
+    private sealed class RateLimitedProvider : ITranslationProvider
+    {
+        public async IAsyncEnumerable<ProviderWireEvent> StreamAsync(TranslationRequest request,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await Task.Yield();
+            yield return new ProviderWireFailure("provider.http429", false);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SingleMissedFrameDoesNotClearOrRetranslateVisibleText(bool automatic)
+    {
+        const string providerId = "test.provider";
+        using var providers = new OnlineProviderService(new ProviderRegistry(
+        [
+            new ProviderRegistration(new ProviderDescriptor(providerId, ProviderKind.Translation,
+                false, true, true, false), () => new PrefixProvider("译:")),
+        ]), new ProviderServiceLimits());
+        var sink = new RecordingOverlaySink();
+        var records = new RecordingTranslationRecordSink();
+        var failures = new List<RuntimePipelineFailure>();
+        await using var pipeline = new RuntimeTranslationPipeline(
+            new TranslationOrchestrator(new TranslationChannelRunner(providers)), sink,
+            new OcrTextGenerationGate(new TextStabilizerOptions(2, TimeSpan.Zero, TimeSpan.FromSeconds(2))),
+            (failure, _) => { failures.Add(failure); return ValueTask.CompletedTask; }, records);
+        RuntimeTranslationTarget target = automatic ? RemainingTarget(providerId) : Target(providerId);
+        pipeline.Register(target);
+        OcrResultSnapshot result = Result(target, "menu");
+        SourceGenerationToken original = result.ExecutionToken.Source;
+        long generation = 0;
+        TextLine[] lines = automatic
+            ? [new("menu", new NormalizedRect(0.8, 0.1, 0.1, 0.05), 0.9),
+               new("quest", new NormalizedRect(0.55, 0.2, 0.2, 0.05), 0.9)]
+            : result.Lines.ToArray();
+        async Task Observe(bool empty)
+        {
+            var source = new SourceGenerationToken(original.RuntimeEpoch, original.TargetInstanceId,
+                automatic ? CaptureAreaKey.RemainingArea : original.Area, original.TextTrackId,
+                ++generation, original.ProfileRevision);
+            await pipeline.EnqueueAsync(result with
+            {
+                ExecutionToken = new OcrExecutionToken(source, Guid.NewGuid(), 1, 1),
+                Lines = empty ? [] : lines,
+            }, TestContext.Current.CancellationToken);
+            await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        }
+
+        await Observe(false);
+        await Observe(false);
+        int count = sink.States.Count;
+        Assert.Single(records.Items);
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var failedSource = new SourceGenerationToken(original.RuntimeEpoch, original.TargetInstanceId,
+                automatic ? CaptureAreaKey.RemainingArea : original.Area, original.TextTrackId,
+                ++generation, original.ProfileRevision);
+            await pipeline.EnqueueAsync(result with
+            {
+                ExecutionToken = new OcrExecutionToken(failedSource, Guid.NewGuid(), 1, 1),
+                Lines = [],
+                TerminalErrorCode = "ocr.windows.runtimeFailed",
+            }, TestContext.Current.CancellationToken);
+        }
+        Assert.Equal(2, failures.Count);
+        Assert.All(failures, failure => Assert.Equal("ocr.windows.runtimeFailed", failure.ErrorCode));
+        Assert.Equal(count, sink.States.Count);
+        await Observe(true);
+        Assert.Equal(count, sink.States.Count);
+        await Observe(false);
+        await Observe(false);
+        Assert.Equal(count, sink.States.Count);
+        Assert.Single(records.Items);
+        await Observe(true);
+        Assert.Equal(count, sink.States.Count);
+        await Observe(true);
+        Assert.Empty(sink.States.Last().Regions);
+        RuntimeVisibleReplayResult replay = await pipeline.ReplayVisibleAsync(
+            [target.TargetInstanceId], TestContext.Current.CancellationToken);
+        Assert.Equal(0, replay.ReplayedTargetCount);
+        await Observe(false);
+        await Observe(false);
+        Assert.Equal(lines.Length, Assert.Single(sink.States.Last().Regions).OrderedSlots.Single().Lines.Count);
+        Assert.Single(records.Items);
+    }
+
     [Fact]
     public async Task DisposeDoesNotHideAPipelineFailureWhenFailureReportingAlsoFails()
     {
@@ -102,13 +545,17 @@ public sealed class RuntimeTranslationPipelineTests
         Assert.True(sink.States.Last().OverlayRevision > sink.States.First().OverlayRevision);
         Assert.Single(records.Items);
         Assert.Equal("攻撃:100", records.Items[0].Source.SourceText);
+        Assert.Equal(
+            ProfileOverlaySnapshotFactory.ToPixels(records.Items[0].Source.SourceBounds,
+                registration.TargetPixelWidth, registration.TargetPixelHeight),
+            sink.States.Last().Regions.Single().Bounds);
         Assert.Equal("Dialogue", records.Items[0].RegionName);
         Assert.Contains(records.Items[0].Outputs, item =>
             item.StreamCompleted && item.Text == "译:攻撃:100");
     }
 
     [Fact]
-    public async Task ProductionStabilizationAdmitsAnUnchangedSubtitleAfterNativeConfirmation()
+    public async Task ProductionStabilizationTranslatesBeforeSlowNativeConfirmationAndDeduplicatesIt()
     {
         const string providerId = "test.provider";
         using var providers = new OnlineProviderService(
@@ -142,11 +589,8 @@ public sealed class RuntimeTranslationPipelineTests
         await pipeline.EnqueueAsync(first, TestContext.Current.CancellationToken);
         await pipeline.DrainAsync(TestContext.Current.CancellationToken);
 
-        Assert.Empty(records.Items);
-        TimeSpan nativeCadence = Assert.Single(
-            registration.ProfileTarget.Regions).RecognitionInterval;
-        Assert.Equal(TimeSpan.FromMilliseconds(250), nativeCadence);
-        clock.Advance(nativeCadence);
+        Assert.Single(records.Items);
+        clock.Advance(TimeSpan.FromSeconds(4));
         SourceGenerationToken source = first.ExecutionToken.Source;
         var confirmationSource = new SourceGenerationToken(
             source.RuntimeEpoch,
@@ -214,6 +658,10 @@ public sealed class RuntimeTranslationPipelineTests
         await pipeline.DrainAsync(TestContext.Current.CancellationToken);
 
         Assert.Empty(sink.States.Last().Regions);
+        RuntimeVisibleReplayResult replay = await pipeline.ReplayVisibleAsync(
+            [registration.TargetInstanceId], TestContext.Current.CancellationToken);
+        Assert.Equal(0, replay.ReplayedTargetCount);
+        Assert.Equal(1, replay.WaitingTargetCount);
 
         var returnedSource = WithGeneration(source, 3);
         await pipeline.EnqueueAsync(
@@ -226,7 +674,7 @@ public sealed class RuntimeTranslationPipelineTests
         await pipeline.DrainAsync(TestContext.Current.CancellationToken);
 
         Assert.Single(sink.States.Last().Regions);
-        Assert.Equal(2, records.Items.Count);
+        Assert.Single(records.Items);
 
         static SourceGenerationToken WithGeneration(
             SourceGenerationToken value,
@@ -311,15 +759,11 @@ public sealed class RuntimeTranslationPipelineTests
             TestContext.Current.CancellationToken);
         await pipeline.DrainAsync(TestContext.Current.CancellationToken);
 
-        Assert.Equal(
-            ["menu", "quest"],
-            records.Items.Select(item => item.Source.SourceText).Order().ToArray());
-        Assert.Equal(2, sink.States.Last().Regions.Count);
-        OverlayRegionSnapshot overlay = Assert.Single(
-            sink.States.Last().Regions,
-            item => item.Bounds.X == 1536);
-        Assert.NotEqual(source.TextTrackId.Value, overlay.RegionId);
-        Assert.Equal(new OverlayPixelRect(1536, 108, 192, 54), overlay.Bounds);
+        Assert.Equal("menu\nquest", Assert.Single(records.Items).Source.SourceText);
+        OverlayRegionSnapshot overlay = Assert.Single(sink.States.Last().Regions);
+        Assert.Equal(source.TextTrackId.Value, overlay.RegionId);
+        Assert.Equal(new OverlayPixelRect(1536, 108, 192, 54),
+            overlay.OrderedSlots.Single().Lines[0].Bounds);
     }
 
     [Fact]
@@ -361,7 +805,8 @@ public sealed class RuntimeTranslationPipelineTests
 
         await pipeline.EnqueueAsync(first, TestContext.Current.CancellationToken);
         await pipeline.DrainAsync(TestContext.Current.CancellationToken);
-        Assert.Equal(2, sink.States.Last().Regions.Count);
+        Assert.Equal(2, Assert.Single(sink.States.Last().Regions).OrderedSlots.Single().Lines.Count);
+        Guid menuRegionId = Assert.Single(sink.States.Last().Regions).RegionId;
 
         var secondSource = new SourceGenerationToken(
             source.RuntimeEpoch,
@@ -382,7 +827,7 @@ public sealed class RuntimeTranslationPipelineTests
         await pipeline.DrainAsync(TestContext.Current.CancellationToken);
 
         OverlayRegionSnapshot remaining = Assert.Single(sink.States.Last().Regions);
-        Assert.Equal(source.TextTrackId.Value, remaining.RegionId);
+        Assert.Equal(menuRegionId, remaining.RegionId);
         Assert.Equal("译:menu", Assert.Single(remaining.OrderedSlots).Text);
     }
 

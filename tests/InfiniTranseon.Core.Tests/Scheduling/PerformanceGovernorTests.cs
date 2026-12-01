@@ -15,7 +15,7 @@ public sealed class PerformanceGovernorTests
         RegionPerformancePolicy[] regions =
         [
             new(Guid.NewGuid(), 0, true, TimeSpan.FromMilliseconds(100)),
-            new(Guid.NewGuid(), 3, false, TimeSpan.FromSeconds(1)),
+            new(Guid.NewGuid(), 1, false, TimeSpan.FromSeconds(1)),
         ];
 
         Assert.Null(governor.Observe(Overloaded(), regions, now));
@@ -25,7 +25,7 @@ public sealed class PerformanceGovernorTests
         Assert.Equal(DegradationEventKind.Started, started.Kind);
         Assert.DoesNotContain(started.Changes, item => item.RegionId == regions[0].RegionId);
         Assert.Contains(started.Changes, item => item.RegionId == regions[1].RegionId &&
-            item.Action == DegradationAction.LengthenLowPriorityInterval);
+            item.Action == DegradationAction.LengthenOcrInterval);
 
         Assert.Null(governor.Observe(Healthy(), regions, now.AddSeconds(2)));
         DegradationEvent recovered = Assert.IsType<DegradationEvent>(

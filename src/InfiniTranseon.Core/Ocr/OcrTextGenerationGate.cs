@@ -17,6 +17,7 @@ public sealed class OcrTextGenerationGate
     {
         public string PendingText { get; set; } = string.Empty;
         public string EmittedText { get; set; } = string.Empty;
+        public NormalizedRect[] EmittedBounds { get; set; } = [];
         public int ConsecutiveFrames { get; set; }
         public DateTimeOffset PendingSince { get; set; }
         public DateTimeOffset SequenceStarted { get; set; }
@@ -82,14 +83,6 @@ public sealed class OcrTextGenerationGate
         ProcessedOcrText processed = _layout.Process(
             result.Lines,
             LineBreakPolicy.FromProfile(region));
-        if (processed.NormalizedText.Length == 0 || processed.Lines.Count == 0)
-        {
-            lock (_gate) _tracks.Remove(key);
-            generation = null;
-            cleared = true;
-            return false;
-        }
-
         cleared = false;
         lock (_gate)
         {
@@ -111,7 +104,7 @@ public sealed class OcrTextGenerationGate
             }
             else
             {
-                if (state.EmittedText.Length > 0) state.SequenceStarted = observedAtUtc;
+                if (state.PendingText == state.EmittedText) state.SequenceStarted = observedAtUtc;
                 state.PendingText = processed.NormalizedText;
                 state.ConsecutiveFrames = 1;
                 state.PendingSince = observedAtUtc;
@@ -121,11 +114,31 @@ public sealed class OcrTextGenerationGate
                 observedAtUtc - state.PendingSince >= _options.MinimumDelay;
             bool forced = observedAtUtc - state.SequenceStarted >= _options.MaximumWait;
             bool explicitlyRequested = result.ExecutionToken.IsManual;
-            if ((!stable && !forced && !explicitlyRequested) ||
-                (!explicitlyRequested && string.Equals(
+            // Start translating the first readable screen immediately. Waiting for another OCR
+            // observation can add seconds when capture is throttled; subsequent changes still settle.
+            bool firstText = state.EmittedText.Length == 0 && processed.NormalizedText.Length > 0;
+            // Subpixel OCR jitter is not movement and must not republish the entire overlay.
+            bool sameBounds = state.EmittedBounds.Length == processed.Lines.Count &&
+                state.EmittedBounds.Zip(processed.Lines).All(pair =>
+                    Math.Abs(pair.First.X - pair.Second.Bounds.X) <= .001 &&
+                    Math.Abs(pair.First.Y - pair.Second.Bounds.Y) <= .001 &&
+                    Math.Abs(pair.First.Width - pair.Second.Bounds.Width) <= .001 &&
+                    Math.Abs(pair.First.Height - pair.Second.Bounds.Height) <= .001);
+            if ((!stable && !forced && !explicitlyRequested && !firstText) ||
+                (!explicitlyRequested && sameBounds && string.Equals(
                     state.EmittedText, processed.NormalizedText, StringComparison.Ordinal)))
             {
                 generation = null;
+                return false;
+            }
+
+            // Disappearance is a source change too. A missed OCR frame must not erase
+            // a readable translation or cancel a slow provider request.
+            if (processed.NormalizedText.Length == 0 || processed.Lines.Count == 0)
+            {
+                _tracks.Remove(key);
+                generation = null;
+                cleared = true;
                 return false;
             }
 
@@ -137,6 +150,8 @@ public sealed class OcrTextGenerationGate
                 .ToArray();
             NormalizedRect bounds = Union(mappedLines.Select(line => line.Bounds));
             state.EmittedText = processed.NormalizedText;
+            state.EmittedBounds = processed.Lines.Select(line => line.Bounds).ToArray();
+            state.SequenceStarted = observedAtUtc;
             generation = new TextGeneration(
                 targetId,
                 source,

@@ -135,6 +135,7 @@ public sealed class TranslationChannelRunner
                                    options.PromptVersion,
                                    options,
                                    attemptTimeout,
+                                   source.TranslateLinesIndependently,
                                    cancellationToken))
                 {
                     attempt = new AttemptResult(
@@ -179,6 +180,7 @@ public sealed class TranslationChannelRunner
                                $"{options.PromptVersion}:{refinement.PromptTemplateId}",
                                options,
                                attemptTimeout,
+                               source.TranslateLinesIndependently,
                                cancellationToken))
             {
                 yield return output;
@@ -201,10 +203,15 @@ public sealed class TranslationChannelRunner
         string promptVersion,
         TranslationRunOptions options,
         TimeSpan attemptTimeout,
+        bool independentLines,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var execution = new StageExecutionToken(channelToken, stageId, stageIndex, attempt, 1);
         var stopwatch = Stopwatch.StartNew();
+        bool lineIds = independentLines && _providers.TryGetDescriptor(providerId, out var descriptor) &&
+            descriptor?.Kind == ProviderKind.LargeLanguageModel;
+        int sourceCount = sourceText.Split('\n').Length;
+        if (lineIds) promptVersion += ":identified-lines-v1";
         TranslationCacheKey? cacheKey = CreateCacheKey(
             sourceText, providerId, context, cachePolicy, promptVersion, options);
         if (cacheKey is not null)
@@ -213,11 +220,11 @@ public sealed class TranslationChannelRunner
                 options.ProfileId,
                 cacheKey,
                 cancellationToken,
-                cachePolicy.FuzzyEnabled,
+                cachePolicy.FuzzyEnabled && !lineIds,
                 cachePolicy.PersistentEnabled).ConfigureAwait(false);
             if (hit is not null)
             {
-                yield return CreateOutput(execution, hit.Translation, true, null, null, true);
+                yield return Decode(CreateOutput(execution, hit.Translation, true, null, null, true));
                 yield break;
             }
         }
@@ -243,8 +250,14 @@ public sealed class TranslationChannelRunner
             stage == TranslationStage.Refinement
                 ? TranslationOperation.Refine
                 : TranslationOperation.Translate,
-            options.StylePrompt);
+            options.StylePrompt) { ReturnLineIds = lineIds };
         ProviderDispatchCoordinator.ProviderDispatchLease? lease = null;
+        if (_providers.RetryAtUtc(providerId) is { } retryAt)
+        {
+            yield return CreateOutput(execution, string.Empty, false, "provider.http429", null, false)
+                with { RetryAtUtc = retryAt };
+            yield break;
+        }
         string? dispatchError = null;
         try
         {
@@ -260,6 +273,8 @@ public sealed class TranslationChannelRunner
             yield return CreateOutput(execution, string.Empty, false, dispatchError, null, false);
             yield break;
         }
+        string latestBatch = string.Empty;
+        IReadOnlyList<TranslatedSourceLine> presentedLines = Array.Empty<TranslatedSourceLine>();
         await using (lease)
         await foreach (ProviderEvent providerEvent in _providers.StreamAsync(
                            providerId, request, cancellationToken).ConfigureAwait(false))
@@ -267,11 +282,27 @@ public sealed class TranslationChannelRunner
             switch (providerEvent)
             {
                 case ProviderSnapshot snapshot:
-                    yield return CreateOutput(snapshot.Execution, snapshot.CumulativeText, false, null, null, false);
+                    if (!lineIds)
+                        yield return CreateOutput(snapshot.Execution, snapshot.CumulativeText, false, null, null, false);
+                    else
+                    {
+                        bool mayHaveItem = snapshot.CumulativeText.AsSpan(latestBatch.Length).Contains('}');
+                        latestBatch = snapshot.CumulativeText;
+                        if (!mayHaveItem) break;
+                        TranslationOutput partial = TranslationLineBatch.Decode(CreateOutput(
+                            snapshot.Execution, latestBatch, false, null, null, false), sourceCount, partial: true);
+                        if (partial.SourceLines is { } lines && !lines.SequenceEqual(presentedLines))
+                        {
+                            presentedLines = lines;
+                            yield return partial;
+                        }
+                    }
                     break;
                 case ProviderCompleted completed:
                     if (options.MaximumCostPerAttempt is decimal reservedCost) lease!.Settle(reservedCost);
-                    if (cacheKey is not null)
+                    TranslationOutput translated = Decode(CreateOutput(
+                        completed.Execution, completed.FinalText, true, null, null, false));
+                    if (cacheKey is not null && translated.TerminalErrorCode is null)
                     {
                         await _memory!.StoreAsync(
                             options.ProfileId,
@@ -280,16 +311,14 @@ public sealed class TranslationChannelRunner
                             cancellationToken,
                             cachePolicy.PersistentEnabled).ConfigureAwait(false);
                     }
-                    yield return CreateOutput(completed.Execution, completed.FinalText, true, null, null, false);
+                    yield return translated;
                     break;
                 case ProviderFailed failed:
-                    yield return CreateOutput(
-                        failed.Execution,
-                        string.Empty,
-                        false,
-                        failed.ErrorCode,
-                        failed.Retryable ? "retryable" : null,
-                        false);
+                    TranslationOutput failure = CreateOutput(failed.Execution, string.Empty, false,
+                        failed.ErrorCode, failed.Retryable ? "retryable" : null, false) with { RetryAtUtc = failed.RetryAtUtc };
+                    yield return lineIds && latestBatch.Length > 0
+                        ? TranslationLineBatch.Decode(failure with { Text = latestBatch }, sourceCount, partial: true)
+                        : failure;
                     break;
                 case ProviderCancelled cancelled:
                     yield return CreateOutput(
@@ -302,6 +331,9 @@ public sealed class TranslationChannelRunner
                     break;
             }
         }
+
+        TranslationOutput Decode(TranslationOutput output) => lineIds
+            ? TranslationLineBatch.Decode(output, sourceCount) : output;
 
         TranslationOutput CreateOutput(
             StageExecutionToken token,
