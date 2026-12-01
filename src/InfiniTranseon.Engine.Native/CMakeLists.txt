@@ -17,6 +17,7 @@ add_library(InfiniTranseon.Engine.Native STATIC
     src/ocr/readback_ring.cpp
     src/ocr/texture_crop_readback.cpp
     src/ocr/windows_media_ocr.cpp
+    src/overlay/background_restore.cpp
     src/overlay/background_treatment.cpp
     src/overlay/overlay_compositor.cpp
     src/overlay/overlay_renderer.cpp

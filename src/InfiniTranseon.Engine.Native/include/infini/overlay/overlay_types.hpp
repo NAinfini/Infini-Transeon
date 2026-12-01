@@ -25,6 +25,8 @@ struct rect_f final {
 struct point_f final {
     float x{};
     float y{};
+
+    [[nodiscard]] friend bool operator==(const point_f&, const point_f&) = default;
 };
 
 enum class slot_state : std::uint8_t {
@@ -46,6 +48,9 @@ enum class background_mode : std::uint8_t {
     temporal_cache,
     automatic_contrast,
     no_cover,
+    // Removes the captured glyphs by restoring the background they covered, then draws the
+    // translation in their place. Falls back to a translucent blurred backing per line.
+    restore,
 };
 
 enum class text_alignment : std::uint8_t { left, center, right };
@@ -56,6 +61,16 @@ struct color_rgba final {
     float blue{};
     float alpha{1.0F};
     [[nodiscard]] friend bool operator==(const color_rgba&, const color_rgba&) = default;
+};
+
+// Outline or drop shadow measured around the captured glyphs, in target pixels.
+struct text_decoration final {
+    std::optional<color_rgba> outline;
+    float outline_width{};
+    std::optional<color_rgba> shadow;
+    point_f shadow_offset{};
+
+    [[nodiscard]] friend bool operator==(const text_decoration&, const text_decoration&) = default;
 };
 
 struct background_frame final {
@@ -75,6 +90,7 @@ struct slot_line final {
     rect_f bounds{};
     std::uint32_t source_line_count{1U};
     std::optional<color_rgba> source_color;
+    text_decoration source_decoration;
 
     [[nodiscard]] friend bool operator==(const slot_line&, const slot_line&) = default;
 };
@@ -114,6 +130,9 @@ struct region final {
     region_style style{};
     std::optional<rect_f> destination_bounds{};
     std::shared_ptr<const background_frame> background_pixels;
+    // Where background_pixels are drawn when that differs from the displayed bounds (a restored
+    // background reaches past the region so each line keeps a ring of real surrounding pixels).
+    std::optional<rect_f> background_extent{};
     std::vector<slot> ordered_slots;
 };
 

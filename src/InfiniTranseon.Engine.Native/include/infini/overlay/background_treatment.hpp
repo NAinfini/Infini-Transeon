@@ -24,6 +24,9 @@ struct background_result final {
     color_rgba sampled_background,
     bool temporal_cache_available) noexcept;
 
+// Black or white, whichever reads on the given background.
+[[nodiscard]] color_rgba contrast_text_color(color_rgba background) noexcept;
+
 // Dominant contrasting glyph color, sampled from the unblurred capture in source coordinates.
 [[nodiscard]] std::optional<color_rgba> sample_text_color(
     const background_frame& source, rect_f source_extent, rect_f text_bounds) noexcept;

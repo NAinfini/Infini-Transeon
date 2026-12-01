@@ -23,6 +23,14 @@ background_frame::~background_frame() noexcept {
 #endif
 }
 
+color_rgba contrast_text_color(const color_rgba background) noexcept {
+    const float luminance = 0.2126F * background.red +
+        0.7152F * background.green + 0.0722F * background.blue;
+    return luminance > 0.45F
+        ? color_rgba{0.0F, 0.0F, 0.0F, 1.0F}
+        : color_rgba{1.0F, 1.0F, 1.0F, 1.0F};
+}
+
 background_result resolve_background(
     const region_style& style,
     const color_rgba sampled_background,
@@ -39,15 +47,14 @@ background_result resolve_background(
         return {sampled_background, style.text_color, true, true};
     }
     if (style.background == background_mode::automatic_contrast) {
-        const float luminance = 0.2126F * sampled_background.red +
-            0.7152F * sampled_background.green + 0.0722F * sampled_background.blue;
-        const color_rgba text = luminance > 0.45F
-            ? color_rgba{0.0F, 0.0F, 0.0F, 1.0F}
-            : color_rgba{1.0F, 1.0F, 1.0F, 1.0F};
         color_rgba background = sampled_background;
         // Replacement covers the source. Transparency belongs to the explicit translucent mode.
         background.alpha = 1.0F;
-        return {background, text, false, true};
+        return {background, contrast_text_color(sampled_background), false, true};
+    }
+    if (style.background == background_mode::restore) {
+        // The restored pixels carry their own coverage in alpha; each line has its sampled colour.
+        return {color_rgba{0.0F, 0.0F, 0.0F, 0.0F}, style.text_color, true, true};
     }
     return {style.background_color, style.text_color, false,
             style.background != background_mode::offset &&

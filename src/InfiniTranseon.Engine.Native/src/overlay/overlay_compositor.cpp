@@ -215,14 +215,19 @@ compositor_error overlay_compositor::render(
             for (const slot& item : previous_region->ordered_slots)
                 if (!add_masks(item)) return compositor_error::drawing_failed;
         if (masks.empty()) continue;
-        std::vector<ID2D1Geometry*> mask_pointers;
-        for (const auto& mask : masks) mask_pointers.push_back(mask.Get());
-        com_ptr<ID2D1GeometryGroup> background_mask;
-        if (FAILED(impl_->d2d_factory->CreateGeometryGroup(D2D1_FILL_MODE_WINDING,
-                mask_pointers.data(), static_cast<UINT32>(mask_pointers.size()), &background_mask)))
-            return compositor_error::drawing_failed;
-        impl_->d2d_context->PushLayer(D2D1::LayerParameters(region_bounds,
-            background_mask.Get(), D2D1_ANTIALIAS_MODE_ALIASED), nullptr);
+        // A restored background carries its own feathered coverage in alpha and lies exactly
+        // over the captured glyphs; a rectangular clip would cut the feathering into an edge.
+        const bool restored = region.style.background == background_mode::restore;
+        if (!restored) {
+            std::vector<ID2D1Geometry*> mask_pointers;
+            for (const auto& mask : masks) mask_pointers.push_back(mask.Get());
+            com_ptr<ID2D1GeometryGroup> background_mask;
+            if (FAILED(impl_->d2d_factory->CreateGeometryGroup(D2D1_FILL_MODE_WINDING,
+                    mask_pointers.data(), static_cast<UINT32>(mask_pointers.size()), &background_mask)))
+                return compositor_error::drawing_failed;
+            impl_->d2d_context->PushLayer(D2D1::LayerParameters(region_bounds,
+                background_mask.Get(), D2D1_ANTIALIAS_MODE_ALIASED), nullptr);
+        }
         if (region.background_pixels) {
             const background_frame& pixels = *region.background_pixels;
             const D2D1_BITMAP_PROPERTIES properties = D2D1::BitmapProperties(
@@ -240,9 +245,10 @@ compositor_error overlay_compositor::render(
             const float opacity = treatment.uses_cached_pixels
                 ? 1.0F
                 : (std::clamp)(treatment.background.alpha, 0.0F, 1.0F);
+            const rect_f extent = region.background_extent.value_or(display);
             impl_->d2d_context->DrawBitmap(
                 background_bitmap.Get(),
-                region_bounds,
+                D2D1::RectF(extent.x, extent.y, extent.x + extent.width, extent.y + extent.height),
                 opacity,
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         } else if (region.style.background != background_mode::no_cover) {
@@ -252,7 +258,7 @@ compositor_error overlay_compositor::render(
                 return compositor_error::drawing_failed;
             impl_->d2d_context->FillRectangle(region_bounds, background_brush.Get());
         }
-        impl_->d2d_context->PopLayer();
+        if (!restored) impl_->d2d_context->PopLayer();
         for (const slot& current : region.ordered_slots) {
             const auto draw_slot = [&](const slot& value, const float opacity) -> bool {
                 if (opacity <= 0.0F) return true;
@@ -262,7 +268,7 @@ compositor_error overlay_compositor::render(
                 if (FAILED(impl_->d2d_context->CreateSolidColorBrush(
                         to_d2d(treatment.text), &text_brush))) return false;
                 com_ptr<ID2D1SolidColorBrush> outline_brush;
-                if (region.style.outline_width > 0.0F) {
+                if (restored || region.style.outline_width > 0.0F) {
                     color_rgba outline_color = region.style.outline_color;
                     outline_color.alpha *= opacity;
                     if (FAILED(impl_->d2d_context->CreateSolidColorBrush(
@@ -274,8 +280,29 @@ compositor_error overlay_compositor::render(
                     color_rgba text_color = value.lines[index].source_color.value_or(treatment.text);
                     text_color.alpha *= opacity;
                     text_brush->SetColor(to_d2d(text_color));
-                    if (outline_brush && placed.outline_width > 0.0F) {
-                        const float outline = placed.outline_width;
+                    // Restored text copies the captured decoration: its outline colour and
+                    // thickness, or its drop shadow, and nothing the original did not have.
+                    float outline = placed.outline_width;
+                    if (restored) {
+                        const text_decoration& decoration = value.lines[index].source_decoration;
+                        outline = decoration.outline.has_value() && placed.ink_bounds.height >= 16.0F
+                            ? std::clamp(decoration.outline_width, 0.75F, placed.font_size / 12.0F) : 0.0F;
+                        if (outline > 0.0F) {
+                            color_rgba tone = *decoration.outline;
+                            tone.alpha *= opacity;
+                            outline_brush->SetColor(to_d2d(tone));
+                        }
+                        if (decoration.shadow.has_value()) {
+                            color_rgba tone = *decoration.shadow;
+                            tone.alpha *= opacity;
+                            outline_brush->SetColor(to_d2d(tone));
+                            impl_->d2d_context->DrawTextLayout(
+                                D2D1::Point2F(placed.origin.x + decoration.shadow_offset.x,
+                                    placed.origin.y + decoration.shadow_offset.y),
+                                placed.text.Get(), outline_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                        }
+                    }
+                    if (outline_brush && outline > 0.0F) {
                         for (const D2D1_POINT_2F offset : {
                                 D2D1::Point2F(-outline, 0.0F),
                                 D2D1::Point2F(outline, 0.0F),
