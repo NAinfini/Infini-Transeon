@@ -5,6 +5,7 @@
 #include <infini/capture/windows_capture_source.hpp>
 #include <infini/imaging/device_runtime.hpp>
 #include <infini/imaging/change_detector.hpp>
+#include <infini/overlay/background_restore.hpp>
 #include <infini/overlay/background_treatment.hpp>
 #include <infini/overlay/overlay_runtime.hpp>
 #include <infini/ocr/cloud_crop_encoder.hpp>
@@ -424,6 +425,7 @@ struct RuntimeCaptureController::Implementation final
         bool manual_requested{};
         overlay::background_frame_cache background_cache{background_cache_bytes};
         overlay::background_blur_cache background_blurs;
+        overlay::background_restore_cache background_restores;
         std::optional<target_key> non_user_background_key;
         scheduling::latest_worker<std::shared_ptr<capture::captured_frame>> worker;
 
@@ -464,6 +466,7 @@ struct RuntimeCaptureController::Implementation final
             reserved_manual_frame.reset();
             background_cache.clear();
             background_blurs.clear();
+            background_restores.clear();
             non_user_background_key.reset();
         }
 
@@ -1288,6 +1291,8 @@ struct RuntimeCaptureController::Implementation final
         std::optional<ProcessingConfigurationCommand> processing_configuration;
         std::shared_ptr<ProcessingState> processing_state;
         std::map<OcrTrackKey, AcceptedOcrResult> accepted_ocr_results;
+        // Regions whose restored background already reported a translucent fallback.
+        std::set<overlay::identity> restore_fallback_logged;
     };
 
     struct OverlayStatus final
@@ -1724,6 +1729,26 @@ struct RuntimeCaptureController::Implementation final
                 for (auto& slot : region.ordered_slots)
                     for (auto& line : slot.lines)
                         line.source_color = overlay::sample_text_color(*original.frame, original.extent, line.bounds);
+            if (region.style.background == overlay::background_mode::restore)
+            {
+                if (!original.frame)
+                    return {false, status_background_unavailable, "overlay.capturedBackgroundUnavailable"};
+                const auto clean = value.processing_state->background_for(
+                    region.id, true, value.status->pixel_width.load(), value.status->pixel_height.load());
+                const auto reports = value.processing_state->background_restores.apply(region, original.frame,
+                    original.extent, clean.frame, clean.extent, ProcessingState::background_frame_bytes);
+                if (!region.background_pixels)
+                    return {false, status_background_unavailable, "overlay.backgroundRestoreFailed"};
+                const auto fallback = std::ranges::find_if(reports, [](const overlay::restored_box& report)
+                    { return report.source == overlay::restore_source::translucent; });
+                if (fallback != reports.end() && value.restore_fallback_logged.insert(region.id).second)
+                {
+                    const std::string message = std::string("InfiniTranseon overlay: restore fell back to a "
+                        "translucent backing for a region: ") + (fallback->fallback_reason ? fallback->fallback_reason : "unknown") + '\n';
+                    OutputDebugStringA(message.c_str());
+                }
+                continue;
+            }
             if (!captured_background_required) continue;
             const auto background = temporal ? value.processing_state->background_for(
                 region.id, true, value.status->pixel_width.load(), value.status->pixel_height.load()) : original;

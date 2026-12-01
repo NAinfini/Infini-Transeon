@@ -1,0 +1,661 @@
+#include "infini/overlay/background_restore.hpp"
+
+#include "infini/overlay/background_treatment.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <utility>
+
+namespace infini::overlay {
+namespace {
+
+struct rgb final {
+    float r{};
+    float g{};
+    float b{};
+};
+
+[[nodiscard]] float distance(const rgb a, const rgb b) noexcept {
+    const float dr = a.r - b.r, dg = a.g - b.g, db = a.b - b.b;
+    return std::sqrt(dr * dr + dg * dg + db * db);
+}
+
+struct box_i final {
+    int left{};
+    int top{};
+    int right{};
+    int bottom{};
+    [[nodiscard]] int width() const noexcept { return right - left; }
+    [[nodiscard]] int height() const noexcept { return bottom - top; }
+    [[nodiscard]] bool contains(const int x, const int y) const noexcept {
+        return x >= left && x < right && y >= top && y < bottom;
+    }
+};
+
+[[nodiscard]] box_i expand(const box_i value, const int by, const int width, const int height) noexcept {
+    return {(std::max)(0, value.left - by), (std::max)(0, value.top - by),
+        (std::min)(width, value.right + by), (std::min)(height, value.bottom + by)};
+}
+
+// Pull-push pyramid inpainting (Gortler et al.): known pixels are pulled into coarser levels with a
+// separable [1 3 3 1]/8 kernel, then every unknown pixel is pushed back from the bilinearly
+// upsampled coarser level. Known pixels come back unchanged. Scratch memory is kept between calls.
+class push_pull final {
+public:
+    [[nodiscard]] bool fill(std::vector<rgb>& pixels, const std::vector<std::uint8_t>& unknown,
+        const int width, const int height) {
+        dimensions_.clear();
+        offsets_.clear();
+        std::size_t total{};
+        for (int w = width, h = height;;) {
+            dimensions_.push_back({w, h});
+            offsets_.push_back(total);
+            total += static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4U;
+            if (w == 1 && h == 1) break;
+            w = (w + 1) / 2;
+            h = (h + 1) / 2;
+        }
+        data_.resize(total);
+        float* level0 = data_.data();
+        for (std::size_t index{}; index < pixels.size(); ++index) {
+            const float weight = unknown[index] != 0U ? 0.0F : 1.0F;
+            level0[index * 4U] = pixels[index].r * weight;
+            level0[index * 4U + 1U] = pixels[index].g * weight;
+            level0[index * 4U + 2U] = pixels[index].b * weight;
+            level0[index * 4U + 3U] = weight;
+        }
+        static constexpr std::array<float, 4> kernel{0.125F, 0.375F, 0.375F, 0.125F};
+        for (std::size_t level = 1; level < dimensions_.size(); ++level) {
+            const auto [fw, fh] = dimensions_[level - 1U];
+            const auto [cw, ch] = dimensions_[level];
+            const float* fine = data_.data() + offsets_[level - 1U];
+            float* coarse = data_.data() + offsets_[level];
+            for (int y{}; y < ch; ++y) {
+                for (int x{}; x < cw; ++x) {
+                    std::array<float, 4> sum{};
+                    float kernel_sum{};
+                    for (int j{}; j < 4; ++j) {
+                        const int fy = 2 * y - 1 + j;
+                        if (fy < 0 || fy >= fh) continue;
+                        for (int i{}; i < 4; ++i) {
+                            const int fx = 2 * x - 1 + i;
+                            if (fx < 0 || fx >= fw) continue;
+                            const float k = kernel[static_cast<std::size_t>(i)] *
+                                kernel[static_cast<std::size_t>(j)];
+                            const float* source = fine + (static_cast<std::size_t>(fy) * fw + fx) * 4U;
+                            for (std::size_t c{}; c < 4U; ++c) sum[c] += source[c] * k;
+                            kernel_sum += k;
+                        }
+                    }
+                    float* target = coarse + (static_cast<std::size_t>(y) * cw + x) * 4U;
+                    const float scale = kernel_sum > 0.0F ? 1.0F / kernel_sum : 0.0F;
+                    for (std::size_t c{}; c < 4U; ++c) target[c] = sum[c] * scale;
+                }
+            }
+        }
+        float* top = data_.data() + offsets_.back();
+        if (top[3] <= 0.0F) return false;
+        for (std::size_t c{}; c < 3U; ++c) top[c] /= top[3];
+        top[3] = 1.0F;
+        for (std::size_t level = dimensions_.size() - 1U; level-- > 0U;) {
+            const auto [fw, fh] = dimensions_[level];
+            const auto [cw, ch] = dimensions_[level + 1U];
+            float* fine = data_.data() + offsets_[level];
+            const float* coarse = data_.data() + offsets_[level + 1U];
+            for (int y{}; y < fh; ++y) {
+                const float v = (static_cast<float>(y) + 0.5F) * 0.5F - 0.5F;
+                const int y0 = static_cast<int>(std::floor(v));
+                const float fy = v - static_cast<float>(y0);
+                const int ya = std::clamp(y0, 0, ch - 1), yb = std::clamp(y0 + 1, 0, ch - 1);
+                for (int x{}; x < fw; ++x) {
+                    float* target = fine + (static_cast<std::size_t>(y) * fw + x) * 4U;
+                    const float weight = (std::min)(1.0F, target[3]);
+                    if (weight >= 1.0F) {
+                        for (std::size_t c{}; c < 3U; ++c) target[c] /= target[3];
+                        target[3] = 1.0F;
+                        continue;
+                    }
+                    const float u = (static_cast<float>(x) + 0.5F) * 0.5F - 0.5F;
+                    const int x0 = static_cast<int>(std::floor(u));
+                    const float fx = u - static_cast<float>(x0);
+                    const int xa = std::clamp(x0, 0, cw - 1), xb = std::clamp(x0 + 1, 0, cw - 1);
+                    const auto at = [&](const int cx, const int cy, const std::size_t c) {
+                        return coarse[(static_cast<std::size_t>(cy) * cw + cx) * 4U + c];
+                    };
+                    for (std::size_t c{}; c < 3U; ++c) {
+                        const float upsampled =
+                            (at(xa, ya, c) * (1.0F - fx) + at(xb, ya, c) * fx) * (1.0F - fy) +
+                            (at(xa, yb, c) * (1.0F - fx) + at(xb, yb, c) * fx) * fy;
+                        // target holds weight-premultiplied colour of the known contribution.
+                        target[c] = target[c] + (1.0F - weight) * upsampled;
+                    }
+                    target[3] = 1.0F;
+                }
+            }
+        }
+        for (std::size_t index{}; index < pixels.size(); ++index)
+            if (unknown[index] != 0U)
+                pixels[index] = {level0[index * 4U], level0[index * 4U + 1U], level0[index * 4U + 2U]};
+        return true;
+    }
+
+private:
+    struct size final {
+        int w{};
+        int h{};
+    };
+    std::vector<size> dimensions_;
+    std::vector<std::size_t> offsets_;
+    std::vector<float> data_;
+};
+
+[[nodiscard]] rgb read(const std::vector<std::byte>& pixels, const std::uint32_t stride,
+    const int x, const int y) noexcept {
+    const std::size_t offset = static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x) * 4U;
+    return {static_cast<float>(std::to_integer<std::uint8_t>(pixels[offset + 2U])),
+        static_cast<float>(std::to_integer<std::uint8_t>(pixels[offset + 1U])),
+        static_cast<float>(std::to_integer<std::uint8_t>(pixels[offset]))};
+}
+
+[[nodiscard]] std::byte to_byte(const float value) noexcept {
+    return static_cast<std::byte>(static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0F, 255.0F))));
+}
+
+// Light blur of a patch through the shared box blur; returns the blurred colours in patch order.
+[[nodiscard]] std::vector<rgb> blurred(const std::vector<rgb>& patch, const int width, const int height,
+    const std::uint32_t radius, const std::size_t maximum_bytes) {
+    const auto stride = static_cast<std::uint32_t>(width) * 4U;
+    std::vector<std::byte> bytes(static_cast<std::size_t>(stride) * static_cast<std::size_t>(height));
+    for (std::size_t index{}; index < patch.size(); ++index) {
+        bytes[index * 4U] = to_byte(patch[index].b);
+        bytes[index * 4U + 1U] = to_byte(patch[index].g);
+        bytes[index * 4U + 2U] = to_byte(patch[index].r);
+        bytes[index * 4U + 3U] = std::byte{255};
+    }
+    const auto frame = make_background_frame(bytes, static_cast<std::uint32_t>(width),
+        static_cast<std::uint32_t>(height), stride, maximum_bytes);
+    const auto smooth = frame ? blur_background_frame(*frame, radius, maximum_bytes) : nullptr;
+    if (!smooth) return patch;
+    std::vector<rgb> result(patch.size());
+    for (int y{}; y < height; ++y)
+        for (int x{}; x < width; ++x)
+            result[static_cast<std::size_t>(y) * width + x] = read(smooth->pixels, smooth->stride, x, y);
+    return result;
+}
+
+} // namespace
+
+restore_result restore_text_background(
+    const background_frame& live,
+    const background_frame* const clean,
+    const std::span<const restore_box> boxes,
+    const std::size_t maximum_bytes) noexcept {
+    try {
+        const std::size_t frame_bytes = static_cast<std::size_t>(live.stride) * live.height;
+        if (live.width == 0U || live.height == 0U || live.stride < live.width * 4U ||
+            live.pixels.size() != frame_bytes || frame_bytes > maximum_bytes) return {};
+        const bool clean_usable = clean != nullptr && clean->width == live.width &&
+            clean->height == live.height && clean->stride >= clean->width * 4U &&
+            clean->pixels.size() == static_cast<std::size_t>(clean->stride) * clean->height;
+        const int width = static_cast<int>(live.width), height = static_cast<int>(live.height);
+        const std::uint32_t stride = live.width * 4U;
+        std::vector<std::byte> patch(static_cast<std::size_t>(stride) * live.height);
+        // Live pixels with every box restored so far, so a neighbouring line's glyphs do not
+        // pollute the surroundings measured for the next one.
+        std::vector<rgb> current(static_cast<std::size_t>(width) * height);
+        for (int y{}; y < height; ++y)
+            for (int x{}; x < width; ++x)
+                current[static_cast<std::size_t>(y) * width + x] = read(live.pixels, live.stride, x, y);
+
+        restore_result result;
+        result.boxes.reserve(boxes.size());
+        push_pull inpaint;
+        for (const restore_box& box : boxes) {
+            restored_box report{};
+            const rect_f bounds = box.bounds;
+            if (!std::isfinite(bounds.x) || !std::isfinite(bounds.y) || !std::isfinite(bounds.width) ||
+                !std::isfinite(bounds.height) || bounds.width <= 0.0F || bounds.height <= 0.0F) {
+                report.fallback_reason = "invalid box";
+                result.boxes.push_back(report);
+                continue;
+            }
+            const float line_height = box.line_height > 0.0F && std::isfinite(box.line_height)
+                ? box.line_height : bounds.height;
+            const box_i text{
+                std::clamp(static_cast<int>(std::floor(bounds.x)), 0, width),
+                std::clamp(static_cast<int>(std::floor(bounds.y)), 0, height),
+                std::clamp(static_cast<int>(std::ceil(bounds.x + bounds.width)), 0, width),
+                std::clamp(static_cast<int>(std::ceil(bounds.y + bounds.height)), 0, height)};
+            if (text.width() <= 0 || text.height() <= 0) {
+                report.fallback_reason = "box outside the captured frame";
+                result.boxes.push_back(report);
+                continue;
+            }
+            const int margin = (std::max)(2, static_cast<int>(std::lround(line_height * 0.15F)));
+            const box_i zone = expand(text, margin, width, height);
+            const box_i area = expand(text, 2 * margin, width, height);
+            const int pw = area.width(), ph = area.height();
+            const std::size_t count = static_cast<std::size_t>(pw) * static_cast<std::size_t>(ph);
+            const auto local = [&](const int x, const int y) {
+                return static_cast<std::size_t>(y - area.top) * pw + static_cast<std::size_t>(x - area.left);
+            };
+            std::vector<rgb> source(count);
+            std::vector<std::uint8_t> in_zone(count);
+            for (int y = area.top; y < area.bottom; ++y)
+                for (int x = area.left; x < area.right; ++x) {
+                    source[local(x, y)] = current[static_cast<std::size_t>(y) * width + x];
+                    in_zone[local(x, y)] = zone.contains(x, y) ? 1U : 0U;
+                }
+
+            // Surroundings: the ring between the zone and the patch. Texture is the mean
+            // neighbour difference there, which ignores smooth gradients and catches busy scenes.
+            double texture_sum{}, ring_red{}, ring_green{}, ring_blue{};
+            std::size_t texture_pairs{}, ring_pixels{};
+            for (int y = area.top; y < area.bottom; ++y)
+                for (int x = area.left; x < area.right; ++x) {
+                    if (in_zone[local(x, y)] != 0U) continue;
+                    const rgb value = source[local(x, y)];
+                    ring_red += value.r;
+                    ring_green += value.g;
+                    ring_blue += value.b;
+                    ++ring_pixels;
+                    for (const auto [dx, dy] : {std::pair{1, 0}, std::pair{0, 1}}) {
+                        const int nx = x + dx, ny = y + dy;
+                        if (nx >= area.right || ny >= area.bottom || in_zone[local(nx, ny)] != 0U) continue;
+                        const rgb other = source[local(nx, ny)];
+                        texture_sum += (std::abs(value.r - other.r) + std::abs(value.g - other.g) +
+                            std::abs(value.b - other.b)) / 3.0;
+                        ++texture_pairs;
+                    }
+                }
+            if (ring_pixels == 0U) {
+                report.source = restore_source::translucent;
+                report.fallback_reason = "no captured surroundings around the box";
+            } else {
+                report.background = {static_cast<float>(ring_red / ring_pixels / 255.0),
+                    static_cast<float>(ring_green / ring_pixels / 255.0),
+                    static_cast<float>(ring_blue / ring_pixels / 255.0), 1.0F};
+            }
+            const float texture = texture_pairs == 0U ? 0.0F : static_cast<float>(texture_sum / texture_pairs);
+            report.texture = texture;
+            const float core_threshold = (std::max)(40.0F, 24.0F + 3.0F * texture);
+            const float grow_threshold = (std::max)(20.0F, 12.0F + 2.0F * texture);
+
+            // Pass 1: the zone interpolated from its ring alone estimates the local background,
+            // gradients included. Pixels far from it are certainly glyph (or outline, or shadow).
+            std::vector<rgb> estimate = source;
+            std::vector<std::uint8_t> mask(count);
+            if (ring_pixels != 0U && !inpaint.fill(estimate, in_zone, pw, ph)) estimate = source;
+            for (std::size_t index{}; index < count; ++index)
+                mask[index] = in_zone[index] != 0U &&
+                    distance(source[index], estimate[index]) > core_threshold ? 1U : 0U;
+            // Pass 2: re-estimate with only the certain glyph pixels removed, then grow into the
+            // weaker contrast next to them: anti-aliasing, outlines, shadows.
+            const std::vector<std::uint8_t> core = mask;
+            estimate = source;
+            if (std::ranges::any_of(core, [](const std::uint8_t value) { return value != 0U; }) &&
+                !inpaint.fill(estimate, core, pw, ph)) estimate = source;
+            std::vector<float> contrast(count);
+            for (std::size_t index{}; index < count; ++index) {
+                contrast[index] = distance(source[index], estimate[index]);
+                if (in_zone[index] != 0U && contrast[index] > core_threshold) mask[index] = 1U;
+            }
+            const int grow_steps = std::clamp(static_cast<int>(std::lround(line_height * 0.1F)), 1, 6);
+            std::vector<std::uint8_t> next;
+            for (int step{}; step < grow_steps; ++step) {
+                next = mask;
+                for (int y = zone.top; y < zone.bottom; ++y)
+                    for (int x = zone.left; x < zone.right; ++x) {
+                        const std::size_t index = local(x, y);
+                        if (mask[index] != 0U || contrast[index] <= grow_threshold) continue;
+                        if ((x > zone.left && mask[index - 1U] != 0U) ||
+                            (x + 1 < zone.right && mask[index + 1U] != 0U) ||
+                            (y > zone.top && mask[index - pw] != 0U) ||
+                            (y + 1 < zone.bottom && mask[index + pw] != 0U)) next[index] = 1U;
+                    }
+                mask.swap(next);
+            }
+
+            // Decoration: masked pixels that moved away from the text colour relative to the
+            // background (an outline or shadow), rather than toward it (glyph or anti-aliasing).
+            if (box.text_color.has_value()) {
+                const rgb glyph{box.text_color->red * 255.0F, box.text_color->green * 255.0F,
+                    box.text_color->blue * 255.0F};
+                double red{}, green{}, blue{};
+                std::size_t text_count{}, decoration_count{}, perimeter{};
+                std::vector<std::uint8_t> is_text(count);
+                std::vector<std::pair<int, int>> decoration_pixels;
+                for (int y = zone.top; y < zone.bottom; ++y)
+                    for (int x = zone.left; x < zone.right; ++x) {
+                        const std::size_t index = local(x, y);
+                        if (mask[index] == 0U) continue;
+                        const rgb value = source[index], base = estimate[index];
+                        const float toward = (value.r - base.r) * (glyph.r - base.r) +
+                            (value.g - base.g) * (glyph.g - base.g) + (value.b - base.b) * (glyph.b - base.b);
+                        if (toward < 0.0F && contrast[index] > grow_threshold) {
+                            decoration_pixels.emplace_back(x, y);
+                            red += value.r;
+                            green += value.g;
+                            blue += value.b;
+                            ++decoration_count;
+                        } else {
+                            is_text[index] = 1U;
+                            ++text_count;
+                        }
+                    }
+                for (int y = zone.top; y < zone.bottom; ++y)
+                    for (int x = zone.left; x < zone.right; ++x) {
+                        const std::size_t index = local(x, y);
+                        if (is_text[index] == 0U) continue;
+                        if (x == area.left || x + 1 == area.right || y == area.top || y + 1 == area.bottom ||
+                            is_text[index - 1U] == 0U || is_text[index + 1U] == 0U ||
+                            is_text[index - pw] == 0U || is_text[index + pw] == 0U) ++perimeter;
+                    }
+                if (text_count != 0U && perimeter != 0U &&
+                    static_cast<double>(decoration_count) >= 0.25 * static_cast<double>(perimeter)) {
+                    const color_rgba tone{static_cast<float>(red / decoration_count / 255.0),
+                        static_cast<float>(green / decoration_count / 255.0),
+                        static_cast<float>(blue / decoration_count / 255.0), 1.0F};
+                    // A drop shadow is the glyphs shifted one way: some shift of the text covers most
+                    // decoration pixels while the opposite shift covers few. An outline surrounds
+                    // the glyphs, so opposite shifts cover it about equally.
+                    const auto covered = [&](const int sx, const int sy) {
+                        std::size_t hits{};
+                        for (const auto [x, y] : decoration_pixels) {
+                            const int tx = x - sx, ty = y - sy;
+                            if (zone.contains(tx, ty) && is_text[local(tx, ty)] != 0U) ++hits;
+                        }
+                        return hits;
+                    };
+                    const int reach = std::clamp(static_cast<int>(std::lround(line_height * 0.12F)), 1, 6);
+                    std::size_t best{};
+                    int best_x{}, best_y{};
+                    for (int sy = -reach; sy <= reach; ++sy)
+                        for (int sx = -reach; sx <= reach; ++sx) {
+                            if (sx == 0 && sy == 0) continue;
+                            const std::size_t hits = covered(sx, sy);
+                            if (hits > best) { best = hits; best_x = sx; best_y = sy; }
+                        }
+                    const double share = static_cast<double>(best) / static_cast<double>(decoration_count);
+                    const double opposite = static_cast<double>(covered(-best_x, -best_y)) /
+                        static_cast<double>(decoration_count);
+                    if (share >= 0.6 && opposite < 0.3 * share) {
+                        report.decoration.shadow = tone;
+                        report.decoration.shadow_offset = {static_cast<float>(best_x), static_cast<float>(best_y)};
+                    } else {
+                        report.decoration.outline = tone;
+                        report.decoration.outline_width = std::clamp(
+                            static_cast<float>(decoration_count) / static_cast<float>(perimeter), 0.5F, 4.0F);
+                    }
+                }
+            }
+
+            const int dilation = std::clamp(static_cast<int>(std::lround(line_height / 24.0F)), 1, 3);
+            for (int step{}; step < dilation; ++step) {
+                next = mask;
+                for (int y = zone.top; y < zone.bottom; ++y)
+                    for (int x = zone.left; x < zone.right; ++x) {
+                        if (mask[local(x, y)] != 0U) continue;
+                        for (int ny = (std::max)(zone.top, y - 1); ny <= (std::min)(zone.bottom - 1, y + 1); ++ny)
+                            for (int nx = (std::max)(zone.left, x - 1); nx <= (std::min)(zone.right - 1, x + 1); ++nx)
+                                if (mask[local(nx, ny)] != 0U) next[local(x, y)] = 1U;
+                    }
+                mask.swap(next);
+            }
+            std::size_t masked{}, zone_pixels{};
+            for (std::size_t index{}; index < count; ++index) {
+                masked += mask[index];
+                zone_pixels += in_zone[index];
+            }
+            report.masked_fraction = zone_pixels == 0U ? 0.0F
+                : static_cast<float>(masked) / static_cast<float>(zone_pixels);
+            if (masked == 0U && report.source != restore_source::translucent) {
+                report.source = restore_source::untouched;
+                report.confidence = 1.0F;
+                result.boxes.push_back(report);
+                continue;
+            }
+
+            // A confirmed text-free frame of the same place is exact, as long as the scene around
+            // the box still matches it.
+            if (clean_usable && report.source != restore_source::translucent) {
+                double difference{};
+                std::size_t compared{};
+                for (int y = area.top; y < area.bottom; ++y)
+                    for (int x = area.left; x < area.right; ++x) {
+                        if (in_zone[local(x, y)] != 0U) continue;
+                        const rgb a = read(live.pixels, live.stride, x, y);
+                        const rgb b = read(clean->pixels, clean->stride, x, y);
+                        difference += (std::abs(a.r - b.r) + std::abs(a.g - b.g) + std::abs(a.b - b.b)) / 3.0;
+                        ++compared;
+                    }
+                if (compared != 0U && difference / compared < 6.0) {
+                    report.source = restore_source::clean_frame;
+                    report.confidence = 1.0F;
+                    for (int y = area.top; y < area.bottom; ++y)
+                        for (int x = area.left; x < area.right; ++x)
+                            if (mask[local(x, y)] != 0U) source[local(x, y)] = read(clean->pixels, clean->stride, x, y);
+                }
+            }
+
+            if (report.source != restore_source::clean_frame) {
+                if (!inpaint.fill(source, mask, pw, ph)) {
+                    report.source = restore_source::translucent;
+                    report.fallback_reason = "no unmasked pixel to restore from";
+                }
+                const float texture_confidence = std::clamp((22.0F - texture) / 14.0F, 0.0F, 1.0F);
+                const float mask_confidence = std::clamp((0.75F - report.masked_fraction) / 0.3F, 0.0F, 1.0F);
+                report.confidence = report.source == restore_source::translucent ? 0.0F
+                    : (std::min)(texture_confidence, mask_confidence);
+                if (report.source != restore_source::translucent && report.confidence < 0.5F) {
+                    report.source = restore_source::translucent;
+                    report.fallback_reason = texture_confidence < mask_confidence
+                        ? "surroundings too textured to restore"
+                        : "text covers most of the box";
+                }
+                if (report.source != restore_source::translucent) report.source = restore_source::inpainted;
+            }
+
+            std::vector<float> alpha(count);
+            if (report.source == restore_source::translucent) {
+                // Translucent blurred backing over the whole box, fading out across the ring.
+                source = blurred(source, pw, ph,
+                    static_cast<std::uint32_t>((std::max)(2L, std::lround(line_height / 6.0F))), maximum_bytes);
+                for (int y = area.top; y < area.bottom; ++y)
+                    for (int x = area.left; x < area.right; ++x) {
+                        const int outside = (std::max)({zone.left - x, x - (zone.right - 1),
+                            zone.top - y, y - (zone.bottom - 1), 0});
+                        alpha[local(x, y)] = 0.85F * (1.0F - static_cast<float>(outside) /
+                            static_cast<float>(margin + 1));
+                    }
+            } else {
+                if (report.source == restore_source::inpainted) {
+                    const std::vector<rgb> smooth = blurred(source, pw, ph, 1U, maximum_bytes);
+                    for (std::size_t index{}; index < count; ++index)
+                        if (mask[index] != 0U) source[index] = smooth[index];
+                }
+                // Full coverage on the mask, then two feather steps into the live game.
+                for (std::size_t index{}; index < count; ++index) alpha[index] = mask[index] != 0U ? 1.0F : 0.0F;
+                for (const float level : {2.0F / 3.0F, 1.0F / 3.0F}) {
+                    std::vector<float> grown = alpha;
+                    for (int y = area.top; y < area.bottom; ++y)
+                        for (int x = area.left; x < area.right; ++x) {
+                            if (alpha[local(x, y)] > 0.0F) continue;
+                            for (int ny = (std::max)(area.top, y - 1); ny <= (std::min)(area.bottom - 1, y + 1); ++ny)
+                                for (int nx = (std::max)(area.left, x - 1); nx <= (std::min)(area.right - 1, x + 1); ++nx)
+                                    if (alpha[local(nx, ny)] > level) grown[local(x, y)] = level;
+                        }
+                    alpha.swap(grown);
+                }
+                for (int y = area.top; y < area.bottom; ++y)
+                    for (int x = area.left; x < area.right; ++x)
+                        if (mask[local(x, y)] != 0U)
+                            current[static_cast<std::size_t>(y) * width + x] = source[local(x, y)];
+            }
+            for (int y = area.top; y < area.bottom; ++y)
+                for (int x = area.left; x < area.right; ++x) {
+                    const float coverage = alpha[local(x, y)];
+                    const std::size_t offset = static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x) * 4U;
+                    if (coverage <= 0.0F ||
+                        coverage * 255.0F <= static_cast<float>(std::to_integer<std::uint8_t>(patch[offset + 3U])))
+                        continue;
+                    const rgb value = source[local(x, y)];
+                    patch[offset] = to_byte(value.b * coverage);
+                    patch[offset + 1U] = to_byte(value.g * coverage);
+                    patch[offset + 2U] = to_byte(value.r * coverage);
+                    patch[offset + 3U] = to_byte(coverage * 255.0F);
+                }
+            result.boxes.push_back(report);
+        }
+        result.patch = make_background_frame(patch, live.width, live.height, stride, maximum_bytes);
+        if (!result.patch) return {};
+        return result;
+    } catch (...) {
+        return {};
+    }
+}
+
+std::vector<restored_box> restore_region_background(
+    region& value,
+    const background_frame& live,
+    const rect_f live_extent,
+    const background_frame* const clean,
+    const rect_f clean_extent,
+    const std::size_t maximum_bytes) noexcept {
+    try {
+        if (live.width == 0U || live.height == 0U || live_extent.width <= 0.0F ||
+            live_extent.height <= 0.0F || !std::isfinite(live_extent.x) || !std::isfinite(live_extent.y))
+            return {};
+        // Distinct captured lines; several translation channels share the same source lines.
+        std::vector<slot_line*> lines;
+        std::vector<rect_f> unique;
+        float tallest{};
+        for (slot& item : value.ordered_slots)
+            for (slot_line& line : item.lines) {
+                if (line.text.find_first_not_of(u" \t\r\n") == std::u16string::npos ||
+                    line.bounds.width <= 0.0F || line.bounds.height <= 0.0F) continue;
+                lines.push_back(&line);
+                if (std::ranges::find(unique, line.bounds) == unique.end()) unique.push_back(line.bounds);
+                tallest = (std::max)(tallest,
+                    line.bounds.height / static_cast<float>((std::max)(1U, line.source_line_count)));
+            }
+        // Reach past the region so lines on its edge keep a ring of real surroundings.
+        const float pad = tallest > 0.0F ? tallest * 0.35F + 2.0F : 0.0F;
+        const float scale_x = static_cast<float>(live.width) / live_extent.width;
+        const float scale_y = static_cast<float>(live.height) / live_extent.height;
+        const auto pixel_x = [&](const float x) {
+            return std::clamp(std::floor((x - live_extent.x) * scale_x), 0.0F, static_cast<float>(live.width)); };
+        const auto pixel_y = [&](const float y) {
+            return std::clamp(std::floor((y - live_extent.y) * scale_y), 0.0F, static_cast<float>(live.height)); };
+        const float left = pixel_x(value.bounds.x - pad), top = pixel_y(value.bounds.y - pad);
+        const float right = std::clamp(std::ceil((value.bounds.x + value.bounds.width + pad - live_extent.x) * scale_x),
+            0.0F, static_cast<float>(live.width));
+        const float bottom = std::clamp(std::ceil((value.bounds.y + value.bounds.height + pad - live_extent.y) * scale_y),
+            0.0F, static_cast<float>(live.height));
+        if (right <= left || bottom <= top) return {};
+        // The crop in target pixels whose edges fall exactly on frame pixels; the inset keeps
+        // the shared crop from rounding outward by one.
+        const rect_f crop{live_extent.x + left / scale_x, live_extent.y + top / scale_y,
+            (right - left) / scale_x, (bottom - top) / scale_y};
+        const float inset_x = 0.01F / scale_x, inset_y = 0.01F / scale_y;
+        const rect_f inner{crop.x + inset_x, crop.y + inset_y, crop.width - 2.0F * inset_x, crop.height - 2.0F * inset_y};
+        const auto live_crop = crop_background_frame(live, inner, live_extent, maximum_bytes);
+        if (!live_crop) return {};
+        std::shared_ptr<const background_frame> clean_crop;
+        if (clean != nullptr && clean_extent.width > 0.0F && clean_extent.height > 0.0F) {
+            clean_crop = crop_background_frame(*clean, inner, clean_extent, maximum_bytes);
+            if (clean_crop && (clean_crop->width != live_crop->width || clean_crop->height != live_crop->height))
+                clean_crop.reset();
+        }
+        std::vector<restore_box> boxes;
+        boxes.reserve(unique.size());
+        for (const rect_f& bounds : unique) {
+            const auto owner = std::ranges::find_if(lines, [&](const slot_line* line) { return line->bounds == bounds; });
+            boxes.push_back({{(bounds.x - crop.x) * scale_x, (bounds.y - crop.y) * scale_y,
+                bounds.width * scale_x, bounds.height * scale_y},
+                bounds.height * scale_y / static_cast<float>((std::max)(1U, (*owner)->source_line_count)),
+                (*owner)->source_color});
+        }
+        restore_result restored = restore_text_background(*live_crop, clean_crop.get(), boxes, maximum_bytes);
+        if (!restored.patch || restored.boxes.size() != unique.size()) return {};
+        value.background_pixels = std::move(restored.patch);
+        value.background_extent = crop;
+        for (std::size_t index{}; index < unique.size(); ++index) {
+            const restored_box& report = restored.boxes[index];
+            text_decoration decoration = report.decoration;
+            decoration.outline_width /= scale_x;
+            decoration.shadow_offset = {decoration.shadow_offset.x / scale_x, decoration.shadow_offset.y / scale_y};
+            for (slot_line* line : lines) {
+                if (line->bounds != unique[index]) continue;
+                line->source_decoration = decoration;
+                if (!line->source_color.has_value()) line->source_color = contrast_text_color(report.background);
+            }
+        }
+        return std::move(restored.boxes);
+    } catch (...) {
+        return {};
+    }
+}
+
+std::vector<restored_box> background_restore_cache::apply(
+    region& value,
+    const std::shared_ptr<const background_frame>& live,
+    const rect_f live_extent,
+    const std::shared_ptr<const background_frame>& clean,
+    const rect_f clean_extent,
+    const std::size_t maximum_bytes) noexcept {
+    try {
+        if (!live) return {};
+        std::vector<source_line> sources;
+        for (const slot& item : value.ordered_slots)
+            for (const slot_line& line : item.lines)
+                if (line.text.find_first_not_of(u" \t\r\n") != std::u16string::npos)
+                    sources.push_back({line.bounds, line.source_line_count, line.source_color});
+        const std::array<float, 12> geometry{live_extent.x, live_extent.y, live_extent.width, live_extent.height,
+            clean_extent.x, clean_extent.y, clean_extent.width, clean_extent.height,
+            value.bounds.x, value.bounds.y, value.bounds.width, value.bounds.height};
+        const auto restore_lines = [&](const std::vector<restored_line>& restored) {
+            for (slot& item : value.ordered_slots)
+                for (slot_line& line : item.lines)
+                    for (const restored_line& known : restored)
+                        if (known.bounds == line.bounds) {
+                            line.source_color = known.color;
+                            line.source_decoration = known.decoration;
+                        }
+        };
+        {
+            std::scoped_lock lock(gate_);
+            std::erase_if(entries_, [](const auto& item) { return item.second.live.expired(); });
+            const auto found = entries_.find(value.id);
+            if (found != entries_.end() && found->second.live.lock() == live &&
+                found->second.clean.lock() == clean && found->second.geometry == geometry &&
+                found->second.sources == sources) {
+                value.background_pixels = found->second.patch;
+                value.background_extent = found->second.extent;
+                restore_lines(found->second.lines);
+                return found->second.reports;
+            }
+        }
+        std::vector<restored_box> reports = restore_region_background(
+            value, *live, live_extent, clean.get(), clean_extent, maximum_bytes);
+        if (!value.background_pixels) return reports;
+        entry stored{live, clean, geometry, std::move(sources), value.background_pixels, value.background_extent, {}, reports};
+        for (const slot& item : value.ordered_slots)
+            for (const slot_line& line : item.lines)
+                stored.lines.push_back({line.bounds, line.source_color, line.source_decoration});
+        std::scoped_lock lock(gate_);
+        entries_.insert_or_assign(value.id, std::move(stored));
+        return reports;
+    } catch (...) {
+        return {};
+    }
+}
+
+void background_restore_cache::clear() noexcept {
+    std::scoped_lock lock(gate_);
+    entries_.clear();
+}
+
+} // namespace infini::overlay

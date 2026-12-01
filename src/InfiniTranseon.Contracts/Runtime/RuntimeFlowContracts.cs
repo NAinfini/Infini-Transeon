@@ -459,6 +459,12 @@ public enum OverlayBackgroundTreatment
     TemporalCache,
     AutomaticContrast,
     NoCover,
+
+    /// <summary>
+    /// Restores the captured background under the original glyphs and draws the translation in
+    /// their place; falls back to a translucent blurred backing where restoration is not trusted.
+    /// </summary>
+    Restore,
 }
 
 public enum OverlayTextAlignment

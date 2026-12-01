@@ -30,6 +30,7 @@ public static class ProfileOverlaySnapshotFactory
                 OverlayBackgroundMode.Transparent => OverlayBackgroundTreatment.NoCover,
                 OverlayBackgroundMode.Translucent => OverlayBackgroundTreatment.Translucent,
                 OverlayBackgroundMode.CachedCleanBackground => OverlayBackgroundTreatment.TemporalCache,
+                OverlayBackgroundMode.Restore => OverlayBackgroundTreatment.Restore,
                 _ => throw new ArgumentOutOfRangeException(nameof(region)),
             },
             _ => throw new ArgumentOutOfRangeException(nameof(region)),

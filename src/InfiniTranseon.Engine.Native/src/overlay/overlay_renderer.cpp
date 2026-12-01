@@ -30,6 +30,7 @@ apply_error renderer_state::apply(
         const bool captured_background_required =
             region.style.background == background_mode::temporal_cache ||
             region.style.background == background_mode::automatic_contrast ||
+            region.style.background == background_mode::restore ||
             (region.style.background == background_mode::translucent &&
                 region.style.blur_radius > 0.0F);
         if (!nonzero(region.id) || region.ordered_slots.size() > 4U ||

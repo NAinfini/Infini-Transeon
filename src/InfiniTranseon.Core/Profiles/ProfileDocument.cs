@@ -74,6 +74,9 @@ public enum OverlayBackgroundMode
     Transparent,
     Translucent,
     CachedCleanBackground,
+
+    /// <summary>Restore the game's own background where the original text was.</summary>
+    Restore,
 }
 
 public enum ProviderNetworkPolicy
@@ -145,7 +148,7 @@ public sealed record ProfileOcrSettings
 public sealed record ProfileOverlaySettings
 {
     public OverlayMode Mode { get; init; } = OverlayMode.Replace;
-    public OverlayBackgroundMode BackgroundMode { get; init; } = OverlayBackgroundMode.AutomaticContrastBlur;
+    public OverlayBackgroundMode BackgroundMode { get; init; } = OverlayBackgroundMode.Restore;
     public string? BackgroundColor { get; init; }
     public string? TextColor { get; init; }
     public string? OutlineColor { get; init; }

@@ -33,7 +33,11 @@ std::vector<line_layout> layout_slot_lines(
         const float available_width = (std::max)(1.0F,
             bounds.width - (line.source_line_count == 1U ? 0.0F : 2.0F * padding));
         const float available_height = (std::max)(1.0F, bounds.height);
-        const float preferred = value.style.preferred_font_size * pixels_per_dip;
+        // Restored text takes the place of the captured glyphs, so it starts at the captured line
+        // height (an OCR line box holds about 0.85 em of ink) and shrinks only to fit.
+        const float preferred = value.style.background == background_mode::restore
+            ? bounds.height / static_cast<float>((std::max)(1U, line.source_line_count)) / 0.85F
+            : value.style.preferred_font_size * pixels_per_dip;
         line_layout placed{};
         placed.bounds = bounds;
         placed.font_size = preferred;
