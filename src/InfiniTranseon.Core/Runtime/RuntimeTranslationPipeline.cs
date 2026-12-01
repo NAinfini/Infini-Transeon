@@ -61,6 +61,10 @@ public interface IRuntimeTranslationPipeline : IAsyncDisposable
     ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
         ValueTask.FromException<bool>(
             new EngineRuntimeUnsupportedOperationException("toggleHistoryPanel"));
+
+    /// <summary>The running profile's recent translated source texts, newest first.</summary>
+    IReadOnlyList<string> RecentSourceText(Guid profileId) =>
+        throw new EngineRuntimeUnsupportedOperationException("recentSourceText");
 }
 
 /// <summary>
@@ -1051,6 +1055,9 @@ public sealed class RuntimeTranslationPipeline :
         }
         finally { _overlayWrites.Release(); }
     }
+
+    public IReadOnlyList<string> RecentSourceText(Guid profileId) =>
+        _recent.Snapshot(profileId).Select(entry => entry.SourceText).ToArray();
 
     public async ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken)
     {

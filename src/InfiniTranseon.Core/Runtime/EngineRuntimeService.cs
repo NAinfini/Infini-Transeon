@@ -33,6 +33,10 @@ public interface IEngineRuntimeControl
     ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
         ValueTask.FromException<bool>(
             new EngineRuntimeUnsupportedOperationException("toggleHistoryPanel"));
+    ValueTask<IReadOnlyList<string>> GetRecentSourceTextAsync(
+        Guid profileId, CancellationToken cancellationToken) =>
+        ValueTask.FromException<IReadOnlyList<string>>(
+            new EngineRuntimeUnsupportedOperationException("recentSourceText"));
     ValueTask<RuntimeThumbnail> RequestThumbnailAsync(
         TargetInstanceId targetInstanceId,
         int maximumLongEdge,
@@ -323,6 +327,10 @@ public sealed class EngineRuntimeService :
 
     public ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
         WithControlAsync(control => control.ToggleHistoryPanelAsync(cancellationToken));
+
+    public ValueTask<IReadOnlyList<string>> GetRecentSourceTextAsync(
+        Guid profileId, CancellationToken cancellationToken) =>
+        WithControlAsync(control => control.GetRecentSourceTextAsync(profileId, cancellationToken));
 
     public ValueTask SetTargetsPausedAsync(
         IReadOnlyCollection<TargetInstanceId> targetInstanceIds,

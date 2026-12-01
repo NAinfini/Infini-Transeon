@@ -166,6 +166,13 @@ public interface IEngineRuntime : IAsyncDisposable
     ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
         ValueTask.FromException<bool>(new NotSupportedException("engine.runtime.unsupported.toggleHistoryPanel"));
 
+    /// <summary>
+    /// The running profile's recently translated source texts, newest first (session memory only;
+    /// cleared when the profile stops). Feed these to glossary-name suggestions.
+    /// </summary>
+    ValueTask<IReadOnlyList<string>> GetRecentSourceTextAsync(Guid profileId, CancellationToken cancellationToken) =>
+        ValueTask.FromException<IReadOnlyList<string>>(new NotSupportedException("engine.runtime.unsupported.recentSourceText"));
+
     /// <summary>Request one bounded preview frame for a running target.</summary>
     ValueTask<RuntimeThumbnail> RequestThumbnailAsync(
         TargetInstanceId targetInstanceId,

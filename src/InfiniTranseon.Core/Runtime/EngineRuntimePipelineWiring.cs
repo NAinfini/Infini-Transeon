@@ -173,6 +173,8 @@ public sealed class PausableRuntimeTranslationPipeline :
     public ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
         _inner.ToggleHistoryPanelAsync(cancellationToken);
 
+    public IReadOnlyList<string> RecentSourceText(Guid profileId) => _inner.RecentSourceText(profileId);
+
     public ValueTask DisposeAsync() => _inner.DisposeAsync();
 
     private async ValueTask SetInnerPausedAsync(
@@ -513,6 +515,10 @@ public sealed class DefaultEngineRuntimeControl :
 
     public ValueTask<bool> ToggleHistoryPanelAsync(CancellationToken cancellationToken) =>
         _pause.ToggleHistoryPanelAsync(cancellationToken);
+
+    public ValueTask<IReadOnlyList<string>> GetRecentSourceTextAsync(
+        Guid profileId, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(_pause.RecentSourceText(profileId));
 
     public async ValueTask RequestManualOcrAsync(CancellationToken cancellationToken)
     {
