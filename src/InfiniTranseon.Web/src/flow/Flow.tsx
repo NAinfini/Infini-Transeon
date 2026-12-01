@@ -4,6 +4,7 @@ import type { CaptureTarget, NormalizedRect, ProfileSummary, Provider, Snapshot,
 import { useT } from '../i18n';
 import { isActive, useApp } from '../state';
 import { Check, ErrorNotice, Field, Icon, Spinner } from '../ui';
+import { AddCustomService } from './AddCustomService';
 import { AreaList, RegionEditor } from './RegionEditor';
 import { ServiceKey } from './ServiceKey';
 
@@ -445,6 +446,11 @@ function StepArea(props: {
   );
 }
 
+const SERVICE_GROUPS = ['llm', 'mt', 'local'] as const;
+/** Local packages run on this PC; services with a selectable model are LLMs; the rest are machine translation. */
+const serviceGroup = (p: Provider): (typeof SERVICE_GROUPS)[number] =>
+  p.kind === 'local' ? 'local' : p.canOverrideModel ? 'llm' : 'mt';
+
 function StepStart(props: {
   target: CaptureTarget;
   regions: NormalizedRect[];
@@ -462,13 +468,17 @@ function StepStart(props: {
   const [providers, setProviders] = useState<Provider[] | null>(null);
   const [providerId, setProviderId] = useState<string | null>(null);
   const [choosing, setChoosing] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     (async () => {
       try {
-        const list = (await call('providers.list', {})).filter((p) => p.translation);
+        // Translation services only (OCR engines are managed under Advanced), ready ones first.
+        const list = (await call('providers.list', {}))
+          .filter((p) => p.translation)
+          .sort((a, b) => Number(b.ready) - Number(a.ready));
         setProviders(list);
         const ready = list.find((p) => p.ready);
         setProviderId(ready?.id ?? list.find((p) => p.selectable)?.id ?? null);
@@ -550,24 +560,40 @@ function StepStart(props: {
         ) : choosing ? (
           <>
             {!providers.some((p) => p.ready) && <p className="muted">{t('step3.serviceSetupHint')}</p>}
-            <div className="service-options" role="group" aria-label={t('step3.chooseService')}>
-              {providers.map((p) => (
-                <button
-                  key={p.id}
-                  className="service-option"
-                  aria-pressed={p.id === providerId}
-                  disabled={!p.selectable}
-                  onClick={() => setProviderId(p.id)}
-                  title={p.selectable ? undefined : t('step3.unavailable')}
-                >
-                  <span>{p.name}</span>
-                  {p.ready ? (
-                    <span className="pill ok">{t('services.ready')}</span>
-                  ) : !p.selectable ? (
-                    <span className="pill no-dot">{t('services.unavailable')}</span>
-                  ) : null}
-                </button>
-              ))}
+            {SERVICE_GROUPS.map((group) => {
+              const members = providers.filter((p) => serviceGroup(p) === group);
+              if (members.length === 0) return null;
+              return (
+                <div key={group} className="service-group">
+                  <div className="subtle" id={`service-group-${group}`}>
+                    {t(`step3.group.${group}`)}
+                  </div>
+                  <div className="service-options" role="group" aria-labelledby={`service-group-${group}`}>
+                    {members.map((p) => (
+                      <button
+                        key={p.id}
+                        className="service-option"
+                        aria-pressed={p.id === providerId}
+                        disabled={!p.selectable}
+                        onClick={() => setProviderId(p.id)}
+                        title={p.selectable ? undefined : t('step3.unavailable')}
+                      >
+                        <span>{p.name}</span>
+                        {p.ready ? (
+                          <span className="pill ok">{t('services.ready')}</span>
+                        ) : !p.selectable ? (
+                          <span className="pill no-dot">{t('services.unavailable')}</span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+            <div>
+              <button className="btn btn-quiet btn-small" onClick={() => setAdding(true)}>
+                {t('services.add')}
+              </button>
             </div>
           </>
         ) : provider ? (
@@ -586,6 +612,16 @@ function StepStart(props: {
           />
         )}
       </div>
+      {adding && (
+        <AddCustomService
+          onClose={() => setAdding(false)}
+          onAdded={(added) => {
+            setAdding(false);
+            setProviders((list) => [...(list ?? []), added]);
+            setProviderId(added.id);
+          }}
+        />
+      )}
 
       <div style={{ marginTop: 16 }}>
         <ErrorNotice code={error} />

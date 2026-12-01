@@ -72,6 +72,9 @@ const en = {
   'step3.starting': 'Starting…',
   'step3.notReady': 'Set up the translation service first.',
   'step3.unavailable': 'Not available on this PC',
+  'step3.group.llm': 'Recommended · AI translation (LLM)',
+  'step3.group.mt': 'Machine translation',
+  'step3.group.local': 'On this PC',
 
   'running.title': 'Translating {name}',
   'running.hint': 'Translations appear over the game. You can close this window — it keeps running in the tray.',
@@ -410,6 +413,9 @@ const zh: Record<MessageKey, string> = {
   'step3.starting': '正在启动…',
   'step3.notReady': '请先设置翻译服务。',
   'step3.unavailable': '此电脑上不可用',
+  'step3.group.llm': '推荐 · AI 翻译（大模型）',
+  'step3.group.mt': '机器翻译',
+  'step3.group.local': '本机',
 
   'running.title': '正在翻译 {name}',
   'running.hint': '译文会显示在游戏画面上。可以关闭此窗口——程序会在托盘中继续运行。',

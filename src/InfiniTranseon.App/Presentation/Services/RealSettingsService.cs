@@ -570,6 +570,7 @@ public sealed class RealSettingsService : ISettingsService
         {
             Id = "ocr.windows",
             IsSelectable = false,
+            IsTranslationProvider = false,
             IsOcrProvider = true,
             IsLocalModel = true,
             CanDownloadModel = false,
