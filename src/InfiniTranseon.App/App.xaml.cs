@@ -103,6 +103,24 @@ public partial class App : Application
                     new Dictionary<string, StatusArgument>()));
             }
 
+            if (LegacyUiPreferencesMigration.RunAsync(
+                    Services.GetRequiredService<AppDataOptions>().RootDirectory,
+                    Services.GetRequiredService<Core.Settings.ApplicationSettingsRepository>())
+                .GetAwaiter()
+                .GetResult() is string migrationFailure)
+            {
+                statusLog.Record(new StatusEvent(
+                    DateTimeOffset.UtcNow,
+                    "app.startup",
+                    "webui.preferences.unreadable",
+                    "status.app.webui",
+                    StatusEventSeverity.Warning,
+                    new Dictionary<string, StatusArgument>
+                    {
+                        ["failureType"] = StatusArgument.Id(migrationFailure),
+                    }));
+            }
+
             // Read the persisted settings up front so the launch reflects the stored theme. The awaits
             // inside the repository use ConfigureAwait(false), so this one-time startup block cannot
             // deadlock the dispatcher. A failure here is a real settings/database fault and is routed to

@@ -47,7 +47,8 @@ public sealed record ApplicationSettings(
     IReadOnlyList<Guid>? PinnedProfileIds = null,
     AppOcrBackend OcrBackend = AppOcrBackend.Automatic,
     IReadOnlyDictionary<string, string>? ProviderModels = null,
-    IReadOnlyDictionary<string, ModelReasoningEffort>? ProviderReasoningEfforts = null)
+    IReadOnlyDictionary<string, ModelReasoningEffort>? ProviderReasoningEfforts = null,
+    bool CheckUpdatesOnStartup = true)
 {
     public IReadOnlyList<AppHotkeyBinding> EffectiveHotkeys =>
         HotkeyDefaults.Complete(Hotkeys);
@@ -339,6 +340,23 @@ public interface IGlossaryService
         Guid profileId,
         string source,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Merges a glossary file (.itrglossary) into the profile; an imported term replaces one with the same source.</summary>
+    Task<GlossaryState> ImportAsync(Guid profileId, Stream source, CancellationToken cancellationToken = default);
+
+    Task ExportAsync(Guid profileId, Stream destination, CancellationToken cancellationToken = default);
+
+    /// <summary>Saves a new style prompt version and makes it the active one.</summary>
+    Task<GlossaryState> SaveStylePromptAsync(
+        Guid profileId,
+        string name,
+        string template,
+        CancellationToken cancellationToken = default);
+
+    Task<GlossaryState> ActivateStylePromptAsync(
+        Guid profileId,
+        int version,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -371,6 +389,20 @@ public interface ISettingsService
     Task RemoveCustomProviderAsync(
         string providerId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sets or clears (null) a provider's endpoint, model and reasoning-effort overrides. A value equal
+    /// to the provider's default clears the override. Moving the endpoint to another origin needs the
+    /// key entered again (<paramref name="apiKey"/>), because a stored key is bound to its origin.
+    /// </summary>
+    Task<ProviderRow> ConfigureProviderAsync(
+        string providerId,
+        string? endpoint,
+        string? model,
+        ModelReasoningEffort? reasoningEffort,
+        string? apiKey,
+        CancellationToken cancellationToken = default) =>
+        Task.FromException<ProviderRow>(new NotSupportedException("settings.unsupported.configureProvider"));
 }
 
 // Update metadata and progress only. Release manifests and downloaded binaries are verified by the

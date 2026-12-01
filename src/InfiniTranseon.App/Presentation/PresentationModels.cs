@@ -256,7 +256,9 @@ public sealed record WorkbenchProfileDraft(
 
 public sealed record GlossaryState(
     IReadOnlyList<ProfileGlossaryEntry> Entries,
-    IReadOnlyList<GlossarySuggestion> PendingSuggestions);
+    IReadOnlyList<GlossarySuggestion> PendingSuggestions,
+    IReadOnlyList<ProfileStylePromptVersion> StylePrompts,
+    int ActiveStylePrompt);
 
 public sealed record RunningTarget(
     string ProfileName,

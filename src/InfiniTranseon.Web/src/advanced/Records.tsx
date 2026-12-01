@@ -84,6 +84,7 @@ function Glossary({ profileId }: { profileId: string }) {
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<{ entry: GlossaryEntry; replacing: string | null } | null>(null);
   const [accepting, setAccepting] = useState<{ source: string; target: string } | null>(null);
+  const [exported, setExported] = useState(false);
 
   const run = async (action: () => Promise<GlossaryView>) => {
     setBusy(true);
@@ -101,6 +102,17 @@ function Glossary({ profileId }: { profileId: string }) {
   }, [profileId]);
 
   if (!view) return error ? <ErrorNotice code={error} /> : <Spinner />;
+  const importFile = () =>
+    run(async () => (await call('glossary.import', { profileId })) ?? view);
+  const exportFile = async () => {
+    setError(null);
+    setExported(false);
+    try {
+      setExported((await call('glossary.export', { profileId })).saved);
+    } catch (e) {
+      setError(errorCode(e));
+    }
+  };
   return (
     <>
       <section className="card adv-section" aria-labelledby="suggestions-title">
@@ -148,9 +160,18 @@ function Glossary({ profileId }: { profileId: string }) {
       <section className="card adv-section">
         <div className="row-actions" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
           <h2>{t('adv.glossary')}</h2>
-          <button className="btn btn-small" onClick={() => setEditing({ entry: { source: '', target: '', notes: '' }, replacing: null })}>
-            {t('glossary.add')}
-          </button>
+          <div className="row-actions" style={{ alignItems: 'center' }}>
+            {exported && <span className="pill ok">{t('glossary.exported')}</span>}
+            <button className="btn btn-small btn-quiet" disabled={busy} onClick={importFile}>
+              {t('glossary.import')}
+            </button>
+            <button className="btn btn-small btn-quiet" onClick={exportFile}>
+              {t('glossary.export')}
+            </button>
+            <button className="btn btn-small" onClick={() => setEditing({ entry: { source: '', target: '', notes: '' }, replacing: null })}>
+              {t('glossary.add')}
+            </button>
+          </div>
         </div>
         {view.entries.length === 0 ? (
           <p className="muted">{t('glossary.empty')}</p>
@@ -189,6 +210,7 @@ function Glossary({ profileId }: { profileId: string }) {
           </table>
         )}
       </section>
+      <StylePrompts view={view} busy={busy} onRun={run} profileId={profileId} />
       <ErrorNotice code={error} />
 
       <Modal
@@ -271,6 +293,78 @@ function Glossary({ profileId }: { profileId: string }) {
         )}
       </Modal>
     </>
+  );
+}
+
+/** Style prompt versions: pick the one in use, or save the edited text as a new version. */
+function StylePrompts(props: {
+  view: GlossaryView;
+  busy: boolean;
+  profileId: string;
+  onRun: (action: () => Promise<GlossaryView>) => Promise<void>;
+}) {
+  const t = useT();
+  const { view, profileId } = props;
+  const active = view.stylePrompts.find((p) => p.version === view.activeStylePrompt) ?? null;
+  const [name, setName] = useState('');
+  const [template, setTemplate] = useState(active?.template ?? '');
+  return (
+    <section className="card adv-section" aria-labelledby="prompts-title">
+      <div>
+        <h2 id="prompts-title">{t('prompts.title')}</h2>
+        <p className="subtle" style={{ marginTop: 4 }}>
+          {t('prompts.hint')}
+        </p>
+      </div>
+      {view.stylePrompts.length === 0 ? (
+        <p className="muted">{t('prompts.none')}</p>
+      ) : (
+        <div style={{ maxWidth: 360 }}>
+          <Field label={t('prompts.version')}>
+            {(id) => (
+              <select
+                id={id}
+                className="select"
+                disabled={props.busy}
+                value={view.activeStylePrompt}
+                onChange={(e) => {
+                  const version = Number(e.target.value);
+                  setTemplate(view.stylePrompts.find((p) => p.version === version)?.template ?? '');
+                  void props.onRun(() => call('glossary.activatePrompt', { profileId, version }));
+                }}
+              >
+                {view.stylePrompts.map((p) => (
+                  <option key={p.version} value={p.version}>
+                    v{p.version} · {p.name} · {formatTime(p.createdAt)}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+        </div>
+      )}
+      <Field label={t('prompts.template')}>
+        {(id) => <textarea id={id} className="input" rows={5} value={template} onChange={(e) => setTemplate(e.target.value)} />}
+      </Field>
+      <div className="row-actions" style={{ alignItems: 'flex-end' }}>
+        <div style={{ minWidth: 240 }}>
+          <Field label={t('prompts.name')}>
+            {(id) => <input id={id} className="input" value={name} onChange={(e) => setName(e.target.value)} />}
+          </Field>
+        </div>
+        <button
+          className="btn btn-primary btn-small"
+          disabled={props.busy || !name.trim() || !template.trim()}
+          onClick={async () => {
+            await props.onRun(() => call('glossary.savePrompt', { profileId, name: name.trim(), template }));
+            setName('');
+          }}
+        >
+          {t('prompts.saveNew')}
+        </button>
+      </div>
+      <p className="subtle">{t('prompts.cacheNote')}</p>
+    </section>
   );
 }
 

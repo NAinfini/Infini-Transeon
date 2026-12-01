@@ -4,10 +4,12 @@ import type { Transport } from './client';
 import {
   PROTOCOL_VERSION,
   type CaptureTarget,
+  type Channel,
   type EventEnvelope,
   type EventName,
   type Events,
   type GlossaryView,
+  type LocalModel,
   type Methods,
   type MethodName,
   type ProfileSettings,
@@ -44,33 +46,76 @@ export function createMockTransport(): Transport {
     closeToTray: true,
     strictOffline: false,
     historyRetention: 'days30',
-    hotkeys: [
-      { action: 'ToggleOverlay', gesture: 'Ctrl+Alt+O', enabled: true },
-      { action: 'PauseAll', gesture: 'Ctrl+Alt+P', enabled: true },
-      { action: 'ManualOcr', gesture: 'Ctrl+Alt+T', enabled: true },
-      { action: 'DismissTranslation', gesture: 'Ctrl+Alt+D', enabled: true },
-      { action: 'ToggleHistoryPanel', gesture: 'Ctrl+Alt+H', enabled: true },
-      { action: 'ReplaySpeech', gesture: 'Ctrl+Alt+R', enabled: true },
-      { action: 'CycleTranslationGroup', gesture: 'Ctrl+Alt+G', enabled: false },
-      { action: 'EmergencyStop', gesture: 'Ctrl+Alt+Shift+X', enabled: true },
-    ],
+    hotkeys: (
+      [
+        ['ToggleOverlay', 'Ctrl+Alt+O', true],
+        ['PauseAll', 'Ctrl+Alt+P', true],
+        ['ManualOcr', 'Ctrl+Alt+T', true],
+        ['DismissTranslation', 'Ctrl+Alt+D', true],
+        ['ToggleHistoryPanel', 'Ctrl+Alt+H', true],
+        ['ReplaySpeech', 'Ctrl+Alt+R', true],
+        ['CycleTranslationGroup', 'Ctrl+Alt+G', false],
+        ['EmergencyStop', 'Ctrl+Alt+Shift+X', true],
+      ] as const
+    ).map(([action, gesture, enabled]) => ({ action, gesture, enabled, scope: 'allRunningTargets' as const, targets: [] })),
   };
 
+  // The host orders windows largest first and leaves out its own, cloaked, tool and zero-area windows.
   const targets: CaptureTarget[] = [
-    { id: uuid(), name: 'Elden Ring', kind: 'window', processName: 'eldenring.exe', width: 2560, height: 1440, capturable: true, errorCode: null },
-    { id: uuid(), name: 'Persona 5 Royal', kind: 'window', processName: 'P5R.exe', width: 1920, height: 1080, capturable: true, errorCode: null },
-    { id: uuid(), name: 'Final Fantasy XIV', kind: 'window', processName: 'ffxiv_dx11.exe', width: 1920, height: 1080, capturable: false, errorCode: 'capture.target.protected' },
-    { id: uuid(), name: 'Untitled - Notepad', kind: 'window', processName: 'notepad.exe', width: 1280, height: 720, capturable: true, errorCode: null },
+    { id: uuid(), name: 'Elden Ring', kind: 'window', processName: 'eldenring', width: 2560, height: 1440, capturable: true, errorCode: null },
+    { id: uuid(), name: 'Persona 5 Royal', kind: 'window', processName: 'P5R', width: 1920, height: 1080, capturable: true, errorCode: null },
+    { id: uuid(), name: 'Final Fantasy XIV', kind: 'window', processName: 'ffxiv_dx11', width: 1920, height: 1080, capturable: false, errorCode: 'capture.target.protected' },
+    { id: uuid(), name: 'Untitled - Notepad', kind: 'window', processName: 'notepad', width: 1280, height: 720, capturable: true, errorCode: null },
     { id: uuid(), name: 'Display 1 (primary)', kind: 'display', processName: null, width: 2560, height: 1440, capturable: true, errorCode: null },
   ];
 
+  const service = (p: Partial<Provider> & Pick<Provider, 'id' | 'name'>): Provider => ({
+    kind: 'cloud',
+    ready: false,
+    selectable: true,
+    translation: true,
+    vision: false,
+    credentials: [{ referenceId: `${p.id}.apiKey`, name: 'API key', present: false }],
+    requiresEndpoint: false,
+    endpoint: null,
+    defaultEndpoint: null,
+    canOverrideEndpoint: false,
+    model: null,
+    defaultModel: null,
+    canOverrideModel: false,
+    reasoningEffort: null,
+    canOverrideReasoningEffort: false,
+    ...p,
+  });
+  const llm = (id: string, name: string, endpoint: string, model: string, kind: Provider['kind'] = 'cloud') =>
+    service({
+      id,
+      name,
+      kind,
+      vision: true,
+      endpoint,
+      defaultEndpoint: endpoint,
+      canOverrideEndpoint: true,
+      model,
+      defaultModel: model,
+      canOverrideModel: true,
+      canOverrideReasoningEffort: true,
+    });
   const providers: Provider[] = [
-    { id: 'deepl', name: 'DeepL', kind: 'cloud', ready: false, selectable: true, translation: true, vision: false, credentials: [{ referenceId: 'deepl.apiKey', name: 'API key', present: false }], requiresEndpoint: false, endpoint: null },
-    { id: 'openai', name: 'OpenAI', kind: 'cloud', ready: false, selectable: true, translation: true, vision: true, credentials: [{ referenceId: 'openai.apiKey', name: 'API key', present: false }], requiresEndpoint: false, endpoint: 'https://api.openai.com/v1' },
-    { id: 'google', name: 'Google Translate', kind: 'cloud', ready: false, selectable: true, translation: true, vision: false, credentials: [{ referenceId: 'google.apiKey', name: 'API key', present: false }], requiresEndpoint: false, endpoint: null },
-    { id: 'local.nllb', name: 'Offline model (NLLB)', kind: 'local', ready: false, selectable: false, translation: true, vision: false, credentials: [], requiresEndpoint: false, endpoint: null },
+    service({ id: 'deepl', name: 'DeepL' }),
+    llm('openai', 'OpenAI', 'https://api.openai.com/v1/', 'gpt-4o-mini'),
+    service({ id: 'google', name: 'Google Translate' }),
+    service({ id: 'local.nllb', name: 'Offline model (NLLB)', kind: 'local', selectable: false, credentials: [] }),
   ];
 
+  const models: LocalModel[] = [
+    { modelId: 'nllb-200-distilled-600m', version: '1.0.0', name: 'NLLB-200 (600M)', kind: 'translation', state: 'notInstalled', downloadBytes: 1_284_000_000, license: 'CC-BY-NC-4.0', runtime: 'ctranslate2', sourceLanguages: ['ja', 'ko', 'en'], targetLanguages: ['zh-Hans', 'en'], canInstall: true, canRemove: false },
+    { modelId: 'ppocr-v4-japan', version: '4.0.1', name: 'PP-OCRv4 Japanese', kind: 'ocr', state: 'installed', downloadBytes: 15_700_000, license: 'Apache-2.0', runtime: 'ppocr-onnx-v4', sourceLanguages: ['ja'], targetLanguages: [], canInstall: false, canRemove: true },
+    { modelId: 'ppocr-v4-korean', version: '4.0.1', name: 'PP-OCRv4 Korean', kind: 'ocr', state: 'notInstalled', downloadBytes: 14_200_000, license: 'Apache-2.0', runtime: 'ppocr-onnx-v4', sourceLanguages: ['ko'], targetLanguages: [], canInstall: true, canRemove: false },
+  ];
+  let modelCancel: (() => void) | null = null;
+
+  const defaultGroup = uuid();
   const profiles: (ProfileSettings & { providerId: string; targetLiveId: string | null })[] = [];
   if (query.has('profiles')) {
     profiles.push(makeProfile('Persona 5 Royal', targets[1].id, [{ x: 0.1, y: 0.7, width: 0.8, height: 0.22 }], 'deepl', 'ja', 'en', 'continuous'));
@@ -90,6 +135,21 @@ export function createMockTransport(): Transport {
     target: string,
     triggerMode: 'continuous' | 'onHotkey',
   ) {
+    const channel = (): Channel => ({
+      channelId: uuid(),
+      translationGroupId: defaultGroup,
+      providerId,
+      label: providerId,
+      enabled: true,
+      refinementProviderIds: [],
+      fallbackProviderIds: [],
+      retryCount: 0,
+      attemptTimeoutMs: 30000,
+      includeGameContext: true,
+      includeRecentContext: true,
+      memoryCache: true,
+      persistentCache: false,
+    });
     return {
       profileId: uuid(),
       name,
@@ -103,6 +163,8 @@ export function createMockTransport(): Transport {
       speechVoiceId: '',
       providerId,
       targetLiveId: liveId,
+      translationGroups: [{ id: defaultGroup, name: 'Default' }],
+      activeTranslationGroupId: defaultGroup,
       targets: [
         {
           targetId: uuid(),
@@ -129,6 +191,7 @@ export function createMockTransport(): Transport {
             visionFallbackEnabled: false,
             visionFallbackProviderId: '',
             visionFallbackMinimumConfidence: 0.6,
+            channels: [channel()],
           })),
         },
       ],
@@ -163,7 +226,14 @@ export function createMockTransport(): Transport {
   const glossary = (id: string) => {
     let g = glossaries.get(id);
     if (!g) {
-      g = { entries: [{ source: 'Morgana', target: 'Morgana', notes: 'Cat. Keep the name.' }], suggestions: [] };
+      g = {
+        entries: [{ source: 'Morgana', target: 'Morgana', notes: 'Cat. Keep the name.' }],
+        suggestions: [],
+        stylePrompts: [
+          { version: 1, name: 'Casual', template: 'Keep the tone casual and keep honorifics.', createdAt: new Date(Date.now() - 86400000).toISOString() },
+        ],
+        activeStylePrompt: 1,
+      };
       glossaries.set(id, g);
     }
     return g;
@@ -209,6 +279,23 @@ export function createMockTransport(): Transport {
       await delay(150);
       return targets;
     },
+    'targets.thumbnail': async ({ targetId }) => {
+      const t = targets.find((x) => x.id === targetId);
+      if (!t) throw new MockError('capture.target.notFound');
+      if (!t.capturable) throw new MockError('capture.stillFrame.unavailable');
+      await delay(120);
+      const height = Math.round((320 * t.height) / t.width);
+      return { imageUrl: drawFakeScene(t.name, 320, height), width: 320, height };
+    },
+    'ocr.test': async ({ targetId, sourceLanguage }) => {
+      if (!targets.some((x) => x.id === targetId && x.capturable)) throw new MockError('capture.target.notFound');
+      await delay(300);
+      return { text: 'ようこそ、怪盗団へ。', latencyMs: 84, engineLanguage: sourceLanguage === 'auto' ? 'en-US' : sourceLanguage };
+    },
+    'hotkeys.targets': () =>
+      profiles.flatMap((p) =>
+        p.targets.map((t) => ({ profileId: p.profileId, profileTargetId: t.targetId, profileName: p.name, targetName: t.name })),
+      ),
     'targets.snapshot': async ({ targetId }) => {
       const t = targets.find((x) => x.id === targetId);
       if (!t) throw new MockError('capture.target.notFound');
@@ -243,7 +330,92 @@ export function createMockTransport(): Transport {
       const text = targetLanguage.startsWith('zh') ? '你好，冒险者。' : 'Hello, adventurer.';
       return { ok: true, text, latencyMs: 312, errorCode: null };
     },
+    'providers.configure': ({ providerId, endpoint, model, reasoningEffort, apiKey }) => {
+      const p = findProvider(providerId);
+      if (endpoint !== null && !/^https:\/\/[^/?#]+/.test(endpoint)) throw new MockError('provider.endpoint.invalid');
+      const nextEndpoint = endpoint ?? p.defaultEndpoint;
+      const host = (url: string | null) => (url ? new URL(url).host : null);
+      if (host(nextEndpoint) !== host(p.endpoint) && p.credentials.some((c) => c.present) && !apiKey)
+        throw new MockError('provider.credential.reentryRequired');
+      Object.assign(p, { endpoint: nextEndpoint, model: model ?? p.defaultModel, reasoningEffort });
+      if (apiKey) p.credentials.forEach((c) => (c.present = true));
+      refreshReady(p);
+      return p;
+    },
+    'providers.addCustom': ({ name, endpoint, model, reasoningEffort, apiKey }) => {
+      if (!name.trim()) throw new MockError('provider.name.invalid');
+      if (!/^https:\/\/[^/?#]+/.test(endpoint)) throw new MockError('provider.endpoint.invalid');
+      if (!model.trim()) throw new MockError('provider.model.invalid');
+      if (!apiKey.trim()) throw new MockError('provider.credential.empty');
+      const p = llm(`llm.custom.${uuid().replace(/-/g, '')}`, name.trim(), endpoint, model.trim(), 'custom');
+      p.reasoningEffort = reasoningEffort;
+      p.credentials.forEach((c) => (c.present = true));
+      refreshReady(p);
+      providers.push(p);
+      return p;
+    },
+    'providers.remove': ({ providerId }) => {
+      const i = providers.findIndex((p) => p.id === providerId && p.kind === 'custom');
+      if (i < 0) throw new MockError('provider.notFound');
+      providers.splice(i, 1);
+      return null;
+    },
+    'providers.importAdapter': async () => {
+      await delay(200);
+      const p = service({ id: `rest.${uuid().slice(0, 8)}`, name: 'My REST translator', kind: 'custom' });
+      providers.push(p);
+      return { provider: p };
+    },
+    'models.list': () => ({ catalogState: 'available', problem: null, strictOffline: settings.strictOffline, models }),
+    'models.install': async ({ modelId, version }) => {
+      const m = models.find((x) => x.modelId === modelId && x.version === version);
+      if (!m) throw new MockError('model.notFound');
+      if (modelCancel) throw new MockError('model.operation.busy');
+      let cancelled = false;
+      modelCancel = () => (cancelled = true);
+      try {
+        const files = ['model.onnx', 'tokenizer.json', 'manifest.json'];
+        for (let step = 1; step <= 20; step++) {
+          await delay(120);
+          if (cancelled) throw new MockError('model.operation.cancelled');
+          emit('models.progress', {
+            modelId,
+            version,
+            file: files[Math.min(2, Math.floor(step / 7))],
+            completedFiles: Math.floor((step * 3) / 20),
+            totalFiles: 3,
+            bytesReceived: Math.round((m.downloadBytes * step) / 20),
+            totalBytes: m.downloadBytes,
+          });
+        }
+        Object.assign(m, { state: 'installed', canInstall: false, canRemove: true });
+      } finally {
+        modelCancel = null;
+      }
+      return { catalogState: 'available', problem: null, strictOffline: settings.strictOffline, models };
+    },
+    'models.remove': ({ modelId, version }) => {
+      const m = models.find((x) => x.modelId === modelId && x.version === version);
+      if (!m) throw new MockError('model.notFound');
+      Object.assign(m, { state: 'notInstalled', canInstall: !settings.strictOffline, canRemove: false });
+      return { catalogState: 'available', problem: null, strictOffline: settings.strictOffline, models };
+    },
+    'models.cancel': () => {
+      modelCancel?.();
+      return null;
+    },
     'profiles.list': () => profiles.map(summary),
+    'profiles.export': async ({ profileId }) => {
+      findProfile(profileId);
+      await delay(150);
+      return { saved: true };
+    },
+    'profiles.import': async () => {
+      await delay(150);
+      const imported = makeProfile('Imported game', null, [{ x: 0.1, y: 0.75, width: 0.8, height: 0.2 }], 'deepl', 'ja', 'en', 'continuous');
+      profiles.push(imported);
+      return { profileId: imported.profileId };
+    },
     'profiles.saveQuick': (q) => {
       const target = targets.find((t) => t.id === q.targetId);
       if (!target) throw new MockError('capture.target.notFound');
@@ -331,6 +503,31 @@ export function createMockTransport(): Transport {
     'glossary.reject': ({ profileId, source }) => {
       const g = glossary(profileId);
       g.suggestions = g.suggestions.filter((s) => s.source !== source);
+      return g;
+    },
+    'glossary.import': async ({ profileId }) => {
+      const g = glossary(profileId);
+      await delay(150);
+      const imported = [
+        { source: '怪盗団', target: 'Phantom Thieves', notes: '' },
+        { source: 'ペルソナ', target: 'Persona', notes: '' },
+      ];
+      g.entries = g.entries.filter((e) => !imported.some((i) => i.source === e.source)).concat(imported);
+      return g;
+    },
+    'glossary.export': () => ({ saved: true }),
+    'glossary.savePrompt': ({ profileId, name, template }) => {
+      const g = glossary(profileId);
+      if (!name.trim() || !template.trim()) throw new MockError('stylePrompt.required');
+      const version = Math.max(0, ...g.stylePrompts.map((p) => p.version)) + 1;
+      g.stylePrompts = [{ version, name: name.trim(), template: template.trim(), createdAt: new Date().toISOString() }, ...g.stylePrompts];
+      g.activeStylePrompt = version;
+      return g;
+    },
+    'glossary.activatePrompt': ({ profileId, version }) => {
+      const g = glossary(profileId);
+      if (!g.stylePrompts.some((p) => p.version === version)) throw new MockError('stylePrompt.notFound');
+      g.activeStylePrompt = version;
       return g;
     },
     'diagnostics.list': () => [

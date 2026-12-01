@@ -201,6 +201,23 @@ public sealed class MainWindow : Window, IAppHost
         }
     }
 
+    public async Task<string?> PickOpenFileAsync(IReadOnlyList<string> extensions)
+    {
+        var picker = new Windows.Storage.Pickers.FileOpenPicker();
+        foreach (string extension in extensions)
+            picker.FileTypeFilter.Add(extension);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        return (await picker.PickSingleFileAsync())?.Path;
+    }
+
+    public async Task<string?> PickSaveFileAsync(string suggestedName, string extension, string typeLabel)
+    {
+        var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = suggestedName };
+        picker.FileTypeChoices.Add(typeLabel, [extension]);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        return (await picker.PickSaveFileAsync())?.Path;
+    }
+
     // -- window ---------------------------------------------------------------------------------
 
     internal void ShowAndActivate()

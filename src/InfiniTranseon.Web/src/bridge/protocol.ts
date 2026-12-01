@@ -45,10 +45,27 @@ export type HotkeyAction =
   | 'CycleTranslationGroup'
   | 'EmergencyStop';
 
+export type HotkeyScope = 'allRunningTargets' | 'foregroundMatchingTarget' | 'specificTargetGroup';
+
+export interface HotkeyTargetRef {
+  profileId: string;
+  profileTargetId: string;
+}
+
 export interface Hotkey {
   action: HotkeyAction;
   gesture: string;
   enabled: boolean;
+  /** Which running games the hotkey acts on. */
+  scope: HotkeyScope;
+  /** The games of a 'specificTargetGroup' scope. */
+  targets: HotkeyTargetRef[];
+}
+
+/** A game window a hotkey can be limited to. */
+export interface HotkeyTarget extends HotkeyTargetRef {
+  profileName: string;
+  targetName: string;
 }
 
 export interface Settings {
@@ -107,6 +124,58 @@ export interface Provider {
   credentials: Credential[];
   requiresEndpoint: boolean;
   endpoint: string | null;
+  defaultEndpoint: string | null;
+  canOverrideEndpoint: boolean;
+  model: string | null;
+  defaultModel: string | null;
+  canOverrideModel: boolean;
+  reasoningEffort: ReasoningEffort | null;
+  canOverrideReasoningEffort: boolean;
+}
+
+export type ReasoningEffort = 'low' | 'medium' | 'high';
+
+export type LocalModelState = 'notInstalled' | 'installed' | 'runtimeUnavailable' | 'corrupt' | 'uncatalogued';
+
+/** A downloadable local translation or OCR package from the signed model catalog. */
+export interface LocalModel {
+  modelId: string;
+  version: string;
+  name: string;
+  kind: 'translation' | 'ocr';
+  state: LocalModelState;
+  downloadBytes: number;
+  license: string;
+  runtime: string;
+  sourceLanguages: string[];
+  targetLanguages: string[];
+  canInstall: boolean;
+  canRemove: boolean;
+}
+
+export interface LocalModels {
+  catalogState: 'available' | 'missing' | 'invalid';
+  /** The catalog verifier's own description of what failed, verbatim. */
+  problem: string | null;
+  strictOffline: boolean;
+  models: LocalModel[];
+}
+
+export interface ModelProgress {
+  modelId: string;
+  version: string;
+  file: string;
+  completedFiles: number;
+  totalFiles: number;
+  bytesReceived: number;
+  totalBytes: number;
+}
+
+export interface OcrTestResult {
+  text: string;
+  latencyMs: number;
+  /** The OCR language that actually ran ("auto" follows Windows' display languages). */
+  engineLanguage: string | null;
 }
 
 export interface ProviderTestResult {
@@ -181,6 +250,32 @@ export interface RegionSettings {
   visionFallbackEnabled: boolean;
   visionFallbackProviderId: string;
   visionFallbackMinimumConfidence: number;
+  /** Every translation channel of the area, in all translation groups. */
+  channels: Channel[];
+}
+
+/** One translation of an area: its service, refinement steps and fallbacks. */
+export interface Channel {
+  channelId: string;
+  translationGroupId: string;
+  providerId: string;
+  label: string;
+  enabled: boolean;
+  /** Up to two AI services that polish the first translation, in order. */
+  refinementProviderIds: string[];
+  /** Up to two services tried when the main one fails. */
+  fallbackProviderIds: string[];
+  retryCount: number;
+  attemptTimeoutMs: number;
+  includeGameContext: boolean;
+  includeRecentContext: boolean;
+  memoryCache: boolean;
+  persistentCache: boolean;
+}
+
+export interface TranslationGroup {
+  id: string;
+  name: string;
 }
 
 export interface ProfileSettings {
@@ -194,6 +289,9 @@ export interface ProfileSettings {
   historyPanelEntryCount: number;
   speechEnabled: boolean;
   speechVoiceId: string;
+  /** Alternative sets of channels; the hotkey switches between them while translating. */
+  translationGroups: TranslationGroup[];
+  activeTranslationGroupId: string;
   targets: { targetId: string; name: string; regions: RegionSettings[] }[];
 }
 
@@ -228,9 +326,19 @@ export interface GlossarySuggestion {
   occurrences: number;
 }
 
+export interface StylePrompt {
+  version: number;
+  name: string;
+  template: string;
+  createdAt: string;
+}
+
 export interface GlossaryView {
   entries: GlossaryEntry[];
   suggestions: GlossarySuggestion[];
+  /** Style prompt versions for AI translators, newest first. */
+  stylePrompts: StylePrompt[];
+  activeStylePrompt: number;
 }
 
 export interface DiagnosticItem {
@@ -274,6 +382,11 @@ export interface Methods {
   'languages.list': { params: Record<string, never>; result: { source: Language[]; target: Language[] } };
   'targets.list': { params: Record<string, never>; result: CaptureTarget[] };
   'targets.snapshot': { params: { targetId: string }; result: Snapshot };
+  /** A small still frame for the window list. */
+  'targets.thumbnail': { params: { targetId: string }; result: Snapshot };
+  /** Reads one area of a still frame taken now with the runtime's OCR. */
+  'ocr.test': { params: { targetId: string; region: NormalizedRect; sourceLanguage: string }; result: OcrTestResult };
+  'hotkeys.targets': { params: Record<string, never>; result: HotkeyTarget[] };
   'providers.list': { params: Record<string, never>; result: Provider[] };
   'providers.setKey': { params: { providerId: string; referenceId: string | null; secret: string }; result: Provider };
   'providers.clearKey': { params: { providerId: string; referenceId: string | null }; result: Provider };
@@ -281,11 +394,40 @@ export interface Methods {
     params: { providerId: string; sourceLanguage: string; targetLanguage: string };
     result: ProviderTestResult;
   };
+  /** Endpoint/model overrides; null restores the default. apiKey is needed when the endpoint moves to another host. */
+  'providers.configure': {
+    params: {
+      providerId: string;
+      endpoint: string | null;
+      model: string | null;
+      reasoningEffort: ReasoningEffort | null;
+      apiKey: string | null;
+    };
+    result: Provider;
+  };
+  /** Adds an OpenAI-compatible service with its key. */
+  'providers.addCustom': {
+    params: { name: string; endpoint: string; model: string; reasoningEffort: ReasoningEffort | null; apiKey: string };
+    result: Provider;
+  };
+  /** Removes a user-added service and its stored key. */
+  'providers.remove': { params: { providerId: string }; result: null };
+  /** Asks for a REST adapter file (.json) and imports it; provider is null when cancelled. */
+  'providers.importAdapter': { params: Record<string, never>; result: { provider: Provider | null } };
+  'models.list': { params: Record<string, never>; result: LocalModels };
+  /** Downloads and verifies a package; the page confirms size and licence first. Progress: models.progress. */
+  'models.install': { params: { modelId: string; version: string }; result: LocalModels };
+  'models.remove': { params: { modelId: string; version: string }; result: LocalModels };
+  'models.cancel': { params: Record<string, never>; result: null };
   'profiles.list': { params: Record<string, never>; result: ProfileSummary[] };
   'profiles.saveQuick': { params: QuickProfile; result: { profileId: string } };
   'profiles.delete': { params: { profileId: string }; result: null };
   'profiles.get': { params: { profileId: string }; result: ProfileSettings };
   'profiles.update': { params: ProfileSettings; result: ProfileSettings };
+  /** Saves a versioned archive (.itrprofile) without keys, history, screenshots, models or personal paths. */
+  'profiles.export': { params: { profileId: string }; result: { saved: boolean } };
+  /** profileId is null when the file dialog was cancelled. */
+  'profiles.import': { params: Record<string, never>; result: { profileId: string | null } };
   'runtime.state': { params: Record<string, never>; result: RuntimeState };
   'runtime.start': { params: { profileId: string }; result: RuntimeState };
   'runtime.stop': { params: Record<string, never>; result: RuntimeState };
@@ -302,6 +444,12 @@ export interface Methods {
   'glossary.suggest': { params: { profileId: string }; result: GlossaryView };
   'glossary.accept': { params: { profileId: string; source: string; target: string }; result: GlossaryView };
   'glossary.reject': { params: { profileId: string; source: string }; result: GlossaryView };
+  /** Merges a glossary file (.itrglossary); null when the file dialog was cancelled. */
+  'glossary.import': { params: { profileId: string }; result: GlossaryView | null };
+  'glossary.export': { params: { profileId: string }; result: { saved: boolean } };
+  /** Saves a new style prompt version and makes it active. */
+  'glossary.savePrompt': { params: { profileId: string; name: string; template: string }; result: GlossaryView };
+  'glossary.activatePrompt': { params: { profileId: string; version: number }; result: GlossaryView };
   'diagnostics.list': { params: Record<string, never>; result: DiagnosticItem[] };
   'speech.voices': { params: Record<string, never>; result: Voice[] };
   'update.state': { params: Record<string, never>; result: UpdateState };
@@ -320,15 +468,28 @@ export const METHOD_NAMES: readonly MethodName[] = [
   'languages.list',
   'targets.list',
   'targets.snapshot',
+  'targets.thumbnail',
+  'ocr.test',
+  'hotkeys.targets',
   'providers.list',
   'providers.setKey',
   'providers.clearKey',
   'providers.test',
+  'providers.configure',
+  'providers.addCustom',
+  'providers.remove',
+  'providers.importAdapter',
+  'models.list',
+  'models.install',
+  'models.remove',
+  'models.cancel',
   'profiles.list',
   'profiles.saveQuick',
   'profiles.delete',
   'profiles.get',
   'profiles.update',
+  'profiles.export',
+  'profiles.import',
   'runtime.state',
   'runtime.start',
   'runtime.stop',
@@ -345,6 +506,10 @@ export const METHOD_NAMES: readonly MethodName[] = [
   'glossary.suggest',
   'glossary.accept',
   'glossary.reject',
+  'glossary.import',
+  'glossary.export',
+  'glossary.savePrompt',
+  'glossary.activatePrompt',
   'diagnostics.list',
   'speech.voices',
   'update.state',
@@ -366,6 +531,8 @@ export interface Events {
   'app.closeRequested': Record<string, never>;
   /** A deep link asked to open (and optionally start) a profile. */
   'app.openProfile': { profileId: string; start: boolean };
+  /** Download progress of models.install. */
+  'models.progress': ModelProgress;
 }
 
 export type EventName = keyof Events;
@@ -376,4 +543,5 @@ export const EVENT_NAMES: readonly EventName[] = [
   'update.prompt',
   'app.closeRequested',
   'app.openProfile',
+  'models.progress',
 ];

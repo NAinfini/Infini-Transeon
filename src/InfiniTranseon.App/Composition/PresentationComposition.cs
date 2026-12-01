@@ -96,11 +96,13 @@ public static class PresentationComposition
             options,
             ReleaseUpdateComposition.CurrentApplicationVersion(),
             provider.GetRequiredService<AppStatusLog>()));
-        services.AddSingleton<IProfileService>(provider => new RealProfileService(
+        services.AddSingleton(provider => new RealProfileService(
             provider.GetRequiredService<ProfileRepository>(),
             provider.GetRequiredService<ICaptureProbe>(),
             text,
             options.DatabasePath));
+        services.AddSingleton<IProfileService>(provider => provider.GetRequiredService<RealProfileService>());
+        services.AddSingleton<IProfileTargetDirectory>(provider => provider.GetRequiredService<RealProfileService>());
         services.AddSingleton<IWorkbenchService>(provider => new RealWorkbenchService(
             provider.GetRequiredService<ProfileRepository>(),
             provider.GetRequiredService<IRuntimeControlService>(),
@@ -112,23 +114,11 @@ public static class PresentationComposition
             provider.GetRequiredService<ISettingsService>(),
             provider.GetRequiredService<IRuntimeControlService>()));
         services.AddSingleton<IDiagnosticsService>(_ => new RealDiagnosticsService(options));
-        services.AddSingleton(provider => new UiPreferencesStore(
-            options.UiPreferencesPath,
-            failureType => provider.GetRequiredService<AppStatusLog>().Record(new Core.Diagnostics.StatusEvent(
-                DateTimeOffset.UtcNow,
-                "app.webui",
-                "webui.preferences.unreadable",
-                "status.app.webui",
-                Core.Diagnostics.StatusEventSeverity.Warning,
-                new Dictionary<string, Core.Diagnostics.StatusArgument>
-                {
-                    ["failureType"] = Core.Diagnostics.StatusArgument.Id(failureType),
-                }))));
         services.AddSingleton(provider => new Bridge.AppBridgeServices(
             provider.GetRequiredService<ISettingsService>(),
-            provider.GetRequiredService<UiPreferencesStore>(),
             provider.GetRequiredService<ICaptureProbe>(),
             provider.GetRequiredService<IStillFrameProbe>(),
+            provider.GetRequiredService<IOcrProbe>(),
             provider.GetRequiredService<ISecretReferenceService>(),
             provider.GetRequiredService<ITranslationProbe>(),
             provider.GetRequiredService<IProfileService>(),
@@ -140,6 +130,8 @@ public static class PresentationComposition
             provider.GetRequiredService<RuntimeEventHub>(),
             provider.GetRequiredService<IAppUpdateService>(),
             provider.GetRequiredService<CustomRestAdapterStore>(),
+            provider.GetRequiredService<LocalModelManagementService>(),
+            provider.GetRequiredService<IProfileTargetDirectory>(),
             text));
         services.AddSingleton<IGlossaryService>(provider => new RealGlossaryService(
             provider.GetRequiredService<ProfileRepository>(),

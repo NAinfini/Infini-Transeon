@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { call, errorCode } from '../bridge/client';
 import type { CaptureTarget, NormalizedRect, ProfileSummary, Provider, Snapshot, TriggerMode } from '../bridge/protocol';
 import { useT } from '../i18n';
@@ -68,11 +68,16 @@ function Recent({ profiles, onStart }: { profiles: ProfileSummary[]; onStart: (i
           <div className="card recent-card" key={profile.id}>
             <div className="meta">
               <div className="name">{profile.name}</div>
-              <div className="subtle">
-                {profile.targetAvailable
-                  ? `${name(profile.sourceLanguage)} → ${name(profile.targetLanguage)} ·${t('recent.areas', { count: profile.regionCount })}`
-                  : t('recent.notOpen')}
-              </div>
+              {profile.targetAvailable ? (
+                <>
+                  <div className="subtle line">
+                    {name(profile.sourceLanguage)} → {name(profile.targetLanguage)}
+                  </div>
+                  <div className="subtle line">{t('recent.areas', { count: profile.regionCount })}</div>
+                </>
+              ) : (
+                <div className="subtle line">{t('recent.notOpen')}</div>
+              )}
             </div>
             <button
               className="btn btn-primary btn-small"
@@ -185,10 +190,13 @@ function StepTarget(props: { selected: CaptureTarget | null; onSelect: (t: Captu
   const [targets, setTargets] = useState<CaptureTarget[] | null>(null);
   const [query, setQuery] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // Thumbnails are taken once per window and taken again only after Refresh.
+  const thumbnails = useRef(new Map<string, Promise<string | null>>());
 
   const load = useCallback(async () => {
     setError(null);
     setTargets(null);
+    thumbnails.current = new Map();
     try {
       setTargets(await call('targets.list', {}));
     } catch (e) {
@@ -253,7 +261,7 @@ function StepTarget(props: { selected: CaptureTarget | null; onSelect: (t: Captu
                   props.onNext();
                 }}
               >
-                <span className="icon">{target.kind === 'display' ? Icon.display : Icon.window}</span>
+                <TargetThumbnail target={target} cache={thumbnails.current} />
                 <span className="name">{target.name}</span>
                 <span className="detail">
                   {target.capturable
@@ -272,6 +280,44 @@ function StepTarget(props: { selected: CaptureTarget | null; onSelect: (t: Captu
         </button>
       </div>
     </>
+  );
+}
+
+/** A live picture of the window, taken when the card first scrolls into view; the icon until then or if it fails. */
+function TargetThumbnail({ target, cache }: { target: CaptureTarget; cache: Map<string, Promise<string | null>> }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    setUrl(null);
+    const element = ref.current;
+    if (!target.capturable || !element) return;
+    let alive = true;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      observer.disconnect();
+      let pending = cache.get(target.id);
+      if (!pending) {
+        pending = call('targets.thumbnail', { targetId: target.id }).then(
+          (snapshot) => snapshot.imageUrl,
+          (e) => {
+            console.info(`thumbnail skipped for ${target.id}: ${errorCode(e)}`);
+            return null;
+          },
+        );
+        cache.set(target.id, pending);
+      }
+      void pending.then((value) => alive && setUrl(value));
+    });
+    observer.observe(element);
+    return () => {
+      alive = false;
+      observer.disconnect();
+    };
+  }, [target, cache]);
+  return (
+    <span className={url ? 'thumb' : 'icon'} ref={ref}>
+      {url ? <img src={url} alt="" /> : target.kind === 'display' ? Icon.display : Icon.window}
+    </span>
   );
 }
 

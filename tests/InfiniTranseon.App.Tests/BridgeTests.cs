@@ -53,6 +53,23 @@ public sealed class BridgeTests
         using JsonDocument failed = JsonDocument.Parse(failure!);
         Assert.False(failed.RootElement.GetProperty("ok").GetBoolean());
         Assert.Equal("bridge.unknownMethod", failed.RootElement.GetProperty("error").GetProperty("code").GetString());
+
+        // Typed parameters arrive as the page sends them: camelCase names, enums as camelCase strings, null as "default".
+        ProviderConfigureParams? received = null;
+        dispatcher.Register<ProviderConfigureParams, SavedDto>("providers.configure", (p, _) =>
+        {
+            received = p;
+            return Task.FromResult(new SavedDto(true));
+        });
+        string? configured = await dispatcher.HandleAsync(
+            "https://app.infinitranseon.example/index.html",
+            """{"v":1,"kind":"request","id":"9","method":"providers.configure","params":{"providerId":"openai","endpoint":null,"model":"gpt-4.1-mini","reasoningEffort":"high","apiKey":null}}""",
+            CancellationToken.None);
+        using JsonDocument configuredReply = JsonDocument.Parse(configured!);
+        Assert.True(configuredReply.RootElement.GetProperty("result").GetProperty("saved").GetBoolean());
+        Assert.Equal(
+            new ProviderConfigureParams("openai", null, "gpt-4.1-mini", Contracts.Translation.ModelReasoningEffort.High, null),
+            received);
     }
 
     /// <summary>

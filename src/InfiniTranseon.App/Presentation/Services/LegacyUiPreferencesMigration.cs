@@ -1,40 +1,45 @@
 using System.Text.Json;
+using InfiniTranseon.Core.Settings;
 
 namespace InfiniTranseon.App.Presentation.Services;
 
-public sealed record UiPreferences(bool CheckUpdatesOnStartup = true);
-
 /// <summary>
-/// Preferences that only the App reads, in a small JSON file beside the database. The Core
-/// application-settings schema has no field for them; a missing or unreadable file means defaults,
-/// and that fallback is reported once through <paramref name="recordFallback"/>.
+/// Moves the "check for updates on startup" choice from the retired ui-preferences.json beside the
+/// database into the Core application settings, then deletes the file. A file that cannot be read is
+/// left in place and reported, so the choice is never lost silently.
 /// </summary>
-public sealed class UiPreferencesStore(string path, Action<string>? recordFallback = null)
+public static class LegacyUiPreferencesMigration
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
-    private readonly string _path = path ?? throw new ArgumentNullException(nameof(path));
+    public const string FileName = "ui-preferences.json";
 
-    public UiPreferences Load()
+    private sealed record LegacyPreferences(bool CheckUpdatesOnStartup = true);
+
+    /// <returns>The failure type when the legacy file exists but could not be migrated; otherwise null.</returns>
+    public static async Task<string?> RunAsync(
+        string rootDirectory,
+        ApplicationSettingsRepository settings,
+        CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(_path))
-            return new UiPreferences();
+        ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
+        ArgumentNullException.ThrowIfNull(settings);
+        string path = Path.Combine(rootDirectory, FileName);
+        if (!File.Exists(path))
+            return null;
         try
         {
-            return JsonSerializer.Deserialize<UiPreferences>(File.ReadAllText(_path), Json) ?? new UiPreferences();
+            LegacyPreferences legacy = JsonSerializer.Deserialize<LegacyPreferences>(
+                await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false),
+                new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? new LegacyPreferences();
+            Core.Settings.ApplicationSettings current = await settings.LoadAsync(cancellationToken).ConfigureAwait(false);
+            await settings.SaveAsync(
+                current with { CheckUpdatesOnStartup = legacy.CheckUpdatesOnStartup },
+                cancellationToken).ConfigureAwait(false);
+            File.Delete(path);
+            return null;
         }
         catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
         {
-            recordFallback?.Invoke(exception.GetType().Name);
-            return new UiPreferences();
+            return exception.GetType().Name;
         }
-    }
-
-    public void Save(UiPreferences preferences)
-    {
-        ArgumentNullException.ThrowIfNull(preferences);
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        string temporary = _path + ".tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(preferences, Json));
-        File.Move(temporary, _path, overwrite: true);
     }
 }

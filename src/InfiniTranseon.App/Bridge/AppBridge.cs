@@ -4,7 +4,9 @@ using InfiniTranseon.App.Presentation.Services;
 using InfiniTranseon.App.State;
 using InfiniTranseon.Contracts.Probes;
 using InfiniTranseon.Contracts.Runtime;
+using InfiniTranseon.Contracts.Translation;
 using InfiniTranseon.Core.Profiles;
+using InfiniTranseon.Core.Translation.Local;
 using Windows.Graphics.Imaging;
 using Windows.Media.SpeechSynthesis;
 using Windows.Storage.Streams;
@@ -27,6 +29,12 @@ public interface IAppHost
 
     /// <summary>Starts the verified installer. Returns false (after recording why) when it could not.</summary>
     bool LaunchInstaller(string installerPath);
+
+    /// <summary>Shows the system open-file dialog; null when the user cancelled.</summary>
+    Task<string?> PickOpenFileAsync(IReadOnlyList<string> extensions);
+
+    /// <summary>Shows the system save-file dialog; null when the user cancelled.</summary>
+    Task<string?> PickSaveFileAsync(string suggestedName, string extension, string typeLabel);
 }
 
 /// <summary>
@@ -37,11 +45,13 @@ public interface IAppHost
 public sealed class AppBridge : IStartupUpdateDialog
 {
     private const int SnapshotLongEdge = 1600;
+    private const int ThumbnailLongEdge = 320;
 
     private readonly AppBridgeServices _s;
     private readonly IAppHost _host;
     private readonly string _appVersion;
     private TaskCompletionSource<bool>? _pendingUpdateAnswer;
+    private CancellationTokenSource? _modelOperation;
     private Task? _startupUpdate;
     private Guid _activeProfileId;
     private string? _activeProfileName;
@@ -66,11 +76,26 @@ public sealed class AppBridge : IStartupUpdateDialog
         d.Register<SettingsPatch, SettingsDto>("settings.update", UpdateSettingsAsync);
         d.Register("languages.list", LanguagesAsync);
         d.Register("targets.list", TargetsAsync);
-        d.Register<TargetParams, SnapshotDto>("targets.snapshot", SnapshotAsync);
+        d.Register<TargetParams, SnapshotDto>("targets.snapshot", (p, ct) => SnapshotAsync(p.TargetId, SnapshotLongEdge, ct));
+        d.Register<TargetParams, SnapshotDto>("targets.thumbnail", (p, ct) => SnapshotAsync(p.TargetId, ThumbnailLongEdge, ct));
+        d.Register<OcrTestParams, OcrTestDto>("ocr.test", TestOcrAsync);
+        d.Register("hotkeys.targets", HotkeyTargetsAsync);
         d.Register("providers.list", ProvidersAsync);
         d.Register<SetKeyParams, ProviderDto>("providers.setKey", SetKeyAsync);
         d.Register<ClearKeyParams, ProviderDto>("providers.clearKey", ClearKeyAsync);
         d.Register<ProviderTestParams, ProviderTestDto>("providers.test", TestProviderAsync);
+        d.Register<ProviderConfigureParams, ProviderDto>("providers.configure", ConfigureProviderAsync);
+        d.Register<AddCustomProviderParams, ProviderDto>("providers.addCustom", AddCustomProviderAsync);
+        d.Register<ProviderIdParams, object?>("providers.remove", RemoveProviderAsync);
+        d.Register("providers.importAdapter", ImportAdapterAsync);
+        d.Register("models.list", ModelsAsync);
+        d.Register<ModelParams, LocalModelsDto>("models.install", InstallModelAsync);
+        d.Register<ModelParams, LocalModelsDto>("models.remove", RemoveModelAsync);
+        d.Register<object?>("models.cancel", _ =>
+        {
+            CancelModelOperation();
+            return Task.FromResult<object?>(null);
+        });
         d.Register("profiles.list", ProfilesAsync);
         d.Register<QuickProfileParams, ProfileIdDto>("profiles.saveQuick", SaveQuickAsync);
         d.Register<ProfileIdDto, object?>("profiles.delete", async (p, ct) =>
@@ -80,6 +105,21 @@ public sealed class AppBridge : IStartupUpdateDialog
         });
         d.Register<ProfileIdDto, ProfileSettingsDto>("profiles.get", (p, ct) => ProfileSettingsAsync(ParseId(p.ProfileId), ct));
         d.Register<ProfileSettingsDto, ProfileSettingsDto>("profiles.update", UpdateProfileAsync);
+        d.Register<ProfileIdDto, SavedDto>("profiles.export", async (p, ct) =>
+        {
+            Guid profileId = ParseId(p.ProfileId);
+            string name = (await _s.Profiles.LoadForEditAsync(profileId, ct).ConfigureAwait(true))?.Name ?? "profile";
+            return await SaveToFileAsync(name, ".itrprofile", "Infini-Transeon profile",
+                (stream, token) => _s.Profiles.ExportAsync(profileId, stream, token), ct).ConfigureAwait(true);
+        });
+        d.Register("profiles.import", async ct =>
+        {
+            string? path = await _host.PickOpenFileAsync([".itrprofile", ".zip"]).ConfigureAwait(true);
+            if (path is null)
+                return new ImportedProfileDto(null);
+            await using FileStream stream = File.OpenRead(path);
+            return new ImportedProfileDto((await _s.Profiles.ImportAsync(stream, ct).ConfigureAwait(true)).ToString());
+        });
         d.Register("runtime.state", _ => Task.FromResult(RuntimeState()));
         d.Register<ProfileIdDto, RuntimeStateDto>("runtime.start", StartAsync);
         d.Register("runtime.stop", async ct =>
@@ -129,6 +169,21 @@ public sealed class AppBridge : IStartupUpdateDialog
                 ParseId(p.ProfileId), ToEntry(p.Source, p.Target, string.Empty), ct).ConfigureAwait(true)));
         d.Register<GlossarySourceParams, GlossaryViewDto>("glossary.reject", async (p, ct) =>
             ToDto(await _s.Glossary.RejectSuggestionAsync(ParseId(p.ProfileId), p.Source, ct).ConfigureAwait(true)));
+        d.Register<ProfileIdDto, GlossaryViewDto?>("glossary.import", async (p, ct) =>
+        {
+            string? path = await _host.PickOpenFileAsync([".itrglossary"]).ConfigureAwait(true);
+            if (path is null)
+                return null;
+            await using FileStream stream = File.OpenRead(path);
+            return ToDto(await _s.Glossary.ImportAsync(ParseId(p.ProfileId), stream, ct).ConfigureAwait(true));
+        });
+        d.Register<ProfileIdDto, SavedDto>("glossary.export", (p, ct) =>
+            SaveToFileAsync("glossary", ".itrglossary", "Infini-Transeon glossary",
+                (stream, token) => _s.Glossary.ExportAsync(ParseId(p.ProfileId), stream, token), ct));
+        d.Register<StylePromptSaveParams, GlossaryViewDto>("glossary.savePrompt", async (p, ct) =>
+            ToDto(await _s.Glossary.SaveStylePromptAsync(ParseId(p.ProfileId), p.Name, p.Template, ct).ConfigureAwait(true)));
+        d.Register<StylePromptActivateParams, GlossaryViewDto>("glossary.activatePrompt", async (p, ct) =>
+            ToDto(await _s.Glossary.ActivateStylePromptAsync(ParseId(p.ProfileId), p.Version, ct).ConfigureAwait(true)));
         d.Register("diagnostics.list", DiagnosticsAsync);
         d.Register("speech.voices", _ => Task.FromResult<IReadOnlyList<VoiceDto>>(
             [.. SpeechSynthesizer.AllVoices.Select(voice => new VoiceDto(voice.Id, voice.DisplayName, voice.Language))]));
@@ -217,13 +272,19 @@ public sealed class AppBridge : IStartupUpdateDialog
         return new SettingsDto(
             settings.Theme,
             settings.UiLanguage,
-            _s.Preferences.Load().CheckUpdatesOnStartup,
+            settings.CheckUpdatesOnStartup,
             settings.CloseToTray,
             settings.StrictOffline,
             settings.HistoryRetention,
             [.. settings.EffectiveHotkeys
                 .Where(binding => binding.Action != AppHotkeyAction.RetranslateCurrent)
-                .Select(binding => new HotkeyDto(binding.Action.ToString(), binding.Gesture, binding.Enabled))]);
+                .Select(binding => new HotkeyDto(
+                    binding.Action.ToString(),
+                    binding.Gesture,
+                    binding.Enabled,
+                    binding.Scope,
+                    [.. binding.EffectiveSpecificTargets.Select(target =>
+                        new HotkeyTargetRefDto(target.ProfileId.ToString(), target.ProfileTargetId.ToString()))]))]);
     }
 
     private async Task<SettingsDto> UpdateSettingsAsync(SettingsPatch patch, CancellationToken cancellationToken)
@@ -234,12 +295,29 @@ public sealed class AppBridge : IStartupUpdateDialog
         {
             hotkeys = [.. hotkeys.Select(binding =>
                 patch.Hotkeys.FirstOrDefault(edit => edit.Action == binding.Action.ToString()) is { } edit
-                    ? HotkeyBindingRules.Normalize(binding with { Gesture = edit.Gesture.Trim(), Enabled = edit.Enabled })
+                    ? HotkeyBindingRules.Normalize(binding with
+                    {
+                        Gesture = edit.Gesture.Trim(),
+                        Enabled = edit.Enabled,
+                        Scope = edit.Scope,
+                        SpecificTargets = edit.Scope == AppHotkeyScope.SpecificTargetGroup
+                            ? [.. (edit.Targets ?? []).Select(target =>
+                                new AppHotkeyTargetReference(ParseId(target.ProfileId), ParseId(target.ProfileTargetId)))]
+                            : [],
+                    })
                     : binding)];
             foreach (AppHotkeyBinding binding in hotkeys)
             {
                 if (binding.Enabled && !HotkeyGesture.TryParse(binding.Gesture, out _))
                     throw new BridgeException("hotkey.gesture.invalid", binding.Action.ToString());
+                try
+                {
+                    HotkeyBindingRules.Validate(binding);
+                }
+                catch (ArgumentException)
+                {
+                    throw new BridgeException("hotkey.scope.invalid", binding.Action.ToString());
+                }
             }
         }
         if (patch.UiLanguage is not null && patch.UiLanguage is not ("en-US" or "zh-CN"))
@@ -253,11 +331,10 @@ public sealed class AppBridge : IStartupUpdateDialog
             CloseToTrayConfirmed = patch.CloseToTray is null ? current.CloseToTrayConfirmed : true,
             StrictOffline = patch.StrictOffline ?? current.StrictOffline,
             HistoryRetention = patch.HistoryRetention ?? current.HistoryRetention,
+            CheckUpdatesOnStartup = patch.CheckUpdatesOnStartup ?? current.CheckUpdatesOnStartup,
             Hotkeys = hotkeys,
         };
         await _s.Settings.UpdateAsync(updated, cancellationToken).ConfigureAwait(true);
-        if (patch.CheckUpdatesOnStartup is bool check)
-            _s.Preferences.Save(_s.Preferences.Load() with { CheckUpdatesOnStartup = check });
         if (patch.UiLanguage is not null && patch.UiLanguage != current.UiLanguage)
             _host.ApplyUiLanguage(patch.UiLanguage);
         if (patch.Hotkeys is not null)
@@ -301,28 +378,57 @@ public sealed class AppBridge : IStartupUpdateDialog
             ?? throw new BridgeException("capture.target.notFound");
     }
 
-    private async Task<SnapshotDto> SnapshotAsync(TargetParams parameters, CancellationToken cancellationToken)
+    private async Task<StillFrameProbeResult> StillFrameAsync(string targetId, int longEdge, CancellationToken cancellationToken)
     {
-        CaptureProbeTarget target = await FindTargetAsync(parameters.TargetId, cancellationToken).ConfigureAwait(true);
-        StillFrameProbeResult frame = await _s.StillFrames.CaptureAsync(
-            new StillFrameProbeRequest(target.NativeHandle, target.Kind, SnapshotLongEdge),
+        CaptureProbeTarget target = await FindTargetAsync(targetId, cancellationToken).ConfigureAwait(true);
+        return await _s.StillFrames.CaptureAsync(
+            new StillFrameProbeRequest(target.NativeHandle, target.Kind, longEdge),
             cancellationToken).ConfigureAwait(true);
-        byte[] png = await EncodePngAsync(frame).ConfigureAwait(true);
+    }
+
+    private async Task<SnapshotDto> SnapshotAsync(string targetId, int longEdge, CancellationToken cancellationToken)
+    {
+        StillFrameProbeResult frame = await StillFrameAsync(targetId, longEdge, cancellationToken).ConfigureAwait(true);
+        byte[] png = await EncodePngAsync(frame.BgraPixels, frame.PixelWidth, frame.PixelHeight).ConfigureAwait(true);
         return new SnapshotDto("data:image/png;base64," + Convert.ToBase64String(png), frame.PixelWidth, frame.PixelHeight);
     }
 
-    private static async Task<byte[]> EncodePngAsync(StillFrameProbeResult frame)
+    /// <summary>
+    /// Reads the area once with the same OCR the runtime uses, on a still frame taken now. With
+    /// "auto" the engine follows Windows' display languages, so the language that actually ran is
+    /// returned beside the text.
+    /// </summary>
+    private async Task<OcrTestDto> TestOcrAsync(OcrTestParams parameters, CancellationToken cancellationToken)
+    {
+        StillFrameProbeResult frame = await StillFrameAsync(parameters.TargetId, SnapshotLongEdge, cancellationToken)
+            .ConfigureAwait(true);
+        RectDto r = parameters.Region;
+        int x = (int)Math.Clamp(r.X * frame.PixelWidth, 0, frame.PixelWidth - 1);
+        int y = (int)Math.Clamp(r.Y * frame.PixelHeight, 0, frame.PixelHeight - 1);
+        int width = (int)Math.Clamp(r.Width * frame.PixelWidth, 1, frame.PixelWidth - x);
+        int height = (int)Math.Clamp(r.Height * frame.PixelHeight, 1, frame.PixelHeight - y);
+        var pixels = new byte[checked(width * height * 4)];
+        for (int row = 0; row < height; row++)
+            Array.Copy(frame.BgraPixels, ((y + row) * frame.PixelWidth + x) * 4, pixels, row * width * 4, width * 4);
+        byte[] png = await EncodePngAsync(pixels, width, height).ConfigureAwait(true);
+        OcrProbeResult result = await _s.Ocr.RecognizeAsync(
+            new OcrProbeRequest(new RegionId(Guid.NewGuid()), width, height, png, parameters.SourceLanguage),
+            cancellationToken).ConfigureAwait(true);
+        return new OcrTestDto(result.Text, result.Latency.TotalMilliseconds, result.LanguageTag);
+    }
+
+    private static async Task<byte[]> EncodePngAsync(byte[] bgraPixels, int width, int height)
     {
         using var stream = new InMemoryRandomAccessStream();
         BitmapEncoder encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
         encoder.SetPixelData(
             BitmapPixelFormat.Bgra8,
             BitmapAlphaMode.Ignore,
-            (uint)frame.PixelWidth,
-            (uint)frame.PixelHeight,
+            (uint)width,
+            (uint)height,
             96,
             96,
-            frame.BgraPixels);
+            bgraPixels);
         await encoder.FlushAsync();
         var bytes = new byte[stream.Size];
         using var reader = new DataReader(stream.GetInputStreamAt(0));
@@ -394,7 +500,207 @@ public sealed class AppBridge : IStartupUpdateDialog
         row.AcceptsImageInput,
         [.. row.Credentials.Select(field => new CredentialDto(field.ReferenceId, field.DisplayName, field.IsPresent))],
         row.RequiresEndpoint,
-        row.Endpoint);
+        row.Endpoint,
+        row.DefaultEndpoint,
+        row.CanOverrideEndpoint,
+        row.Model,
+        row.DefaultModel,
+        row.CanOverrideModel,
+        row.ReasoningEffort,
+        row.CanOverrideReasoningEffort);
+
+    private async Task<ProviderDto> ConfigureProviderAsync(ProviderConfigureParams parameters, CancellationToken cancellationToken)
+    {
+        await _s.Settings.ConfigureProviderAsync(
+            parameters.ProviderId,
+            parameters.Endpoint,
+            parameters.Model,
+            parameters.ReasoningEffort,
+            parameters.ApiKey,
+            cancellationToken).ConfigureAwait(true);
+        await _s.Runtime.ApplySettingsAsync(cancellationToken).ConfigureAwait(true);
+        return await ProviderAsync(parameters.ProviderId, cancellationToken).ConfigureAwait(true);
+    }
+
+    /// <summary>Adds an OpenAI-compatible service and stores its key; a key that cannot be stored removes it again.</summary>
+    private async Task<ProviderDto> AddCustomProviderAsync(AddCustomProviderParams parameters, CancellationToken cancellationToken)
+    {
+        string name = parameters.Name?.Trim() ?? string.Empty;
+        if (name.Length is 0 or > 80 || name.Any(char.IsControl))
+            throw new BridgeException("provider.name.invalid");
+        if (!RealSettingsService.TryNormalizeEndpoint(parameters.Endpoint, out Uri endpoint))
+            throw new BridgeException("provider.endpoint.invalid");
+        if (!RealSettingsService.TryNormalizeModel(parameters.Model, out string model))
+            throw new BridgeException("provider.model.invalid");
+        if (string.IsNullOrWhiteSpace(parameters.ApiKey))
+            throw new BridgeException("provider.credential.empty");
+        ProviderRow row = await _s.Settings.AddOpenAiCompatibleProviderAsync(
+            name, endpoint, model, parameters.ReasoningEffort, cancellationToken).ConfigureAwait(true);
+        try
+        {
+            foreach (ProviderCredentialField credential in row.Credentials)
+                await _s.Secrets.SetSecretAsync(row.Id, credential.ReferenceId, parameters.ApiKey.Trim(), cancellationToken)
+                    .ConfigureAwait(true);
+        }
+        catch
+        {
+            await _s.Settings.RemoveCustomProviderAsync(row.Id, CancellationToken.None).ConfigureAwait(true);
+            throw;
+        }
+        await _s.Runtime.ApplySettingsAsync(cancellationToken).ConfigureAwait(true);
+        return await ProviderAsync(row.Id, cancellationToken).ConfigureAwait(true);
+    }
+
+    /// <summary>Removes a user-added service together with the keys stored for it.</summary>
+    private async Task<object?> RemoveProviderAsync(ProviderIdParams parameters, CancellationToken cancellationToken)
+    {
+        ProviderRow row = (await _s.Settings.GetProvidersAsync(cancellationToken).ConfigureAwait(true))
+            .FirstOrDefault(provider => provider.Id == parameters.ProviderId && provider.IsCustom)
+            ?? throw new BridgeException("provider.notFound", parameters.ProviderId);
+        foreach (ProviderCredentialField credential in row.Credentials.Where(credential => credential.IsPresent))
+            await _s.Secrets.ClearSecretAsync(row.Id, credential.ReferenceId, cancellationToken).ConfigureAwait(true);
+        await _s.Settings.RemoveCustomProviderAsync(row.Id, cancellationToken).ConfigureAwait(true);
+        await _s.Runtime.ApplySettingsAsync(cancellationToken).ConfigureAwait(true);
+        return null;
+    }
+
+    private async Task<ImportedProviderDto> ImportAdapterAsync(CancellationToken cancellationToken)
+    {
+        string? path = await _host.PickOpenFileAsync([".json"]).ConfigureAwait(true);
+        if (path is null)
+            return new ImportedProviderDto(null);
+        ProviderRow row;
+        await using (FileStream stream = File.OpenRead(path))
+            row = await _s.Settings.ImportRestAdapterAsync(stream, cancellationToken).ConfigureAwait(true);
+        await _s.Runtime.ApplySettingsAsync(cancellationToken).ConfigureAwait(true);
+        return new ImportedProviderDto(await ProviderAsync(row.Id, cancellationToken).ConfigureAwait(true));
+    }
+
+    // -- local models ---------------------------------------------------------------------------
+
+    private async Task<LocalModelsDto> ModelsAsync(CancellationToken cancellationToken)
+    {
+        bool strictOffline = (await _s.Settings.GetSettingsAsync(cancellationToken).ConfigureAwait(true)).StrictOffline;
+        LocalModelCatalogView catalog = _s.Models.GetSnapshot();
+        return new LocalModelsDto(
+            catalog.State,
+            catalog.Problem,
+            strictOffline,
+            [.. catalog.Packages.Select(model => new LocalModelDto(
+                model.ModelId,
+                model.Version,
+                model.DisplayName,
+                model.Runtime == LocalModelRuntimeAvailability.PpOcrOnnxRuntime ? "ocr" : "translation",
+                model.State,
+                model.DownloadBytes,
+                model.LicenseSpdx,
+                model.Runtime,
+                model.SourceLanguages,
+                model.TargetLanguages,
+                model.State == LocalModelInstallState.NotInstalled && !strictOffline,
+                model.State != LocalModelInstallState.NotInstalled))]);
+    }
+
+    /// <summary>
+    /// Downloads and verifies one package. The page asks first (size and licence); progress is sent
+    /// as models.progress at most ten times a second; models.cancel stops it.
+    /// </summary>
+    private async Task<LocalModelsDto> InstallModelAsync(ModelParams parameters, CancellationToken cancellationToken)
+    {
+        bool strictOffline = (await _s.Settings.GetSettingsAsync(cancellationToken).ConfigureAwait(true)).StrictOffline;
+        await RunModelOperationAsync(async token =>
+        {
+            long lastPost = 0;
+            var progress = new Progress<LocalModelOperationProgress>(value =>
+            {
+                long now = Environment.TickCount64;
+                if (now - lastPost < 100 && value.CompletedFiles < value.TotalFiles)
+                    return;
+                lastPost = now;
+                _host.Post(BridgeDispatcher.Event("models.progress", new ModelProgressDto(
+                    value.ModelId,
+                    value.Version,
+                    value.RelativePath,
+                    value.CompletedFiles,
+                    value.TotalFiles,
+                    value.BytesReceived,
+                    value.TotalBytes)));
+            });
+            await _s.Models.InstallAsync(
+                parameters.ModelId, parameters.Version, userApproved: true, strictOffline, progress, token)
+                .ConfigureAwait(true);
+        }, cancellationToken).ConfigureAwait(true);
+        return await ModelsAsync(cancellationToken).ConfigureAwait(true);
+    }
+
+    private async Task<LocalModelsDto> RemoveModelAsync(ModelParams parameters, CancellationToken cancellationToken)
+    {
+        await RunModelOperationAsync(
+            token => _s.Models.RemoveAsync(parameters.ModelId, parameters.Version, userConfirmed: true, token).AsTask(),
+            cancellationToken).ConfigureAwait(true);
+        return await ModelsAsync(cancellationToken).ConfigureAwait(true);
+    }
+
+    private async Task RunModelOperationAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken)
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (Interlocked.CompareExchange(ref _modelOperation, cancellation, null) is not null)
+            throw new BridgeException("model.operation.busy");
+        try
+        {
+            await operation(cancellation.Token).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new BridgeException("model.operation.cancelled");
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _modelOperation, null, cancellation);
+        }
+    }
+
+    private void CancelModelOperation()
+    {
+        try
+        {
+            Volatile.Read(ref _modelOperation)?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The operation finished between the read and the cancel.
+        }
+    }
+
+    // -- files ----------------------------------------------------------------------------------
+
+    private async Task<SavedDto> SaveToFileAsync(
+        string suggestedName,
+        string extension,
+        string typeLabel,
+        Func<Stream, CancellationToken, Task> write,
+        CancellationToken cancellationToken)
+    {
+        string safeName = string.Concat(suggestedName.Select(character =>
+            Path.GetInvalidFileNameChars().Contains(character) ? '_' : character)).Trim();
+        string? path = await _host.PickSaveFileAsync(
+            safeName.Length == 0 ? "export" : safeName, extension, typeLabel).ConfigureAwait(true);
+        if (path is null)
+            return new SavedDto(false);
+        await using (FileStream stream = new(path, FileMode.Create, FileAccess.Write, FileShare.None))
+            await write(stream, cancellationToken).ConfigureAwait(true);
+        return new SavedDto(true);
+    }
+
+    // -- hotkeys --------------------------------------------------------------------------------
+
+    private async Task<IReadOnlyList<HotkeyTargetDto>> HotkeyTargetsAsync(CancellationToken cancellationToken) =>
+        [.. (await _s.ProfileTargets.GetTargetsAsync(cancellationToken).ConfigureAwait(true)).Select(entry =>
+            new HotkeyTargetDto(
+                entry.ProfileId.ToString(),
+                entry.ProfileTargetId.ToString(),
+                entry.ProfileName,
+                entry.TargetName))];
 
     // -- profiles -------------------------------------------------------------------------------
 
@@ -496,11 +802,51 @@ public sealed class AppBridge : IStartupUpdateDialog
             draft.HistoryPanelEntryCount,
             draft.SpeechEnabled,
             draft.SpeechVoiceId,
+            [.. draft.EffectiveTranslationGroups.Select(group =>
+                new TranslationGroupDto(group.TranslationGroupId.ToString(), group.Name))],
+            ActiveGroupOf(draft).ToString(),
             [.. draft.Targets.Select(target => new TargetSettingsDto(
                 target.TargetId.ToString(),
                 target.Name,
                 [.. target.Regions.Select(region => ToDto(region, draft.ActiveTranslationGroupId))]))]);
     }
+
+    private static Guid ActiveGroupOf(WorkbenchProfileDraft draft) =>
+        draft.ActiveTranslationGroupId != Guid.Empty
+            ? draft.ActiveTranslationGroupId
+            : draft.EffectiveTranslationGroups[0].TranslationGroupId;
+
+    private static ChannelDto ToDto(WorkbenchChannelDraft channel) => new(
+        channel.ChannelId.ToString(),
+        (channel.TranslationGroupId == Guid.Empty ? ProfileDocument.DefaultTranslationGroupId : channel.TranslationGroupId)
+            .ToString(),
+        channel.ProviderId,
+        channel.Label,
+        channel.Enabled,
+        channel.EffectiveRefinementProviderIds,
+        channel.EffectiveFallbackProviderIds,
+        channel.RetryCount,
+        channel.AttemptTimeoutMilliseconds,
+        channel.IncludeGameContext,
+        channel.IncludeRecentContext,
+        channel.MemoryCacheEnabled,
+        channel.PersistentCacheEnabled);
+
+    private static WorkbenchChannelDraft FromDto(ChannelDto channel, int order) => new(
+        Guid.TryParse(channel.ChannelId, out Guid channelId) ? channelId : Guid.Empty,
+        channel.ProviderId,
+        string.IsNullOrWhiteSpace(channel.Label) ? channel.ProviderId : channel.Label.Trim(),
+        channel.Enabled,
+        order,
+        [.. channel.RefinementProviderIds.Where(id => !string.IsNullOrWhiteSpace(id))],
+        channel.AttemptTimeoutMs,
+        channel.RetryCount,
+        [.. channel.FallbackProviderIds.Where(id => !string.IsNullOrWhiteSpace(id))],
+        channel.IncludeGameContext,
+        channel.IncludeRecentContext,
+        channel.MemoryCache,
+        channel.PersistentCache,
+        ParseId(channel.TranslationGroupId));
 
     private static RegionSettingsDto ToDto(WorkbenchRegionDraft region, Guid activeGroup) => new(
         region.RegionId.ToString(),
@@ -526,7 +872,8 @@ public sealed class AppBridge : IStartupUpdateDialog
         region.LockDegradation,
         region.VisionFallbackEnabled,
         region.VisionFallbackProviderId,
-        region.VisionFallbackMinimumConfidence);
+        region.VisionFallbackMinimumConfidence,
+        [.. region.Channels.OrderBy(channel => channel.DisplayOrder).Select(ToDto)]);
 
     private static IEnumerable<WorkbenchChannelDraft> ActiveChannels(WorkbenchRegionDraft region, Guid activeGroup) =>
         region.Channels
@@ -540,8 +887,17 @@ public sealed class AppBridge : IStartupUpdateDialog
             ?? throw new BridgeException("profile.notFound");
         var regionEdits = edit.Targets.SelectMany(target => target.Regions)
             .ToDictionary(region => ParseId(region.RegionId));
+        WorkbenchTranslationGroupDraft[] groups = edit.TranslationGroups.Count == 0
+            ? [.. draft.EffectiveTranslationGroups]
+            : [.. edit.TranslationGroups.Select(group => new WorkbenchTranslationGroupDraft(ParseId(group.Id), group.Name))];
+        Guid previousGroup = ActiveGroupOf(draft);
+        Guid activeGroup = string.IsNullOrEmpty(edit.ActiveTranslationGroupId)
+            ? previousGroup
+            : ParseId(edit.ActiveTranslationGroupId);
         WorkbenchProfileDraft updated = draft with
         {
+            TranslationGroups = groups,
+            ActiveTranslationGroupId = activeGroup,
             Name = edit.Name.Trim(),
             SourceLanguage = edit.SourceLanguage,
             TargetLanguage = edit.TargetLanguage,
@@ -554,7 +910,7 @@ public sealed class AppBridge : IStartupUpdateDialog
             Targets = [.. draft.Targets.Select(target => target with
             {
                 Regions = [.. target.Regions.Select(region => regionEdits.TryGetValue(region.RegionId, out RegionSettingsDto? r)
-                    ? Apply(region, r, draft.ActiveTranslationGroupId)
+                    ? Apply(region, r, previousGroup, activeGroup)
                     : region)],
             })],
         };
@@ -562,11 +918,23 @@ public sealed class AppBridge : IStartupUpdateDialog
         return await ProfileSettingsAsync(profileId, cancellationToken).ConfigureAwait(true);
     }
 
-    private static WorkbenchRegionDraft Apply(WorkbenchRegionDraft region, RegionSettingsDto edit, Guid activeGroup)
+    /// <summary>
+    /// The channel list the page sent replaces the area's channels. The simple "Service" choice is a
+    /// shortcut for the first channel of the active group and is applied on top only when the page
+    /// changed it, so an edit made in the channel list is not undone by the unchanged shortcut.
+    /// </summary>
+    private static WorkbenchRegionDraft Apply(
+        WorkbenchRegionDraft region,
+        RegionSettingsDto edit,
+        Guid previousGroup,
+        Guid activeGroup)
     {
-        WorkbenchChannelDraft[] channels = [.. region.Channels];
-        WorkbenchChannelDraft? primary = ActiveChannels(region, activeGroup).FirstOrDefault();
-        if (!string.IsNullOrWhiteSpace(edit.ProviderId))
+        string? previousProvider = ActiveChannels(region, previousGroup).FirstOrDefault()?.ProviderId;
+        WorkbenchChannelDraft[] channels = edit.Channels is null
+            ? [.. region.Channels]
+            : [.. edit.Channels.Select(FromDto)];
+        WorkbenchChannelDraft? primary = ActiveChannels(region with { Channels = channels }, activeGroup).FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(edit.ProviderId) && edit.ProviderId != previousProvider)
         {
             if (primary is null)
                 channels = [.. channels, new WorkbenchChannelDraft(Guid.Empty, edit.ProviderId, edit.ProviderId, true, channels.Length, TranslationGroupId: activeGroup)];
@@ -675,7 +1043,13 @@ public sealed class AppBridge : IStartupUpdateDialog
 
     private static GlossaryViewDto ToDto(GlossaryState state) => new(
         [.. state.Entries.Select(entry => new GlossaryEntryDto(entry.Source, entry.Target, entry.Notes))],
-        [.. state.PendingSuggestions.Select(item => new GlossarySuggestionDto(item.Source, item.Kind.ToString(), item.Occurrences))]);
+        [.. state.PendingSuggestions.Select(item => new GlossarySuggestionDto(item.Source, item.Kind.ToString(), item.Occurrences))],
+        [.. state.StylePrompts.Select(prompt => new StylePromptDto(
+            prompt.Version,
+            prompt.Name,
+            prompt.Template,
+            prompt.CreatedAt.ToString("O", CultureInfo.InvariantCulture)))],
+        state.ActiveStylePrompt);
 
     private async Task<IReadOnlyList<DiagnosticDto>> DiagnosticsAsync(CancellationToken cancellationToken)
     {
@@ -726,9 +1100,9 @@ public sealed class AppBridge : IStartupUpdateDialog
 /// <summary>The services the bridge maps onto, resolved once from the container.</summary>
 public sealed record AppBridgeServices(
     ISettingsService Settings,
-    UiPreferencesStore Preferences,
     ICaptureProbe Capture,
     IStillFrameProbe StillFrames,
+    IOcrProbe Ocr,
     ISecretReferenceService Secrets,
     ITranslationProbe Translation,
     IProfileService Profiles,
@@ -740,4 +1114,6 @@ public sealed record AppBridgeServices(
     RuntimeEventHub RuntimeEvents,
     IAppUpdateService Updates,
     CustomRestAdapterStore CustomAdapters,
+    LocalModelManagementService Models,
+    IProfileTargetDirectory ProfileTargets,
     ResourceTextLookup Text);

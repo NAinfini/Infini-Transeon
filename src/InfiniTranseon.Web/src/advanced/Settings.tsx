@@ -1,9 +1,15 @@
 import { useEffect, useState } from 'react';
 import { call, errorCode, on } from '../bridge/client';
-import type { Hotkey, Settings, UpdateState } from '../bridge/protocol';
+import type { Hotkey, HotkeyAction, HotkeyScope, HotkeyTarget, Settings, UpdateState } from '../bridge/protocol';
 import { useT, type MessageKey } from '../i18n';
 import { useApp } from '../state';
 import { Check, ErrorNotice, Field, Spinner } from '../ui';
+
+// Core forces every other action to act on all running games.
+const scopedActions: readonly HotkeyAction[] = ['ToggleOverlay', 'PauseAll', 'ManualOcr'];
+const scopes: readonly HotkeyScope[] = ['allRunningTargets', 'foregroundMatchingTarget', 'specificTargetGroup'];
+const sameTarget = (a: HotkeyTarget, b: { profileId: string; profileTargetId: string }) =>
+  a.profileId === b.profileId && a.profileTargetId === b.profileTargetId;
 
 export function SettingsSection() {
   const t = useT();
@@ -11,13 +17,21 @@ export function SettingsSection() {
   const [hotkeys, setHotkeys] = useState<Hotkey[]>(app.settings.hotkeys);
   const [error, setError] = useState<string | null>(null);
   const [savedHotkeys, setSavedHotkeys] = useState(false);
+  const [targets, setTargets] = useState<HotkeyTarget[]>([]);
+  useEffect(() => {
+    call('hotkeys.targets', {})
+      .then(setTargets)
+      .catch((e) => setError(errorCode(e)));
+  }, []);
 
   const apply = async (patch: Partial<Settings>) => {
     setError(null);
     try {
       await app.updateSettings(patch);
+      return true;
     } catch (e) {
       setError(errorCode(e));
+      return false;
     }
   };
   const s = app.settings;
@@ -97,7 +111,7 @@ export function SettingsSection() {
               };
               return (
                 <tr key={hotkey.action}>
-                  <td style={{ width: '45%' }}>{label}</td>
+                  <td style={{ width: '30%' }}>{label}</td>
                   <td>
                     <input
                       className="input"
@@ -106,6 +120,43 @@ export function SettingsSection() {
                       spellCheck={false}
                       onChange={(e) => set({ gesture: e.target.value })}
                     />
+                  </td>
+                  <td>
+                    {scopedActions.includes(hotkey.action) && (
+                      <div style={{ display: 'grid', gap: 8 }}>
+                        <select
+                          className="select"
+                          aria-label={`${label} · ${t('hotkey.scope')}`}
+                          value={hotkey.scope}
+                          onChange={(e) => set({ scope: e.target.value as HotkeyScope })}
+                        >
+                          {scopes.map((scope) => (
+                            <option key={scope} value={scope}>
+                              {t(`hotkey.scope.${scope}`)}
+                            </option>
+                          ))}
+                        </select>
+                        {hotkey.scope === 'specificTargetGroup' &&
+                          (targets.length === 0 ? (
+                            <span className="subtle">{t('hotkey.noTargets')}</span>
+                          ) : (
+                            targets.map((target) => (
+                              <Check
+                                key={`${target.profileId}/${target.profileTargetId}`}
+                                checked={hotkey.targets.some((ref) => sameTarget(target, ref))}
+                                onChange={(v) =>
+                                  set({
+                                    targets: v
+                                      ? [...hotkey.targets, { profileId: target.profileId, profileTargetId: target.profileTargetId }]
+                                      : hotkey.targets.filter((ref) => !sameTarget(target, ref)),
+                                  })
+                                }
+                                label={target.profileName === target.targetName ? target.profileName : `${target.profileName} · ${target.targetName}`}
+                              />
+                            ))
+                          ))}
+                      </div>
+                    )}
                   </td>
                   <td style={{ width: 1 }}>
                     <Check checked={hotkey.enabled} onChange={(v) => set({ enabled: v })} label={<span className="visually-hidden">{label}</span>} />
@@ -120,8 +171,7 @@ export function SettingsSection() {
           <button
             className="btn btn-primary"
             onClick={async () => {
-              await apply({ hotkeys });
-              setSavedHotkeys(true);
+              setSavedHotkeys(await apply({ hotkeys }));
             }}
           >
             {t('save')}

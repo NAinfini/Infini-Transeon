@@ -4,6 +4,7 @@ import type { ProfileSettings, ProfileSummary, Provider, RegionSettings, Voice }
 import { useT, type MessageKey } from '../i18n';
 import { useApp } from '../state';
 import { Check, ErrorNotice, Field, Modal, Spinner } from '../ui';
+import { ChannelList, OcrTest, TranslationGroups, withService } from './Channels';
 import { useProfiles } from './useProfiles';
 
 export function ProfilePicker(props: {
@@ -32,18 +33,50 @@ export function ProfilePicker(props: {
 export function ProfilesSection() {
   const t = useT();
   const { profiles, selected, setSelected, reload, error } = useProfiles();
+  const [importError, setImportError] = useState<string | null>(null);
+  const [imported, setImported] = useState(false);
   if (profiles === null) return <Spinner />;
-  if (profiles.length === 0)
-    return (
-      <div className="card adv-section">
-        <ErrorNotice code={error} />
-        <p className="muted">{t('adv.noProfiles')}</p>
-      </div>
-    );
+  const importProfile = async () => {
+    setImportError(null);
+    setImported(false);
+    try {
+      const { profileId } = await call('profiles.import', {});
+      if (!profileId) return;
+      await reload();
+      setSelected(profileId);
+      setImported(true);
+    } catch (e) {
+      setImportError(errorCode(e));
+    }
+  };
+  const summary = profiles.find((p) => p.id === selected);
   return (
     <>
-      <ProfilePicker profiles={profiles} selected={selected} onSelect={setSelected} />
-      {selected && <ProfileEditor key={selected} profileId={selected} onDeleted={reload} onSaved={reload} />}
+      <div className="row-actions" style={{ alignItems: 'flex-end', justifyContent: 'space-between' }}>
+        {profiles.length > 0 ? <ProfilePicker profiles={profiles} selected={selected} onSelect={setSelected} /> : <span />}
+        <div className="row-actions" style={{ alignItems: 'center' }}>
+          {imported && <span className="pill ok">{t('profile.imported')}</span>}
+          <button className="btn btn-small" onClick={importProfile}>
+            {t('profile.import')}
+          </button>
+        </div>
+      </div>
+      <ErrorNotice code={importError} />
+      {profiles.length === 0 && (
+        <div className="card adv-section">
+          <ErrorNotice code={error} />
+          <p className="muted">{t('adv.noProfiles')}</p>
+        </div>
+      )}
+      {selected && (
+        <ProfileEditor
+          key={selected}
+          profileId={selected}
+          liveTargetId={summary?.liveTargetId ?? null}
+          onDeleted={reload}
+          onSaved={reload}
+        />
+      )}
     </>
   );
 }
@@ -212,7 +245,7 @@ function OverlayAppearance({ region, onChange }: { region: RegionSettings; onCha
   );
 }
 
-function ProfileEditor(props: { profileId: string; onDeleted: () => void; onSaved: () => void }) {
+function ProfileEditor(props: { profileId: string; liveTargetId: string | null; onDeleted: () => void; onSaved: () => void }) {
   const t = useT();
   const app = useApp();
   const [draft, setDraft] = useState<ProfileSettings | null>(null);
@@ -223,6 +256,7 @@ function ProfileEditor(props: { profileId: string; onDeleted: () => void; onSave
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [consent, setConsent] = useState<{ targetIndex: number; regionIndex: number } | null>(null);
+  const [exported, setExported] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -267,6 +301,15 @@ function ProfileEditor(props: { profileId: string; onDeleted: () => void; onSave
       setError(errorCode(e));
     } finally {
       setBusy(false);
+    }
+  };
+  const exportProfile = async () => {
+    setError(null);
+    setExported(false);
+    try {
+      setExported((await call('profiles.export', { profileId: draft.profileId })).saved);
+    } catch (e) {
+      setError(errorCode(e));
     }
   };
   const remove = async () => {
@@ -322,6 +365,13 @@ function ProfileEditor(props: { profileId: string; onDeleted: () => void; onSave
             <textarea id={id} className="input" value={draft.gameDescription} onChange={(e) => patch({ gameDescription: e.target.value })} />
           )}
         </Field>
+        <div className="row-actions" style={{ alignItems: 'center' }}>
+          <button className="btn btn-small" onClick={exportProfile}>
+            {t('profile.export')}
+          </button>
+          {exported && <span className="pill ok">{t('profile.exported')}</span>}
+          <span className="subtle">{t('profile.exportHint')}</span>
+        </div>
         <div className="form-grid">
           <div style={{ display: 'grid', gap: 12 }}>
             <Check checked={draft.historyEnabled} onChange={(v) => patch({ historyEnabled: v })} label={t('profile.history')} />
@@ -362,6 +412,8 @@ function ProfileEditor(props: { profileId: string; onDeleted: () => void; onSave
           </div>
         </div>
       </section>
+
+      <TranslationGroups draft={draft} onChange={patch} />
 
       {draft.targets.map((target, ti) => (
         <section className="card adv-section" key={target.targetId} aria-label={target.name}>
@@ -434,7 +486,7 @@ function ProfileEditor(props: { profileId: string; onDeleted: () => void; onSave
                       className="select"
                       value={region.providerId}
                       disabled={!region.translationEnabled}
-                      onChange={(e) => patchRegion(ti, ri, { providerId: e.target.value })}
+                      onChange={(e) => patchRegion(ti, ri, withService(region, e.target.value, draft.activeTranslationGroupId))}
                     >
                       {!translationProviders.some((p) => p.id === region.providerId) && (
                         <option value={region.providerId}>{region.providerId || '—'}</option>
@@ -460,6 +512,12 @@ function ProfileEditor(props: { profileId: string; onDeleted: () => void; onSave
                   />
                 </div>
               </div>
+              <ChannelList
+                region={region}
+                groupId={draft.activeTranslationGroupId}
+                providers={providers}
+                onChange={(next) => patchRegion(ti, ri, next)}
+              />
               <OverlayAppearance region={region} onChange={(next) => patchRegion(ti, ri, next)} />
               <div className="toggle-card" style={{ display: 'grid', gap: 12 }}>
                 <Check
@@ -507,6 +565,7 @@ function ProfileEditor(props: { profileId: string; onDeleted: () => void; onSave
                   </div>
                 )}
               </div>
+              <OcrTest liveTargetId={props.liveTargetId} region={region} sourceLanguage={draft.sourceLanguage} />
             </div>
           ))}
         </section>

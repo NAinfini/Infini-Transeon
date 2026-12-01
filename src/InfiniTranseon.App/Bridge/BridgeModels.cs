@@ -1,4 +1,6 @@
 using InfiniTranseon.App.Presentation;
+using InfiniTranseon.App.Presentation.Services;
+using InfiniTranseon.Contracts.Translation;
 
 namespace InfiniTranseon.App.Bridge;
 
@@ -7,7 +9,16 @@ namespace InfiniTranseon.App.Bridge;
 
 public sealed record EmptyParams;
 
-public sealed record HotkeyDto(string Action, string Gesture, bool Enabled);
+public sealed record HotkeyTargetRefDto(string ProfileId, string ProfileTargetId);
+
+public sealed record HotkeyDto(
+    string Action,
+    string Gesture,
+    bool Enabled,
+    AppHotkeyScope Scope,
+    IReadOnlyList<HotkeyTargetRefDto> Targets);
+
+public sealed record HotkeyTargetDto(string ProfileId, string ProfileTargetId, string ProfileName, string TargetName);
 
 public sealed record SettingsDto(
     UiThemePreference Theme,
@@ -61,7 +72,75 @@ public sealed record ProviderDto(
     bool Vision,
     IReadOnlyList<CredentialDto> Credentials,
     bool RequiresEndpoint,
-    string? Endpoint);
+    string? Endpoint,
+    string? DefaultEndpoint,
+    bool CanOverrideEndpoint,
+    string? Model,
+    string? DefaultModel,
+    bool CanOverrideModel,
+    ModelReasoningEffort? ReasoningEffort,
+    bool CanOverrideReasoningEffort);
+
+/// <summary>
+/// Endpoint and model overrides of one provider; null restores the provider's default. ApiKey is
+/// needed only when the endpoint moves to another origin.
+/// </summary>
+public sealed record ProviderConfigureParams(
+    string ProviderId,
+    string? Endpoint,
+    string? Model,
+    ModelReasoningEffort? ReasoningEffort,
+    string? ApiKey);
+
+public sealed record AddCustomProviderParams(
+    string Name,
+    string Endpoint,
+    string Model,
+    ModelReasoningEffort? ReasoningEffort,
+    string ApiKey);
+
+public sealed record ProviderIdParams(string ProviderId);
+
+public sealed record ImportedProviderDto(ProviderDto? Provider);
+
+public sealed record LocalModelDto(
+    string ModelId,
+    string Version,
+    string Name,
+    string Kind,
+    LocalModelInstallState State,
+    long DownloadBytes,
+    string License,
+    string Runtime,
+    IReadOnlyList<string> SourceLanguages,
+    IReadOnlyList<string> TargetLanguages,
+    bool CanInstall,
+    bool CanRemove);
+
+public sealed record LocalModelsDto(
+    LocalModelCatalogState CatalogState,
+    string? Problem,
+    bool StrictOffline,
+    IReadOnlyList<LocalModelDto> Models);
+
+public sealed record ModelParams(string ModelId, string Version);
+
+public sealed record ModelProgressDto(
+    string ModelId,
+    string Version,
+    string File,
+    int CompletedFiles,
+    int TotalFiles,
+    long BytesReceived,
+    long TotalBytes);
+
+public sealed record SavedDto(bool Saved);
+
+public sealed record ImportedProfileDto(string? ProfileId);
+
+public sealed record OcrTestParams(string TargetId, RectDto Region, string SourceLanguage);
+
+public sealed record OcrTestDto(string Text, double LatencyMs, string? EngineLanguage);
 
 public sealed record SetKeyParams(string ProviderId, string? ReferenceId, string Secret);
 
@@ -120,7 +199,26 @@ public sealed record RegionSettingsDto(
     bool LockDegradation,
     bool VisionFallbackEnabled,
     string VisionFallbackProviderId,
-    double VisionFallbackMinimumConfidence);
+    double VisionFallbackMinimumConfidence,
+    IReadOnlyList<ChannelDto> Channels);
+
+/// <summary>One translation channel of an area: its service, refinement steps and fallbacks.</summary>
+public sealed record ChannelDto(
+    string ChannelId,
+    string TranslationGroupId,
+    string ProviderId,
+    string Label,
+    bool Enabled,
+    IReadOnlyList<string> RefinementProviderIds,
+    IReadOnlyList<string> FallbackProviderIds,
+    int RetryCount,
+    int AttemptTimeoutMs,
+    bool IncludeGameContext,
+    bool IncludeRecentContext,
+    bool MemoryCache,
+    bool PersistentCache);
+
+public sealed record TranslationGroupDto(string Id, string Name);
 
 public sealed record TargetSettingsDto(string TargetId, string Name, IReadOnlyList<RegionSettingsDto> Regions);
 
@@ -135,6 +233,8 @@ public sealed record ProfileSettingsDto(
     int HistoryPanelEntryCount,
     bool SpeechEnabled,
     string SpeechVoiceId,
+    IReadOnlyList<TranslationGroupDto> TranslationGroups,
+    string ActiveTranslationGroupId,
     IReadOnlyList<TargetSettingsDto> Targets);
 
 public sealed record RuntimeStateDto(
@@ -166,9 +266,17 @@ public sealed record GlossaryEntryDto(string Source, string Target, string Notes
 
 public sealed record GlossarySuggestionDto(string Source, string Kind, int Occurrences);
 
+public sealed record StylePromptDto(int Version, string Name, string Template, string CreatedAt);
+
 public sealed record GlossaryViewDto(
     IReadOnlyList<GlossaryEntryDto> Entries,
-    IReadOnlyList<GlossarySuggestionDto> Suggestions);
+    IReadOnlyList<GlossarySuggestionDto> Suggestions,
+    IReadOnlyList<StylePromptDto> StylePrompts,
+    int ActiveStylePrompt);
+
+public sealed record StylePromptSaveParams(string ProfileId, string Name, string Template);
+
+public sealed record StylePromptActivateParams(string ProfileId, int Version);
 
 public sealed record GlossaryUpsertParams(string ProfileId, GlossaryEntryDto Entry, string? Replacing);
 

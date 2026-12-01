@@ -130,7 +130,8 @@ public sealed class RealSettingsService : ISettingsService
             new Dictionary<string, string>(core.ProviderModels, StringComparer.Ordinal),
             new Dictionary<string, ModelReasoningEffort>(
                 core.ProviderReasoningEfforts,
-                StringComparer.Ordinal));
+                StringComparer.Ordinal),
+            core.CheckUpdatesOnStartup);
     }
 
     public async Task UpdateAsync(ApplicationSettings settings, CancellationToken cancellationToken = default)
@@ -158,6 +159,7 @@ public sealed class RealSettingsService : ISettingsService
                 ReducedMotion = settings.ReducedMotion,
                 CloseToTray = settings.CloseToTray,
                 CloseToTrayConfirmed = settings.CloseToTrayConfirmed,
+                CheckUpdatesOnStartup = settings.CheckUpdatesOnStartup,
                 PinnedProfileIds = [.. settings.EffectivePinnedProfileIds],
                 Performance = core.Performance with
                 {
@@ -367,6 +369,128 @@ public sealed class RealSettingsService : ISettingsService
                 cancellationToken).ConfigureAwait(false);
         }
     }
+
+    public async Task<ProviderRow> ConfigureProviderAsync(
+        string providerId,
+        string? endpoint,
+        string? model,
+        ModelReasoningEffort? reasoningEffort,
+        string? apiKey,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        ProviderRow provider = (await GetProvidersAsync(cancellationToken).ConfigureAwait(false))
+            .FirstOrDefault(row => string.Equals(row.Id, providerId, StringComparison.Ordinal))
+            ?? throw new KeyNotFoundException("provider.notFound");
+        CoreSettings current = await _coreRepository.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var endpoints = new Dictionary<string, string>(current.ProviderEndpoints, StringComparer.Ordinal);
+        var models = new Dictionary<string, string>(current.ProviderModels, StringComparer.Ordinal);
+        var efforts = new Dictionary<string, ModelReasoningEffort>(
+            current.ProviderReasoningEfforts,
+            StringComparer.Ordinal);
+
+        Uri? configuredEndpoint = null;
+        if (provider.CanOverrideEndpoint || provider.RequiresEndpoint)
+        {
+            if (string.IsNullOrWhiteSpace(endpoint))
+            {
+                if (provider.RequiresEndpoint)
+                    throw new InvalidOperationException("provider.endpoint.invalid");
+                endpoints.Remove(provider.Id);
+            }
+            else
+            {
+                if (!TryNormalizeEndpoint(endpoint, out Uri normalized) ||
+                    (provider.RequiresEndpoint && normalized.AbsolutePath != "/"))
+                    throw new InvalidOperationException("provider.endpoint.invalid");
+                configuredEndpoint = normalized;
+                if (provider.DefaultEndpoint is not null && normalized == new Uri(provider.DefaultEndpoint))
+                    endpoints.Remove(provider.Id);
+                else
+                    endpoints[provider.Id] = normalized.AbsoluteUri;
+            }
+        }
+        if (provider.CanOverrideModel)
+        {
+            if (string.IsNullOrWhiteSpace(model))
+                models.Remove(provider.Id);
+            else if (!TryNormalizeModel(model, out string normalizedModel))
+                throw new InvalidOperationException("provider.model.invalid");
+            else if (string.Equals(normalizedModel, provider.DefaultModel, StringComparison.Ordinal))
+                models.Remove(provider.Id);
+            else
+                models[provider.Id] = normalizedModel;
+        }
+        if (provider.CanOverrideReasoningEffort)
+        {
+            if (reasoningEffort is { } effort)
+            {
+                if (!Enum.IsDefined(effort))
+                    throw new ArgumentOutOfRangeException(nameof(reasoningEffort));
+                efforts[provider.Id] = effort;
+            }
+            else
+            {
+                efforts.Remove(provider.Id);
+            }
+        }
+
+        // A stored key is released only to the origin it was saved for; moving the endpoint to another
+        // origin without entering the key again would leave a service that looks set up and cannot sign in.
+        bool originChanged = configuredEndpoint is not null &&
+            provider.Endpoint is not null &&
+            !SameOrigin(new Uri(provider.Endpoint), configuredEndpoint);
+        if (originChanged && string.IsNullOrWhiteSpace(apiKey) &&
+            provider.Credentials.Any(credential => credential.IsPresent))
+            throw new InvalidOperationException("provider.credential.reentryRequired");
+
+        await _coreRepository.SaveAsync(
+            current with
+            {
+                ProviderEndpoints = endpoints,
+                ProviderModels = models,
+                ProviderReasoningEfforts = efforts,
+            },
+            cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(apiKey))
+        {
+            foreach (ProviderCredentialField credential in provider.Credentials)
+                await _secrets.SetSecretAsync(provider.Id, credential.ReferenceId, apiKey.Trim(), cancellationToken)
+                    .ConfigureAwait(false);
+        }
+        return (await GetProvidersAsync(cancellationToken).ConfigureAwait(false))
+            .First(row => string.Equals(row.Id, providerId, StringComparison.Ordinal));
+    }
+
+    /// <summary>An HTTPS endpoint without credentials, query or fragment, at most 2048 characters.</summary>
+    public static bool TryNormalizeEndpoint(string? text, out Uri endpoint)
+    {
+        string trimmed = text?.Trim() ?? string.Empty;
+        if (trimmed.Length is 0 or > 2048 ||
+            !Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? candidate) ||
+            candidate.Scheme != Uri.UriSchemeHttps ||
+            string.IsNullOrWhiteSpace(candidate.IdnHost) ||
+            !string.IsNullOrEmpty(candidate.UserInfo) ||
+            !string.IsNullOrEmpty(candidate.Query) ||
+            !string.IsNullOrEmpty(candidate.Fragment))
+        {
+            endpoint = null!;
+            return false;
+        }
+        endpoint = candidate;
+        return true;
+    }
+
+    public static bool TryNormalizeModel(string? text, out string model)
+    {
+        model = text?.Trim() ?? string.Empty;
+        return model.Length is > 0 and <= 256 && !model.Any(char.IsControl);
+    }
+
+    private static bool SameOrigin(Uri left, Uri right) =>
+        string.Equals(left.Scheme, right.Scheme, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(left.IdnHost, right.IdnHost, StringComparison.OrdinalIgnoreCase) &&
+        left.Port == right.Port;
 
     private IReadOnlyList<CatalogProvider> CurrentProviders()
     {

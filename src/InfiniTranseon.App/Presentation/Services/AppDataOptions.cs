@@ -2,7 +2,7 @@ namespace InfiniTranseon.App.Presentation.Services;
 
 /// <summary>
 /// Filesystem locations for the control app's real data stores, rooted under a single directory
-/// (%LOCALAPPDATA%\InfiniTranseon by default). The directory is created explicitly at composition;
+/// (%LOCALAPPDATA%\InfiniTranseon by default, or INFINITRANSEON_DATA_DIR). The directory is created explicitly at composition;
 /// any failure to create it or open the database propagates so startup opens the recovery window
 /// instead of silently falling back to in-memory data.
 /// </summary>
@@ -20,9 +20,6 @@ public sealed record AppDataOptions(string RootDirectory)
     // Metadata-only local crash reports. No dump or upload endpoint is created by default.
     public string CrashReportDirectory => Path.Combine(RootDirectory, "crash-reports");
 
-    /// <summary>App-only UI preferences (see <see cref="UiPreferencesStore"/>).</summary>
-    public string UiPreferencesPath => Path.Combine(RootDirectory, "ui-preferences.json");
-
     // Verified update installers and the monotonic signed release sequence state.
     public string UpdateDownloadDirectory => Path.Combine(RootDirectory, "updates");
 
@@ -36,9 +33,15 @@ public sealed record AppDataOptions(string RootDirectory)
         ModelDirectory,
         "catalog-sequence.json");
 
-    public static AppDataOptions Default => new(Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "InfiniTranseon"));
+    /// <summary>Overrides the data root, so automated end-to-end runs never touch a player's real data.</summary>
+    public const string DataDirectoryVariable = "INFINITRANSEON_DATA_DIR";
+
+    public static AppDataOptions Default => new(
+        Environment.GetEnvironmentVariable(DataDirectoryVariable) is { Length: > 0 } overridden
+            ? Path.GetFullPath(overridden)
+            : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "InfiniTranseon"));
 
     public void EnsureRootExists() => Directory.CreateDirectory(RootDirectory);
 }

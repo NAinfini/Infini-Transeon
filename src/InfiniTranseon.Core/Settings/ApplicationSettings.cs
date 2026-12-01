@@ -103,6 +103,7 @@ public sealed record ApplicationSettings
     public bool ReducedMotion { get; init; }
     public bool CloseToTray { get; init; } = true;
     public bool CloseToTrayConfirmed { get; init; }
+    public bool CheckUpdatesOnStartup { get; init; } = true;
     public IReadOnlyList<Guid> PinnedProfileIds { get; init; } = [];
     public PerformanceRuntimeSettings Performance { get; init; } = new();
 
