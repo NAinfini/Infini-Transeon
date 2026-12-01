@@ -13,6 +13,19 @@ public sealed class GenericCredentialStore : IBoundCredentialStore
     private const int MaximumCredentialBlobBytes = 2560;
     private const string TargetPrefix = "InfiniTranseon/Provider/";
     private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web);
+    private readonly string _targetSuffix;
+
+    /// <summary>
+    /// <paramref name="isolationNamespace"/> keeps a run on separate app data (tests, end-to-end runs)
+    /// away from the player's keys: every target name gets "@namespace" appended. Without it the
+    /// target names are the player's real ones.
+    /// </summary>
+    public GenericCredentialStore(string? isolationNamespace = null)
+    {
+        if (isolationNamespace is not null)
+            ValidateReference(isolationNamespace);
+        _targetSuffix = isolationNamespace is null ? string.Empty : "@" + isolationNamespace;
+    }
 
     public ValueTask WriteAsync(
         string reference,
@@ -114,7 +127,7 @@ public sealed class GenericCredentialStore : IBoundCredentialStore
         return ValueTask.CompletedTask;
     }
 
-    private static string GetTargetName(string reference) => TargetPrefix + reference;
+    private string GetTargetName(string reference) => TargetPrefix + reference + _targetSuffix;
 
     private static void ValidateReference(string reference)
     {

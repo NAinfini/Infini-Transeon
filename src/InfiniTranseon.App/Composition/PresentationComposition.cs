@@ -60,7 +60,7 @@ public static class PresentationComposition
             options.EnsureRootExists();
             return new CustomRestAdapterStore(options.CustomRestAdaptersPath);
         });
-        services.AddSingleton<IBoundCredentialStore, GenericCredentialStore>();
+        services.AddSingleton<IBoundCredentialStore>(_ => new GenericCredentialStore(options.CredentialNamespace));
         services.AddSingleton<AppStatusLog>();
         services.AddSingleton<AppCrashReporter>();
         services.AddSingleton(provider => LocalModelManagementService.CreateProduction(

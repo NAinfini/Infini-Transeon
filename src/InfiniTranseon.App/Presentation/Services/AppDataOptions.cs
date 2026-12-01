@@ -39,9 +39,29 @@ public sealed record AppDataOptions(string RootDirectory)
     public static AppDataOptions Default => new(
         Environment.GetEnvironmentVariable(DataDirectoryVariable) is { Length: > 0 } overridden
             ? Path.GetFullPath(overridden)
-            : Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "InfiniTranseon"));
+            : PlayerRootDirectory);
+
+    private static string PlayerRootDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "InfiniTranseon");
+
+    /// <summary>
+    /// Null for the player's own data root, so API keys keep their real Credential Manager names.
+    /// Any other root (INFINITRANSEON_DATA_DIR, tests) gets a short hash of its path, so such runs
+    /// never read, spend or overwrite the player's keys.
+    /// </summary>
+    public string? CredentialNamespace
+    {
+        get
+        {
+            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(RootDirectory));
+            if (string.Equals(root, PlayerRootDirectory, StringComparison.OrdinalIgnoreCase))
+                return null;
+            byte[] hash = System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(root.ToUpperInvariant()));
+            return "data-" + Convert.ToHexString(hash)[..12].ToLowerInvariant();
+        }
+    }
 
     public void EnsureRootExists() => Directory.CreateDirectory(RootDirectory);
 }

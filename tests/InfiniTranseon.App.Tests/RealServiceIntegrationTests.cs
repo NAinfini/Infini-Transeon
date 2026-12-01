@@ -1113,6 +1113,35 @@ public sealed class RealServiceIntegrationTests
     }
 
     [Fact]
+    public async Task Separate_data_root_never_shares_credential_targets_with_the_player()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var player = new AppDataOptions(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InfiniTranseon"));
+        Assert.Null(player.CredentialNamespace);
+        string? isolated = new AppDataOptions(Path.Combine(Path.GetTempPath(), "infini-e2e-data")).CredentialNamespace;
+        Assert.NotNull(isolated);
+
+        string reference = "test-isolation-" + Guid.NewGuid().ToString("N");
+        var binding = new CredentialBinding(
+            reference, "api-key", "https", "api.example.test", 443, "bearer", ProxyPolicy.System);
+        var playerStore = new GenericCredentialStore();
+        var isolatedStore = new GenericCredentialStore(isolated);
+        try
+        {
+            await isolatedStore.WriteAsync(reference, "isolated-secret", binding, ct);
+            Assert.Null(await playerStore.ReadAsync(reference, binding, ct));
+            await playerStore.WriteAsync(reference, "player-secret", binding, ct);
+            Assert.Equal("isolated-secret", await isolatedStore.ReadAsync(reference, binding, ct));
+        }
+        finally
+        {
+            await isolatedStore.DeleteAsync(reference, ct);
+            await playerStore.DeleteAsync(reference, ct);
+        }
+    }
+
+    [Fact]
     public async Task Multi_credential_provider_is_connected_only_when_every_field_is_bound()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
