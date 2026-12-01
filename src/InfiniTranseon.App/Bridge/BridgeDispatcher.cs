@@ -131,6 +131,8 @@ public sealed class BridgeDispatcher
             validation.Issues.FirstOrDefault()?.Code ?? "profile.invalid",
             string.Join(", ", validation.Issues.Select(issue => issue.Code).Distinct())),
         EngineRuntimeCommandRejectedException rejected => new BridgeError(rejected.ErrorCode),
+        EngineHostNotFoundException notFound => new BridgeError(notFound.LocalizationKey),
+        EngineStartException start => new BridgeError(start.LocalizationKey, start.Detail),
         JsonException => new BridgeError("bridge.invalidParams", exception.Message),
         _ when LooksLikeCode(exception.Message) => new BridgeError(exception.Message),
         _ => new BridgeError("bridge.failed", exception.Message),

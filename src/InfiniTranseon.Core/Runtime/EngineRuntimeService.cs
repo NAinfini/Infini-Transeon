@@ -128,6 +128,54 @@ public sealed class EngineRuntimeCommandRejectedException : Exception
 }
 
 /// <summary>
+/// Names why an EngineHost start failed. The code picks the sentence the player sees; the cause
+/// goes to the status log, which takes stable identifiers only, so it carries the exception type
+/// and a native or protocol code and never the exception message.
+/// </summary>
+public static class EngineStartFailure
+{
+    public const string Generic = "engine.runtime.startFailed";
+
+    public static string CodeFor(Exception exception, CancellationToken startToken)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        return exception switch
+        {
+            RuntimeProtocolException { Error: RuntimeProtocolError.VersionMismatch } =>
+                "engine.protocol.mismatch",
+            RuntimeProtocolException => "engine.protocol.failed",
+            // The handshake deadline cancels the connection without the caller asking.
+            OperationCanceledException or TimeoutException when !startToken.IsCancellationRequested =>
+                "engine.handshake.timeout",
+            System.ComponentModel.Win32Exception or FileNotFoundException => "engine.host.launchFailed",
+            // The EngineHost closed the pipe while the handshake or start was still in flight.
+            IOException => "engine.host.disconnected",
+            PlatformNotSupportedException => "engine.platform.unsupported",
+            EngineRuntimeCommandRejectedException => "engine.runtime.startRejected",
+            _ => Generic,
+        };
+    }
+
+    public static string CauseOf(Exception exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        string type = exception.GetType().Name;
+        string? detail = exception switch
+        {
+            RuntimeProtocolException protocol => protocol.Error.ToString(),
+            EngineRuntimeCommandRejectedException rejected => rejected.ErrorCode,
+            System.ComponentModel.Win32Exception native =>
+                native.NativeErrorCode.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            IOException => $"0x{exception.HResult:X8}",
+            _ => null,
+        };
+        string cause = new([.. (detail is null ? type : $"{type}:{detail}").Where(character =>
+            char.IsAsciiLetterOrDigit(character) || character is '.' or '_' or '-' or ':')]);
+        return cause.Length <= 128 ? cause : cause[..128];
+    }
+}
+
+/// <summary>
 /// Facade over the EngineHost launch/handshake/restart machinery. Owns the process
 /// lifecycle, surfaces an explicit status state machine (including a distinct
 /// executable-not-found state that carries the searched paths), fans backend events out
@@ -255,11 +303,13 @@ public sealed class EngineRuntimeService :
             _restartBudget.Reset();
             _superviseLoop = SuperviseAsync(session);
         }
-        catch
+        catch (Exception exception)
         {
             if (Status != EngineRuntimeStatus.ExecutableNotFound)
             {
-                SetStatusIfNot(EngineRuntimeStatus.Faulted, "engine.runtime.startFailed");
+                string code = EngineStartFailure.CodeFor(exception, cancellationToken);
+                PublishRuntimeDiagnostic(code, RuntimeDiagnosticSeverity.Error, exception);
+                SetStatusIfNot(EngineRuntimeStatus.Faulted, code);
             }
             throw;
         }
@@ -652,7 +702,10 @@ public sealed class EngineRuntimeService :
             errorCode,
             failure is null ? errorCode : $"{errorCode}: {failure.Message}",
             severity,
-            _timeProvider.GetUtcNow()));
+            _timeProvider.GetUtcNow())
+        {
+            Cause = failure is null ? null : EngineStartFailure.CauseOf(failure),
+        });
     }
 
     private void SetStatus(

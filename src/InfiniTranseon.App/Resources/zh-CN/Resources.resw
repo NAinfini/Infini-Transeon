@@ -162,6 +162,11 @@
   <data name="RuntimeDiagnosticEngineRestarting" xml:space="preserve"><value>引擎意外停止,正在重启</value></data>
   <data name="RuntimeDiagnosticEngineRestartFailed" xml:space="preserve"><value>引擎重启失败,请停止后重新启动该档案。</value></data>
   <data name="RuntimeDiagnosticEngineStopTeardownFailed" xml:space="preserve"><value>引擎已停止,但部分资源未能干净释放</value></data>
+  <data name="RuntimeDiagnosticEngineProtocolMismatch" xml:space="preserve"><value>翻译引擎与当前 Infini-Transeon 版本不匹配。请重新安装 Infini-Transeon；开发构建请重新编译引擎。</value></data>
+  <data name="RuntimeDiagnosticEngineHandshakeTimeout" xml:space="preserve"><value>翻译引擎没有及时响应。请重试；如果一直出现，请重启电脑。</value></data>
+  <data name="RuntimeDiagnosticEngineLaunchFailed" xml:space="preserve"><value>无法启动翻译引擎。可能被杀毒软件拦截；如果一直出现，请重新安装 Infini-Transeon。</value></data>
+  <data name="RuntimeDiagnosticEnginePlatformUnsupported" xml:space="preserve"><value>翻译需要 64 位 Windows 11（版本 22621 或更新）。</value></data>
+  <data name="RuntimeDiagnosticEngineStartFailed" xml:space="preserve"><value>翻译引擎在启动时停止了。请重试；原因记录在活动日志中。</value></data>
   <data name="RuntimeDiagnosticPerformanceDegraded" xml:space="preserve"><value>为跟上画面速度已降低质量</value></data>
   <data name="RuntimeDiagnosticPerformanceRecovered" xml:space="preserve"><value>已恢复完整质量</value></data>
   <!-- Provider catalog vocabulary. A catalog entry names its taxonomy, description and state by

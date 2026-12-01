@@ -28,12 +28,14 @@ public sealed class RuntimeDiagnosticPresenterTests
     /// <summary>
     /// The engine's own diagnostics, which cannot be harvested: <c>engine.runtime.*</c> codes name
     /// lifecycle states too, and most of those are set as status rather than raised as diagnostics.
-    /// Only the two the supervisor publishes belong here.
+    /// Only the ones the supervisor publishes belong here; a failed start is represented by the
+    /// protocol mismatch a stale developer EngineHost produces.
     /// </summary>
     private static readonly string[] EngineDiagnosticCodes =
     [
         "engine.runtime.restarting",
         "engine.runtime.restartFailed",
+        "engine.protocol.mismatch",
     ];
 
     private static IReadOnlyDictionary<string, string> Resources(string culture)

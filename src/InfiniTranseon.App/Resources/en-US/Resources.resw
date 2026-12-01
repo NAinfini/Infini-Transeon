@@ -162,6 +162,11 @@
   <data name="RuntimeDiagnosticEngineRestarting" xml:space="preserve"><value>The engine stopped unexpectedly and is restarting</value></data>
   <data name="RuntimeDiagnosticEngineRestartFailed" xml:space="preserve"><value>The engine could not be restarted. Stop and start the profile again.</value></data>
   <data name="RuntimeDiagnosticEngineStopTeardownFailed" xml:space="preserve"><value>The engine stopped, but not every resource was released cleanly</value></data>
+  <data name="RuntimeDiagnosticEngineProtocolMismatch" xml:space="preserve"><value>The translation engine belongs to a different version of Infini-Transeon. Reinstall Infini-Transeon, or rebuild the engine for a developer build.</value></data>
+  <data name="RuntimeDiagnosticEngineHandshakeTimeout" xml:space="preserve"><value>The translation engine did not answer in time. Try again; if it keeps happening, restart your PC.</value></data>
+  <data name="RuntimeDiagnosticEngineLaunchFailed" xml:space="preserve"><value>The translation engine could not be started. Your antivirus may be blocking it; reinstall Infini-Transeon if it keeps happening.</value></data>
+  <data name="RuntimeDiagnosticEnginePlatformUnsupported" xml:space="preserve"><value>Translation needs 64-bit Windows 11 (build 22621 or newer).</value></data>
+  <data name="RuntimeDiagnosticEngineStartFailed" xml:space="preserve"><value>The translation engine stopped while starting. Try again; the activity log has the cause.</value></data>
   <data name="RuntimeDiagnosticPerformanceDegraded" xml:space="preserve"><value>Quality was reduced to keep translation up with the screen</value></data>
   <data name="RuntimeDiagnosticPerformanceRecovered" xml:space="preserve"><value>Full quality has been restored</value></data>
   <!-- Provider catalog vocabulary. A catalog entry names its taxonomy, description and state by

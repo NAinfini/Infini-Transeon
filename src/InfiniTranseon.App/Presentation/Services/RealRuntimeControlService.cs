@@ -295,11 +295,15 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
             {
                 await engine.StartAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch
+            catch (Exception exception)
             {
                 // The last status change (Faulted / ExecutableNotFound with searched paths) was
-                // already captured through OnEngineStatusChanged before the throw.
+                // already captured through OnEngineStatusChanged before the throw, and the engine
+                // logged the cause. The caller gets the engine's code instead of exception prose.
                 await DisposeEngineAsync().ConfigureAwait(false);
+                if (!cancellationToken.IsCancellationRequested &&
+                    _lastChange is { Status: EngineRuntimeStatus.Faulted, ErrorCode: { } code })
+                    throw new InvalidOperationException(code, exception);
                 throw;
             }
 
@@ -1164,6 +1168,7 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
             arguments["regionId"] = progress.RegionId;
             if (progress.RetryAtUtc is { } retryAt) arguments["retryAtUtc"] = retryAt.ToUniversalTime();
         }
+        if (diagnostic.Cause is not null) arguments["cause"] = StatusArgument.Id(diagnostic.Cause);
         _statusLog?.Record(new StatusEvent(
             diagnostic.OccurredAtUtc,
             "runtime.diagnostic",

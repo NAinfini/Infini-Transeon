@@ -104,6 +104,12 @@ public sealed record EngineDiagnostic(
     DateTimeOffset OccurredAtUtc)
 {
     public RuntimeTranslationProgress? TranslationProgress { get; init; }
+
+    /// <summary>
+    /// The failure behind the diagnostic as a stable identifier (exception type plus a native code
+    /// or protocol error), never exception prose; null when there is no underlying exception.
+    /// </summary>
+    public string? Cause { get; init; }
 }
 
 /// <summary>

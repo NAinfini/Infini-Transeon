@@ -67,6 +67,12 @@ public static class RuntimeDiagnosticPresenter
             "engine.runtime.restarting" => "RuntimeDiagnosticEngineRestarting",
             "engine.runtime.restartFailed" => "RuntimeDiagnosticEngineRestartFailed",
             "engine.runtime.stopTeardownFailed" => "RuntimeDiagnosticEngineStopTeardownFailed",
+            "engine.protocol.mismatch" => "RuntimeDiagnosticEngineProtocolMismatch",
+            "engine.handshake.timeout" => "RuntimeDiagnosticEngineHandshakeTimeout",
+            "engine.host.launchFailed" => "RuntimeDiagnosticEngineLaunchFailed",
+            "engine.platform.unsupported" => "RuntimeDiagnosticEnginePlatformUnsupported",
+            "engine.runtime.startFailed" or "engine.protocol.failed" or "engine.host.disconnected" or
+                "engine.runtime.startRejected" => "RuntimeDiagnosticEngineStartFailed",
             // Recovery is the one degradation outcome that is good news, so it does not share the
             // "translation slowed down" wording with the causes that provoked it.
             "performance.capacityRecovered" or "performance.recovered" =>
@@ -105,6 +111,11 @@ public static class RuntimeDiagnosticPresenter
         "RuntimeDiagnosticEngineRestarting",
         "RuntimeDiagnosticEngineRestartFailed",
         "RuntimeDiagnosticEngineStopTeardownFailed",
+        "RuntimeDiagnosticEngineProtocolMismatch",
+        "RuntimeDiagnosticEngineHandshakeTimeout",
+        "RuntimeDiagnosticEngineLaunchFailed",
+        "RuntimeDiagnosticEnginePlatformUnsupported",
+        "RuntimeDiagnosticEngineStartFailed",
         "RuntimeDiagnosticPerformanceRecovered",
         "RuntimeDiagnosticPerformanceDegraded",
     ];
