@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Mock Game</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor: default; user-select: none; }
+  body { font-family: "Yu Gothic UI", "Yu Gothic", "Meiryo", "Segoe UI", sans-serif; }
+  /* --u = stage width / 1280, set from JS; every size is a multiple of it so the layout scales as a unit */
+  #stage { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; overflow: hidden; background: #000; }
+  canvas.bg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .scene { position: absolute; inset: 0; display: none; }
+  .scene.on { display: block; }
+  .abs { position: absolute; box-sizing: border-box; }
+  body.hide .t { visibility: hidden; }
+  .t { white-space: nowrap; }
+
+  /* scene 1 and 6: dark glass dialog */
+  .dlg-dark { left: calc(var(--u)*60); top: calc(var(--u)*500); width: calc(var(--u)*1160); height: calc(var(--u)*190);
+    border-radius: calc(var(--u)*18); border: calc(var(--u)*2) solid rgba(255,255,255,.35);
+    background: var(--tex), linear-gradient(180deg, rgba(20,24,50,.78), rgba(4,6,18,.88)); }
+  .name-dark { left: calc(var(--u)*90); top: calc(var(--u)*470); width: calc(var(--u)*230); height: calc(var(--u)*50);
+    border-radius: calc(var(--u)*12); border: calc(var(--u)*2) solid rgba(255,255,255,.5);
+    background: linear-gradient(180deg, #3a4a8c, #1c2552); }
+  .name-dark .t { position: absolute; left: 0; right: 0; top: 0; line-height: calc(var(--u)*46); text-align: center;
+    font-size: calc(var(--u)*26); color: #fff; font-weight: 700; }
+  .body-dark { left: calc(var(--u)*100); top: calc(var(--u)*545); font-size: calc(var(--u)*34); line-height: calc(var(--u)*56);
+    color: #fff; font-weight: 500;
+    text-shadow: calc(var(--u)*-2) 0 #111, calc(var(--u)*2) 0 #111, 0 calc(var(--u)*-2) #111, 0 calc(var(--u)*2) #111,
+                 calc(var(--u)*-2) calc(var(--u)*-2) #111, calc(var(--u)*2) calc(var(--u)*2) #111,
+                 calc(var(--u)*-2) calc(var(--u)*2) #111, calc(var(--u)*2) calc(var(--u)*-2) #111; }
+  .body-dark .l2 { display: block; }
+
+  /* scene 2: parchment */
+  .dlg-parch { left: calc(var(--u)*80); top: calc(var(--u)*490); width: calc(var(--u)*1120); height: calc(var(--u)*200);
+    border-radius: calc(var(--u)*10); border: calc(var(--u)*4) double #7a5a2c;
+    background: var(--tex), linear-gradient(180deg, #f1e2b8, #dcc38a); box-shadow: 0 0 calc(var(--u)*14) rgba(0,0,0,.45); }
+  .name-parch { left: calc(var(--u)*110); top: calc(var(--u)*462); width: calc(var(--u)*220); height: calc(var(--u)*46);
+    border-radius: calc(var(--u)*8); border: calc(var(--u)*3) solid #7a5a2c; background: linear-gradient(180deg, #e9d29a, #c9a867); }
+  .name-parch .t { position: absolute; left: 0; right: 0; top: 0; line-height: calc(var(--u)*40); text-align: center;
+    font-size: calc(var(--u)*24); color: #3b2610; font-family: Georgia, "Times New Roman", serif; font-weight: 700; }
+  .body-parch { left: calc(var(--u)*120); top: calc(var(--u)*530); font-size: calc(var(--u)*32); line-height: calc(var(--u)*52);
+    color: #3b2610; font-family: Georgia, "Times New Roman", serif; }
+  .body-parch .l2, .body-dark .l2 { display: block; }
+
+  /* scene 3: subtitles */
+  .sub { left: 0; width: 100%; top: calc(var(--u)*600); text-align: center; font-size: calc(var(--u)*38); line-height: calc(var(--u)*56);
+    color: #fff; font-weight: 600; text-shadow: calc(var(--u)*3) calc(var(--u)*3) calc(var(--u)*2) rgba(0,0,0,.95); }
+  .sub .l2 { display: block; }
+
+  /* scene 4: HUD */
+  .chip { border-radius: calc(var(--u)*8); border: calc(var(--u)*2) solid rgba(255,255,255,.4); background: linear-gradient(180deg, rgba(40,52,90,.9), rgba(12,16,34,.92)); }
+  .chip .t { position: absolute; left: calc(var(--u)*10); top: 0; color: #f2f2f2; }
+  .quest { left: calc(var(--u)*840); top: calc(var(--u)*80); width: calc(var(--u)*390); height: calc(var(--u)*330);
+    border-radius: calc(var(--u)*12); border: calc(var(--u)*2) solid #c8b27a;
+    background: linear-gradient(180deg, #4a3a22 0%, #2a2012 55%, #14100a 100%); }
+  .quest .t { position: absolute; left: calc(var(--u)*22); color: #eadcb4; }
+  .num { color: #ffe27a; font-weight: 700; }
+
+  /* scene 5: vertical */
+  .vpanel { left: calc(var(--u)*880); top: calc(var(--u)*60); width: calc(var(--u)*320); height: calc(var(--u)*600);
+    border-radius: calc(var(--u)*6); border: calc(var(--u)*3) solid #3a2a18;
+    background: var(--tex), linear-gradient(90deg, #e8d9b0, #d6c08a 60%, #c9b27a); }
+  .vtext { writing-mode: vertical-rl; left: calc(var(--u)*900); top: calc(var(--u)*90); width: calc(var(--u)*280); height: calc(var(--u)*540);
+    font-size: calc(var(--u)*36); line-height: calc(var(--u)*56); color: #2a1a0a; white-space: normal; }
+  .vtext .t { white-space: normal; display: block; }
+
+  #help { position: absolute; left: 6px; top: 6px; font: 12px/1.4 monospace; color: #fff; background: rgba(0,0,0,.7); padding: 6px 8px; display: none; z-index: 9; white-space: pre; }
+  #help.on { display: block; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas class="bg" id="bg" width="1280" height="720"></canvas>
+
+  <div class="scene" id="s1">
+    <div class="abs dlg-dark"></div><div class="abs name-dark"><span class="t"></span></div>
+    <div class="abs body-dark"><span class="t l1"></span><span class="t l2"></span></div>
+  </div>
+  <div class="scene" id="s2">
+    <div class="abs dlg-parch"></div><div class="abs name-parch"><span class="t"></span></div>
+    <div class="abs body-parch"><span class="t l1"></span><span class="t l2"></span></div>
+  </div>
+  <div class="scene" id="s3">
+    <div class="abs sub"><span class="t l1"></span><span class="t l2"></span></div>
+  </div>
+  <div class="scene" id="s4">
+    <div class="abs chip" style="left:calc(var(--u)*30);top:calc(var(--u)*30);width:calc(var(--u)*250);height:calc(var(--u)*44)"><span class="t" id="h-hp" style="font-size:calc(var(--u)*22);line-height:calc(var(--u)*40)"></span></div>
+    <div class="abs chip" style="left:calc(var(--u)*30);top:calc(var(--u)*84);width:calc(var(--u)*250);height:calc(var(--u)*44)"><span class="t" id="h-mp" style="font-size:calc(var(--u)*22);line-height:calc(var(--u)*40)"></span></div>
+    <div class="abs chip" style="left:calc(var(--u)*30);top:calc(var(--u)*138);width:calc(var(--u)*170);height:calc(var(--u)*34)"><span class="t" id="h-lv" style="font-size:calc(var(--u)*16);line-height:calc(var(--u)*30)"></span></div>
+    <div class="abs chip" style="left:calc(var(--u)*1010);top:calc(var(--u)*30);width:calc(var(--u)*220);height:calc(var(--u)*34)"><span class="t" id="h-gold" style="font-size:calc(var(--u)*18);line-height:calc(var(--u)*30)"></span></div>
+    <div class="abs quest">
+      <span class="t" id="q-title" style="top:calc(var(--u)*14);font-size:calc(var(--u)*28);font-weight:700;color:#ffe9a8"></span>
+      <span class="t" id="q-l1" style="top:calc(var(--u)*70);font-size:calc(var(--u)*20)"></span>
+      <span class="t" id="q-l2" style="top:calc(var(--u)*112);font-size:calc(var(--u)*20)"></span>
+      <span class="t" id="q-l3" style="top:calc(var(--u)*154);font-size:calc(var(--u)*16)"></span>
+      <span class="t" id="q-l4" style="top:calc(var(--u)*196);font-size:calc(var(--u)*14)"></span>
+      <span class="t num" id="q-n" style="top:calc(var(--u)*270);font-size:calc(var(--u)*24)"></span>
+    </div>
+    <div class="abs chip" style="left:calc(var(--u)*30);top:calc(var(--u)*620);width:calc(var(--u)*130);height:calc(var(--u)*50)"><span class="t" style="font-size:calc(var(--u)*24);line-height:calc(var(--u)*46)" id="m-1"></span></div>
+    <div class="abs chip" style="left:calc(var(--u)*170);top:calc(var(--u)*620);width:calc(var(--u)*130);height:calc(var(--u)*50)"><span class="t" style="font-size:calc(var(--u)*24);line-height:calc(var(--u)*46)" id="m-2"></span></div>
+    <div class="abs chip" style="left:calc(var(--u)*310);top:calc(var(--u)*620);width:calc(var(--u)*130);height:calc(var(--u)*50)"><span class="t" style="font-size:calc(var(--u)*24);line-height:calc(var(--u)*46)" id="m-3"></span></div>
+    <div class="abs chip" style="left:calc(var(--u)*450);top:calc(var(--u)*620);width:calc(var(--u)*130);height:calc(var(--u)*50)"><span class="t" style="font-size:calc(var(--u)*24);line-height:calc(var(--u)*46)" id="m-4"></span></div>
+  </div>
+  <div class="scene" id="s5">
+    <div class="abs vpanel"></div>
+    <div class="abs vtext"><span class="t"></span></div>
+  </div>
+  <div id="help">1-6 scene   Space/click next   A auto (3 s)
+H hide text   G next seed   F1 help</div>
+</div>
+<script>
+"use strict";
+const W = 1280, H = 720;
+const SEEDS = [1, 7, 42, 1234, 99999, 314159, 271828, 65537];
+const stage = document.getElementById("stage");
+const cv = document.getElementById("bg");
+const ctx = cv.getContext("2d");
+const params = new URLSearchParams(location.search);
+const freeze = params.get("freeze") === "1";
+
+const state = {
+  scene: Math.min(6, Math.max(1, +params.get("scene") || 1)),
+  seed: Math.min(SEEDS.length - 1, Math.max(0, +params.get("seed") || 0)),
+  line: [0, 0, 0, 0, 0, 0, 0],
+  auto: false,
+};
+if (params.get("hide") === "1") document.body.classList.add("hide");
+
+/* Dialog lines: [speaker, line1, line2] for dialog scenes. All original text. */
+const JP = [
+  ["ミナ", "おはよう、今日はいい天気だね。", "屋上でお昼を食べようよ。"],
+  ["ハルト", "うん、でも先に図書室へ寄ってもいい？", "借りた本を返さないといけないんだ。"],
+  ["ミナ", "あれ、この鍵はどこで拾ったの？", "古い倉庫のものみたいだけど。"],
+  ["ハルト", "昨日の帰り道に落ちていたんだ。", "何かの手がかりかもしれない。"],
+  ["ミナ", "放課後にみんなで調べに行こう。", "きっと面白いものが見つかるよ。"],
+  ["先生", "もうすぐチャイムが鳴りますよ。", "席に戻りなさい。"],
+  ["ハルト", "しまった、急がなきゃ！", "続きはまた後で話そう。"],
+];
+const EN_DIALOG = [
+  ["Elric", "The old bridge has collapsed again.", "We will have to take the forest road."],
+  ["Mara", "The forest is not safe after dark.", "Let us reach the inn before sunset."],
+  ["Elric", "Do you hear that? Something is moving", "between the trees to the north."],
+  ["Mara", "Stay close and keep your lantern low.", "I will go ahead and scout the path."],
+  ["Innkeeper", "Welcome, travelers. A warm meal costs", "three silver coins, and a bed is five."],
+  ["Mara", "That is a fair price. We will take two", "rooms and a map of the northern pass."],
+];
+const SUBS = [
+  ["The engines fell silent as the ship drifted", "toward the edge of the nebula."],
+  ["Captain, we are receiving a signal", "from the abandoned station."],
+  ["Shields are down to thirty percent.", "We cannot take another hit."],
+  ["Prepare the landing party.", "We leave at dawn, ship time."],
+  ["Something is wrong with the readings.", "The planet appears to be hollow."],
+  ["Hold on, everyone. We are going in."],
+];
+const HUD = [
+  { hp: "HP  482 / 600", mp: "MP  120 / 180", lv: "Lv. 17  EXP 3,240", gold: "Gold 12,850", t: "Quest: The Lost Lantern", a: "Find the lantern in Old Mill", b: "Talk to the miller (0/1)", c: "Reward: 300 Gold", d: "Recommended level 15", n: "0 / 3", m: ["Attack", "Skill", "Item", "Run"] },
+  { hp: "HP  455 / 600", mp: "MP  96 / 180", lv: "Lv. 17  EXP 3,310", gold: "Gold 12,850", t: "Quest: The Lost Lantern", a: "Search the cellar of Old Mill", b: "Talk to the miller (1/1)", c: "Reward: 300 Gold", d: "Recommended level 15", n: "1 / 3", m: ["Attack", "Magic", "Bag", "Flee"] },
+  { hp: "HP  310 / 600", mp: "MP  96 / 180", lv: "Lv. 17  EXP 3,520", gold: "Gold 13,100", t: "Quest: Wolves at the Gate", a: "Defeat 5 grey wolves", b: "Report to the guard captain", c: "Reward: Iron Shield", d: "Recommended level 16", n: "2 / 5", m: ["Attack", "Skill", "Item", "Guard"] },
+  { hp: "HP  600 / 600", mp: "MP  180 / 180", lv: "Lv. 18  EXP 0", gold: "Gold 13,100", t: "Quest: Wolves at the Gate", a: "Return to the guard captain", b: "Collect the wolf pelts (5/5)", c: "Reward: Iron Shield", d: "Recommended level 16", n: "5 / 5", m: ["Equip", "Skills", "Items", "Save"] },
+  { hp: "HP  600 / 600", mp: "MP  180 / 180", lv: "Lv. 18  EXP 140", gold: "Gold 13,400", t: "Quest: Herbs for the Healer", a: "Gather 8 moonpetals", b: "Deliver them to Sister Ana", c: "Reward: Elixir x2", d: "Recommended level 18", n: "3 / 8", m: ["Status", "Skills", "Items", "Quit"] },
+];
+const VERT = [
+  "夕暮れの空に、鐘の音が静かに響いていた。",
+  "遠い山の向こうに、小さな灯りが見える。",
+  "祖父はそっと、古い地図を広げてみせた。",
+  "この道を進めば、湖のほとりに出るはずだ。",
+  "風が止み、森は息をひそめているようだった。",
+  "夜明けまでには、峠を越えなければならない。",
+];
+
+/* deterministic helpers */
+function rng(seed) {            // mulberry32
+  let a = seed >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function noiseTile(seed, size, alpha, tint) {   // returns a data URL for a tileable grain texture
+  const c = document.createElement("canvas"); c.width = c.height = size;
+  const x = c.getContext("2d"); const img = x.createImageData(size, size); const r = rng(seed);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = r() * 255;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = tint === "dark" ? 0 : v;
+    if (tint === "dark") img.data[i + 3] = r() * alpha; else { img.data[i + 3] = alpha; }
+  }
+  x.putImageData(img, 0, 0);
+  return "url(" + c.toDataURL() + ")";
+}
+function addNoise(g, seed, amount, w, h) {      // soft per-pixel luminance noise over a region
+  const r = rng(seed); const img = g.getImageData(0, 0, w, h); const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const n = (r() - 0.5) * amount;
+    d[i] += n; d[i + 1] += n; d[i + 2] += n;
+  }
+  g.putImageData(img, 0, 0);
+}
+function layer() { const c = document.createElement("canvas"); c.width = W; c.height = H; return c; }
+
+/* backgrounds (all drawn from the seed only) */
+function drawScenic(g, seed, timeOfDay) {
+  const r = rng(seed * 31 + 5);
+  const palettes = [["#7ec8f0", "#fdebc8"], ["#f6a96a", "#fde2a8"], ["#5b7fd6", "#d7c4f0"], ["#8fd3b6", "#f6f2c8"]];
+  const p = palettes[(seed + timeOfDay) % palettes.length];
+  const sky = g.createLinearGradient(0, 0, 0, H * 0.7);
+  sky.addColorStop(0, p[0]); sky.addColorStop(1, p[1]);
+  g.fillStyle = sky; g.fillRect(0, 0, W, H);
+  g.fillStyle = "rgba(255,250,230,.9)"; g.beginPath(); g.arc(160 + r() * 900, 90 + r() * 80, 38 + r() * 14, 0, 7); g.fill();
+  const hills = [["#6aa56a", 380, 70], ["#4f8a58", 450, 60], ["#356b45", 530, 50], ["#234f38", 610, 40]];
+  hills.forEach(([col, base, amp]) => {
+    g.fillStyle = col; g.beginPath(); g.moveTo(0, H);
+    const f1 = 0.004 + r() * 0.004, f2 = 0.011 + r() * 0.006, ph1 = r() * 6.28, ph2 = r() * 6.28;
+    for (let x = 0; x <= W; x += 8) g.lineTo(x, base + Math.sin(x * f1 + ph1) * amp + Math.sin(x * f2 + ph2) * amp * 0.35);
+    g.lineTo(W, H); g.closePath(); g.fill();
+  });
+  addNoise(g, seed + 11, 14, W, H);
+}
+function drawBusy(g, seed) {
+  const r = rng(seed * 17 + 3);
+  const gr = g.createLinearGradient(0, 0, W, H);
+  gr.addColorStop(0, "#2b3a67"); gr.addColorStop(0.5, "#8a4f7d"); gr.addColorStop(1, "#e0a458");
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  for (let i = 0; i < 900; i++) {
+    g.fillStyle = "hsla(" + Math.floor(r() * 360) + "," + Math.floor(30 + r() * 60) + "%," + Math.floor(20 + r() * 60) + "%," + (0.25 + r() * 0.6).toFixed(2) + ")";
+    const k = r();
+    if (k < 0.4) { g.beginPath(); g.arc(r() * W, r() * H, 3 + r() * 40, 0, 7); g.fill(); }
+    else if (k < 0.7) { g.fillRect(r() * W, r() * H, 4 + r() * 70, 2 + r() * 40); }
+    else { g.beginPath(); g.moveTo(r() * W, r() * H); g.lineTo(r() * W, r() * H); g.lineTo(r() * W, r() * H); g.closePath(); g.fill(); }
+  }
+  g.lineWidth = 1;
+  for (let i = 0; i < 400; i++) {
+    g.strokeStyle = "rgba(255,255,255," + (0.1 + r() * 0.35).toFixed(2) + ")";
+    g.beginPath(); g.moveTo(r() * W, r() * H); g.lineTo(r() * W, r() * H); g.stroke();
+  }
+  addNoise(g, seed + 23, 70, W, H);
+}
+function drawTexturePanelBg(g, seed) {          // scenes 4 and 5: calmer procedural backdrop
+  const r = rng(seed * 13 + 9);
+  const gr = g.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, "#1d2b2a"); gr.addColorStop(1, "#3c5a4a");
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  for (let i = 0; i < 160; i++) {
+    g.fillStyle = "rgba(" + Math.floor(r() * 120) + "," + Math.floor(120 + r() * 100) + "," + Math.floor(80 + r() * 80) + "," + (0.05 + r() * 0.12).toFixed(2) + ")";
+    g.beginPath(); g.arc(r() * W, r() * H, 20 + r() * 120, 0, 7); g.fill();
+  }
+  addNoise(g, seed + 5, 18, W, H);
+}
+function makeClouds(seed) {                     // wide tile (2W) of clouds for scene 6, seamless in x
+  const c = document.createElement("canvas"); c.width = W * 2; c.height = H;
+  const g = c.getContext("2d"); const r = rng(seed * 7 + 1);
+  for (let i = 0; i < 14; i++) {
+    const cx = r() * W, cy = 40 + r() * 330, s = 0.6 + r() * 1.1;
+    for (const off of [0, W]) {
+      g.fillStyle = "rgba(255,255,255,.55)";
+      for (let k = 0; k < 6; k++) { g.beginPath(); g.ellipse(cx + off + (k - 3) * 28 * s, cy + (k % 2) * 8 * s, 46 * s, 22 * s, 0, 0, 7); g.fill(); }
+    }
+  }
+  return c;
+}
+
+/* scene backdrop cache: each is a W x H canvas, deterministic per (scene kind, seed) */
+let bgStatic = null, bgClouds = null, bgFar = null;
+function buildBackdrop() {
+  const seed = SEEDS[state.seed], s = state.scene;
+  bgStatic = layer(); bgClouds = null; bgFar = null;
+  const g = bgStatic.getContext("2d");
+  if (s === 1) drawScenic(g, seed, 0);
+  else if (s === 2) drawScenic(g, seed, 1);
+  else if (s === 3) drawBusy(g, seed);
+  else if (s === 4 || s === 5) drawTexturePanelBg(g, seed);
+  else if (s === 6) { drawScenic(g, seed, 2); bgClouds = makeClouds(seed); bgFar = makeClouds(seed + 1000); }
+}
+function render(now) {
+  ctx.drawImage(bgStatic, 0, 0);
+  if (state.scene === 6) {
+    const t = freeze ? 0 : now / 1000;
+    const x1 = -((t * 12) % W), x2 = -((t * 30) % W);
+    ctx.globalAlpha = 0.6; ctx.drawImage(bgFar, x1, 0); ctx.drawImage(bgFar, x1 + W * 2, 0);
+    ctx.globalAlpha = 1;   ctx.drawImage(bgClouds, x2, 0); ctx.drawImage(bgClouds, x2 + W * 2, 0);
+  }
+}
+
+/* text */
+function $(id) { return document.getElementById(id); }
+function setText(root, sel, v) { root.querySelector(sel).textContent = v; }
+function updateText() {
+  const s = state.scene, i = state.line[s];
+  if (s === 1 || s === 6) {
+    const d = JP[i % JP.length]; const root = $("s1");
+    setText(root, ".name-dark .t", d[0]); setText(root, ".l1", d[1]); setText(root, ".l2", d[2]);
+  } else if (s === 2) {
+    const d = EN_DIALOG[i % EN_DIALOG.length]; const root = $("s2");
+    setText(root, ".name-parch .t", d[0]); setText(root, ".l1", d[1]); setText(root, ".l2", d[2]);
+  } else if (s === 3) {
+    const d = SUBS[i % SUBS.length]; const root = $("s3");
+    setText(root, ".l1", d[0]); setText(root, ".l2", d[1] || "");
+  } else if (s === 4) {
+    const d = HUD[i % HUD.length];
+    $("h-hp").textContent = d.hp; $("h-mp").textContent = d.mp; $("h-lv").textContent = d.lv; $("h-gold").textContent = d.gold;
+    $("q-title").textContent = d.t; $("q-l1").textContent = d.a; $("q-l2").textContent = d.b; $("q-l3").textContent = d.c; $("q-l4").textContent = d.d; $("q-n").textContent = d.n;
+    d.m.forEach((m, k) => { $("m-" + (k + 1)).textContent = m; });
+  } else if (s === 5) {
+    $("s5").querySelector(".t").textContent = VERT[i % VERT.length];
+  }
+}
+function showScene() {
+  document.querySelectorAll(".scene").forEach(e => e.classList.remove("on"));
+  $(state.scene === 6 ? "s1" : "s" + state.scene).classList.add("on");
+  document.title = "Mock Game";
+  buildBackdrop(); updateText(); render(0);
+}
+
+/* layout: 16:9 contain, everything scales with --u */
+function layout() {
+  const vw = innerWidth, vh = innerHeight;
+  let w = vw, h = Math.round(vw * 9 / 16);
+  if (h > vh) { h = vh; w = Math.round(vh * 16 / 9); }
+  const u = w / W;
+  stage.style.width = w + "px"; stage.style.height = h + "px";
+  stage.style.left = Math.floor((vw - w) / 2) + "px"; stage.style.top = Math.floor((vh - h) / 2) + "px";
+  stage.style.setProperty("--u", u + "px");
+}
+const texDark = noiseTile(101, 128, 40, "dark");
+const texLight = noiseTile(202, 128, 28, "dark");
+stage.style.setProperty("--tex", texDark);
+document.querySelector(".dlg-parch").style.setProperty("--tex", texLight);
+document.querySelector(".vpanel").style.setProperty("--tex", texLight);
+// scene-specific --tex so each box uses its own grain
+document.querySelector(".dlg-dark").style.setProperty("--tex", texDark);
+
+function advance() { state.line[state.scene]++; updateText(); }
+let autoTimer = null;
+function setAuto(on) { state.auto = on; clearInterval(autoTimer); if (on) autoTimer = setInterval(advance, 3000); }
+
+addEventListener("keydown", e => {
+  if (e.key >= "1" && e.key <= "6") { state.scene = +e.key; showScene(); }
+  else if (e.key === " ") { e.preventDefault(); advance(); }
+  else if (e.key === "a" || e.key === "A") setAuto(!state.auto);
+  else if (e.key === "h" || e.key === "H") document.body.classList.toggle("hide");
+  else if (e.key === "g" || e.key === "G") { state.seed = (state.seed + 1) % SEEDS.length; showScene(); }
+  else if (e.key === "F1") { e.preventDefault(); $("help").classList.toggle("on"); }
+});
+addEventListener("mousedown", e => { if (e.button === 0) advance(); });
+addEventListener("resize", layout);
+function loop(now) { if (state.scene === 6 && !freeze) render(now); requestAnimationFrame(loop); }
+layout(); showScene(); requestAnimationFrame(loop);
+</script>
+</body>
+</html>
