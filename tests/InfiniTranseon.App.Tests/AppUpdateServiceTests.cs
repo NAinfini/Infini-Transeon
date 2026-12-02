@@ -19,7 +19,10 @@ public sealed class AppUpdateServiceTests
         Assert.Equal("release-2026-b", trustRoot.Current.KeyId);
         Assert.Equal(32, trustRoot.Current.KeyBytes.Length);
         Assert.Contains(trustRoot.Current.KeyBytes.ToArray(), value => value != 0);
-        Assert.Equal(new Version(0, 2, 0), ReleaseUpdateComposition.CurrentApplicationVersion());
+        // The updater compares releases against the version stamped into this build.
+        Version stamped = typeof(ReleaseUpdateComposition).Assembly.GetName().Version!;
+        Assert.Equal(new Version(stamped.Major, stamped.Minor, stamped.Build),
+            ReleaseUpdateComposition.CurrentApplicationVersion());
     }
 
     [Fact]
