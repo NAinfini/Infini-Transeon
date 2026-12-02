@@ -224,8 +224,15 @@ public sealed class RuntimeBackendCoordinator : IRecoverableRuntimeBackend, ITra
         get { lock (_budgetGate) return _lastTranslationGroupReplay; }
     }
 
-    public Task Completion => Task.WhenAll(
-        [_eventPump ?? Task.CompletedTask, .. _performance.Select(item => item.Completion)]);
+    /// <summary>
+    /// Ends as soon as the first of the event pump and the performance controllers ends, with its
+    /// outcome. Waiting for all of them hid a dead pump: the controllers run until the session stops,
+    /// so a pump that failed (an overflowing event queue) left OCR stopped while the runtime still
+    /// reported running, and the supervisor never restarted it.
+    /// </summary>
+    public Task Completion => _eventPump is null
+        ? Task.WhenAll(_performance.Select(item => item.Completion))
+        : Task.WhenAny([_eventPump, .. _performance.Select(item => item.Completion)]).Unwrap();
 
     private async ValueTask HandleBudgetSnapshotAsync(
         RuntimeBudgetSnapshot snapshot,
