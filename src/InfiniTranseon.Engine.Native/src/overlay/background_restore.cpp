@@ -326,7 +326,11 @@ restore_result restore_text_background(
                 result.boxes.push_back(report);
                 continue;
             }
-            const int margin = (std::max)(2, static_cast<int>(std::lround(line_height * 0.15F)));
+            // OCR boxes are tight around the glyph fill; an outline or a soft drop shadow reaches
+            // this far past it, so the zone that may be masked includes it and the ring beyond
+            // stays real surroundings.
+            const int reach = std::clamp(static_cast<int>(std::lround(line_height * 0.2F)), 2, 12);
+            const int margin = reach;
             const box_i zone = expand(text, margin, width, height);
             const box_i area = expand(text, 2 * margin, width, height);
             const int pw = area.width(), ph = area.height();
@@ -374,113 +378,119 @@ restore_result restore_text_background(
             const float texture = texture_pairs == 0U ? 0.0F : static_cast<float>(texture_sum / texture_pairs);
             report.texture = texture;
             const float core_threshold = (std::max)(40.0F, 24.0F + 3.0F * texture);
-            const float grow_threshold = (std::max)(20.0F, 12.0F + 2.0F * texture);
+            const std::optional<rgb> glyph = box.text_color.has_value()
+                ? std::optional<rgb>{rgb{box.text_color->red * 255.0F, box.text_color->green * 255.0F,
+                    box.text_color->blue * 255.0F}} : std::nullopt;
+            // Certain glyph pixels stand far from the background estimate and, when the text colour
+            // is known, close to it: over a busy scene a bright or dark patch of scenery contrasts
+            // with the estimate as much as the glyphs do, but it is not the text colour.
+            const auto certain = [&](const std::size_t index, const std::vector<rgb>& base) {
+                if (in_zone[index] == 0U) return false;
+                return distance(source[index], base[index]) > core_threshold &&
+                    (!glyph || distance(source[index], *glyph) <= 0.4F * distance(*glyph, base[index]));
+            };
 
             // Pass 1: the zone interpolated from its ring alone estimates the local background,
-            // gradients included. Pixels far from it are certainly glyph (or outline, or shadow).
+            // gradients included.
             std::vector<rgb> estimate = source;
             std::vector<std::uint8_t> mask(count);
             if (ring_pixels != 0U && !inpaint.fill(estimate, in_zone, pw, ph)) estimate = source;
-            for (std::size_t index{}; index < count; ++index)
-                mask[index] = in_zone[index] != 0U &&
-                    distance(source[index], estimate[index]) > core_threshold ? 1U : 0U;
-            // Pass 2: re-estimate with only the certain glyph pixels removed, then grow into the
-            // weaker contrast next to them: anti-aliasing, outlines, shadows.
-            const std::vector<std::uint8_t> core = mask;
+            const std::vector<rgb> surroundings = estimate;
+            for (std::size_t index{}; index < count; ++index) mask[index] = certain(index, estimate) ? 1U : 0U;
+            // Pass 2: re-estimate with only the certain glyph pixels removed, which brings the
+            // estimate close to the glyphs, and take the glyph pixels it reveals.
             estimate = source;
-            if (std::ranges::any_of(core, [](const std::uint8_t value) { return value != 0U; }) &&
-                !inpaint.fill(estimate, core, pw, ph)) estimate = source;
-            std::vector<float> contrast(count);
-            for (std::size_t index{}; index < count; ++index) {
-                contrast[index] = distance(source[index], estimate[index]);
-                if (in_zone[index] != 0U && contrast[index] > core_threshold) mask[index] = 1U;
-            }
-            const int grow_steps = std::clamp(static_cast<int>(std::lround(line_height * 0.1F)), 1, 6);
-            std::vector<std::uint8_t> next;
-            for (int step{}; step < grow_steps; ++step) {
-                next = mask;
-                for (int y = zone.top; y < zone.bottom; ++y)
-                    for (int x = zone.left; x < zone.right; ++x) {
-                        const std::size_t index = local(x, y);
-                        if (mask[index] != 0U || contrast[index] <= grow_threshold) continue;
-                        if ((x > zone.left && mask[index - 1U] != 0U) ||
-                            (x + 1 < zone.right && mask[index + 1U] != 0U) ||
-                            (y > zone.top && mask[index - pw] != 0U) ||
-                            (y + 1 < zone.bottom && mask[index + pw] != 0U)) next[index] = 1U;
-                    }
-                mask.swap(next);
-            }
+            if (std::ranges::any_of(mask, [](const std::uint8_t value) { return value != 0U; }) &&
+                !inpaint.fill(estimate, mask, pw, ph)) estimate = source;
+            for (std::size_t index{}; index < count; ++index)
+                if (certain(index, estimate)) mask[index] = 1U;
+            const std::vector<std::uint8_t> core = mask;
 
-            // Decoration: masked pixels that moved away from the text colour relative to the
-            // background (an outline or shadow), rather than toward it (glyph or anti-aliasing).
-            if (box.text_color.has_value()) {
-                const rgb glyph{box.text_color->red * 255.0F, box.text_color->green * 255.0F,
-                    box.text_color->blue * 255.0F};
-                double red{}, green{}, blue{};
-                std::size_t text_count{}, decoration_count{}, perimeter{};
-                std::vector<std::uint8_t> is_text(count);
-                std::vector<std::pair<int, int>> decoration_pixels;
+            // Decoration: an outline or drop shadow is the glyph shape moved by some offsets and
+            // drawn away from the text colour. For every offset, the glyph pixels moved by it land
+            // on pixels whose mean departure from the surroundings, away from the text colour, is
+            // large where the decoration is and near zero over scenery, however busy. Offsets
+            // that score in one direction only are a shadow; all around, an outline.
+            if (glyph) {
+                std::vector<float> away(count);
+                for (std::size_t index{}; index < count; ++index) {
+                    const rgb value = source[index], base = surroundings[index];
+                    const rgb span{glyph->r - base.r, glyph->g - base.g, glyph->b - base.b};
+                    const float length = std::sqrt(span.r * span.r + span.g * span.g + span.b * span.b);
+                    away[index] = length < 1.0F ? 0.0F : -((value.r - base.r) * span.r +
+                        (value.g - base.g) * span.g + (value.b - base.b) * span.b) / length;
+                }
+                const int side = 2 * reach + 1;
+                std::vector<double> sums(static_cast<std::size_t>(side) * side);
+                std::vector<std::size_t> hits(sums.size());
+                // Half the glyph pixels, in a checkerboard so no row or column parity is favoured,
+                // are plenty for a mean and keep this cheap.
                 for (int y = zone.top; y < zone.bottom; ++y)
-                    for (int x = zone.left; x < zone.right; ++x) {
-                        const std::size_t index = local(x, y);
-                        if (mask[index] == 0U) continue;
-                        const rgb value = source[index], base = estimate[index];
-                        const float toward = (value.r - base.r) * (glyph.r - base.r) +
-                            (value.g - base.g) * (glyph.g - base.g) + (value.b - base.b) * (glyph.b - base.b);
-                        if (toward < 0.0F && contrast[index] > grow_threshold) {
-                            decoration_pixels.emplace_back(x, y);
-                            red += value.r;
-                            green += value.g;
-                            blue += value.b;
-                            ++decoration_count;
-                        } else {
-                            is_text[index] = 1U;
-                            ++text_count;
-                        }
+                    for (int x = zone.left + ((y - zone.top) & 1); x < zone.right; x += 2) {
+                        if (core[local(x, y)] == 0U) continue;
+                        for (int sy = -reach; sy <= reach; ++sy)
+                            for (int sx = -reach; sx <= reach; ++sx) {
+                                const int tx = x + sx, ty = y + sy;
+                                if (!zone.contains(tx, ty) || core[local(tx, ty)] != 0U) continue;
+                                const std::size_t slot = static_cast<std::size_t>(sy + reach) * side + (sx + reach);
+                                sums[slot] += away[local(tx, ty)];
+                                ++hits[slot];
+                            }
                     }
-                for (int y = zone.top; y < zone.bottom; ++y)
-                    for (int x = zone.left; x < zone.right; ++x) {
-                        const std::size_t index = local(x, y);
-                        if (is_text[index] == 0U) continue;
-                        if (x == area.left || x + 1 == area.right || y == area.top || y + 1 == area.bottom ||
-                            is_text[index - 1U] == 0U || is_text[index + 1U] == 0U ||
-                            is_text[index - pw] == 0U || is_text[index + pw] == 0U) ++perimeter;
-                    }
-                if (text_count != 0U && perimeter != 0U &&
-                    static_cast<double>(decoration_count) >= 0.25 * static_cast<double>(perimeter)) {
-                    const color_rgba tone{static_cast<float>(red / decoration_count / 255.0),
-                        static_cast<float>(green / decoration_count / 255.0),
-                        static_cast<float>(blue / decoration_count / 255.0), 1.0F};
-                    // A drop shadow is the glyphs shifted one way: some shift of the text covers most
-                    // decoration pixels while the opposite shift covers few. An outline surrounds
-                    // the glyphs, so opposite shifts cover it about equally.
-                    const auto covered = [&](const int sx, const int sy) {
-                        std::size_t hits{};
-                        for (const auto [x, y] : decoration_pixels) {
-                            const int tx = x - sx, ty = y - sy;
-                            if (zone.contains(tx, ty) && is_text[local(tx, ty)] != 0U) ++hits;
-                        }
-                        return hits;
-                    };
-                    const int reach = std::clamp(static_cast<int>(std::lround(line_height * 0.12F)), 1, 6);
-                    std::size_t best{};
-                    int best_x{}, best_y{};
+                const auto score = [&](const int sx, const int sy) {
+                    const std::size_t slot = static_cast<std::size_t>(sy + reach) * side + (sx + reach);
+                    return hits[slot] == 0U ? 0.0F : static_cast<float>(sums[slot] / static_cast<double>(hits[slot]));
+                };
+                // Scores are measured above the typical offset's when that is positive: a dark
+                // decoration darkens the zone as a whole, which the surroundings' interpolation misses.
+                std::vector<float> scores;
+                for (int sy = -reach; sy <= reach; ++sy)
+                    for (int sx = -reach; sx <= reach; ++sx) scores.push_back(score(sx, sy));
+                const auto middle = scores.begin() + static_cast<std::ptrdiff_t>(scores.size() / 2U);
+                std::nth_element(scores.begin(), middle, scores.end());
+                const float typical = (std::max)(0.0F, *middle);
+                float peak = typical;
+                int best_x{}, best_y{};
+                for (int sy = -reach; sy <= reach; ++sy)
+                    for (int sx = -reach; sx <= reach; ++sx)
+                        if (score(sx, sy) > peak) { peak = score(sx, sy); best_x = sx; best_y = sy; }
+                if (peak - typical >= (std::max)(12.0F, texture)) {
+                    // The decoration's footprint: glyph pixels moved by every offset scoring at
+                    // least half the peak, where the pixel itself departed away from the text colour.
+                    const float strong = typical + 0.5F * (peak - typical);
+                    const float departed = typical + 0.1F * (peak - typical);
+                    double red{}, green{}, blue{};
+                    std::size_t toned{};
+                    int width_reached{};
+                    std::vector<std::pair<int, int>> glyph_pixels;
+                    for (int y = zone.top; y < zone.bottom; ++y)
+                        for (int x = zone.left; x < zone.right; ++x)
+                            if (core[local(x, y)] != 0U) glyph_pixels.emplace_back(x, y);
                     for (int sy = -reach; sy <= reach; ++sy)
                         for (int sx = -reach; sx <= reach; ++sx) {
-                            if (sx == 0 && sy == 0) continue;
-                            const std::size_t hits = covered(sx, sy);
-                            if (hits > best) { best = hits; best_x = sx; best_y = sy; }
+                            if (score(sx, sy) < strong) continue;
+                            width_reached = (std::max)({width_reached, std::abs(sx), std::abs(sy)});
+                            for (const auto [x, y] : glyph_pixels) {
+                                const int tx = x + sx, ty = y + sy;
+                                if (!zone.contains(tx, ty)) continue;
+                                const std::size_t target = local(tx, ty);
+                                if (sx == best_x && sy == best_y && core[target] == 0U) {
+                                    red += source[target].r;
+                                    green += source[target].g;
+                                    blue += source[target].b;
+                                    ++toned;
+                                }
+                                if (away[target] >= departed) mask[target] = 1U;
+                            }
                         }
-                    const double share = static_cast<double>(best) / static_cast<double>(decoration_count);
-                    const double opposite = static_cast<double>(covered(-best_x, -best_y)) /
-                        static_cast<double>(decoration_count);
-                    if (share >= 0.6 && opposite < 0.3 * share) {
+                    const color_rgba tone{static_cast<float>(red / toned / 255.0),
+                        static_cast<float>(green / toned / 255.0), static_cast<float>(blue / toned / 255.0), 1.0F};
+                    if (score(-best_x, -best_y) < strong) {
                         report.decoration.shadow = tone;
                         report.decoration.shadow_offset = {static_cast<float>(best_x), static_cast<float>(best_y)};
                     } else {
                         report.decoration.outline = tone;
-                        report.decoration.outline_width = std::clamp(
-                            static_cast<float>(decoration_count) / static_cast<float>(perimeter), 0.5F, 4.0F);
+                        report.decoration.outline_width = std::clamp(static_cast<float>(width_reached), 0.5F, 4.0F);
                     }
                 }
             }
@@ -489,9 +499,6 @@ restore_result restore_text_background(
             // outline or shadow (pixels that moved away from the text colour).
             {
                 std::vector<float> ink(count);
-                const std::optional<rgb> glyph = box.text_color.has_value()
-                    ? std::optional<rgb>{rgb{box.text_color->red * 255.0F, box.text_color->green * 255.0F,
-                        box.text_color->blue * 255.0F}} : std::nullopt;
                 for (std::size_t index{}; index < count; ++index) {
                     if (mask[index] == 0U) continue;
                     if (!glyph) { ink[index] = 1.0F; continue; }
@@ -506,6 +513,7 @@ restore_result restore_text_background(
             }
 
             const int dilation = std::clamp(static_cast<int>(std::lround(line_height / 24.0F)), 1, 3);
+            std::vector<std::uint8_t> next;
             for (int step{}; step < dilation; ++step) {
                 next = mask;
                 for (int y = zone.top; y < zone.bottom; ++y)
@@ -517,13 +525,11 @@ restore_result restore_text_background(
                     }
                 mask.swap(next);
             }
-            std::size_t masked{}, zone_pixels{};
-            for (std::size_t index{}; index < count; ++index) {
-                masked += mask[index];
-                zone_pixels += in_zone[index];
-            }
-            report.masked_fraction = zone_pixels == 0U ? 0.0F
-                : static_cast<float>(masked) / static_cast<float>(zone_pixels);
+            // Share of the patch to restore: the zone may be mostly glyphs and their decoration
+            // (OCR boxes are tight), the ring around it is what the restoration is drawn from.
+            std::size_t masked{};
+            for (const std::uint8_t value : mask) masked += value;
+            report.masked_fraction = static_cast<float>(masked) / static_cast<float>(count);
             if (masked == 0U && report.source != restore_source::translucent) {
                 report.source = restore_source::untouched;
                 report.confidence = 1.0F;
@@ -588,35 +594,39 @@ restore_result restore_text_background(
                     }
             } else {
                 if (report.source == restore_source::inpainted) {
-                    const std::vector<rgb> smooth = blurred(source, pw, ph, 1U, maximum_bytes);
-                    // Inpainting is smooth and the game's surface rarely is. Its fine grain - the
-                    // residual of the unmasked zone over the light blur - is copied back tile by tile
-                    // from nearby unmasked pixels, clipped so an edge in the zone is not smeared in.
+                    // Inpainting is smooth and the game's surface rarely is. Its texture - the
+                    // residual of the unmasked patch over a blur at the scale of the scenery's grain -
+                    // is copied back tile by tile from unmasked pixels nearby, the ring included.
+                    // A residual stronger than the grain's typical one is an edge, not grain, and is
+                    // not copied.
+                    const std::vector<rgb> smooth = blurred(source, pw, ph,
+                        static_cast<std::uint32_t>(std::clamp(std::lround(line_height / 16.0F), 1L, 4L)), maximum_bytes);
                     double deviation{};
                     std::size_t samples{};
                     for (std::size_t index{}; index < count; ++index)
-                        if (in_zone[index] != 0U && mask[index] == 0U) {
+                        if (mask[index] == 0U) {
                             deviation += (std::abs(source[index].r - smooth[index].r) +
                                 std::abs(source[index].g - smooth[index].g) + std::abs(source[index].b - smooth[index].b)) / 3.0;
                             ++samples;
                         }
                     const float limit = samples == 0U ? 0.0F : 2.5F * static_cast<float>(deviation / samples);
                     const int tile = std::clamp(static_cast<int>(std::lround(line_height / 4.0F)), 4, 16);
-                    const float reach = (std::max)(static_cast<float>(tile), line_height * 0.6F);
+                    const float grain_reach = (std::max)(static_cast<float>(tile), line_height * 0.6F);
                     for (int y = area.top; y < area.bottom; ++y)
                         for (int x = area.left; x < area.right; ++x) {
                             const std::size_t index = local(x, y);
                             if (mask[index] == 0U) continue;
                             rgb grain{};
                             const int tx = (x - area.left) / tile, ty = (y - area.top) / tile;
-                            for (int attempt{}; attempt < 4 && limit > 0.0F; ++attempt) {
-                                const int sx = x + static_cast<int>(std::lround((hash01(tx, ty, 2 * attempt) * 2.0F - 1.0F) * reach));
-                                const int sy = y + static_cast<int>(std::lround((hash01(tx, ty, 2 * attempt + 1) * 2.0F - 1.0F) * reach * 0.5F));
-                                if (!zone.contains(sx, sy) || mask[local(sx, sy)] != 0U) continue;
+                            for (int attempt{}; attempt < 8 && limit > 0.0F; ++attempt) {
+                                const int sx = x + static_cast<int>(std::lround((hash01(tx, ty, 2 * attempt) * 2.0F - 1.0F) * grain_reach));
+                                const int sy = y + static_cast<int>(std::lround((hash01(tx, ty, 2 * attempt + 1) * 2.0F - 1.0F) * grain_reach));
+                                if (!area.contains(sx, sy) || mask[local(sx, sy)] != 0U) continue;
                                 const std::size_t from = local(sx, sy);
-                                grain = {std::clamp(source[from].r - smooth[from].r, -limit, limit),
-                                    std::clamp(source[from].g - smooth[from].g, -limit, limit),
-                                    std::clamp(source[from].b - smooth[from].b, -limit, limit)};
+                                const rgb residual{source[from].r - smooth[from].r, source[from].g - smooth[from].g,
+                                    source[from].b - smooth[from].b};
+                                if ((std::max)({std::abs(residual.r), std::abs(residual.g), std::abs(residual.b)}) > limit) continue;
+                                grain = residual;
                                 break;
                             }
                             source[index] = {smooth[index].r + grain.r, smooth[index].g + grain.g, smooth[index].b + grain.b};

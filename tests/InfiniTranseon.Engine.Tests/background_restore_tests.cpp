@@ -160,6 +160,7 @@ struct styled_text final {
     float outline_width{2.0F};
     std::optional<rgb8> shadow;
     float shadow_offset{3.0F};
+    float shadow_softness{}; // pixels the shadow's edge fades over on each side
 };
 
 // Draws the strokes; returns where any text, outline or shadow ink landed.
@@ -169,7 +170,14 @@ std::vector<std::uint8_t> draw_text(image& target, const std::vector<rect>& stro
         for (std::size_t index{}; index < amount.size(); ++index) if (amount[index] > 0.0F) ink[index] = 1U;
     };
     if (style.shadow) {
-        const auto amount = coverage(target, strokes, 0.0F, style.shadow_offset);
+        // A soft shadow: the mean of the shape grown and shrunk across its softness.
+        std::vector<float> amount(target.pixels.size());
+        const int steps = static_cast<int>(std::ceil(style.shadow_softness));
+        for (int step = -steps; step <= steps; ++step) {
+            const auto layer = coverage(target, strokes, static_cast<float>(step), style.shadow_offset);
+            for (std::size_t index{}; index < amount.size(); ++index)
+                amount[index] += layer[index] / static_cast<float>(2 * steps + 1);
+        }
         paint(target, amount, *style.shadow);
         mark(amount);
     }
@@ -300,6 +308,18 @@ const background_fn busy_scene = [](int x, int y) {
         100.0F + 50.0F * stripes + 90.0F * hash01(x, y, 9) - 45.0F};
 };
 
+// Overlapping flat shapes in many colours with hard edges and film grain, as busy scenery behind
+// a subtitle is: diagonal bands of two slopes picking from a palette.
+const background_fn busy_geometry = [](int x, int y) {
+    static constexpr rgb8 palette[] = {{200, 190, 90}, {90, 60, 150}, {170, 120, 160}, {60, 110, 170},
+        {190, 140, 110}, {120, 170, 90}, {150, 70, 90}};
+    const int band = static_cast<int>(std::floor((x * 0.45F + y) / 41.0F)) +
+        3 * static_cast<int>(std::floor((y - x * 0.3F) / 57.0F));
+    const rgb8 base = palette[((band % 7) + 7) % 7];
+    const float grain = 40.0F * (hash01(x, y, 12) - 0.5F);
+    return rgb8{base.r + grain, base.g + grain, base.b + grain};
+};
+
 int core_algorithm() {
     const styled_text white_outlined{{245, 245, 245}, rgb8{0, 0, 0}, 2.0F, std::nullopt, 0.0F};
     const styled_text white{{245, 245, 245}, std::nullopt, 0.0F, std::nullopt, 0.0F};
@@ -339,6 +359,17 @@ int core_algorithm() {
     assert(shadowed.report.source == restore_source::inpainted && shadowed.psnr >= 40.0);
     assert(shadowed.report.decoration.shadow.has_value() && !shadowed.report.decoration.outline.has_value());
     assert(shadowed.report.decoration.shadow_offset.x > 0.0F && shadowed.report.decoration.shadow_offset.y > 0.0F);
+
+    // A subtitle straight over busy scenery: white text with a soft drop shadow over hard-edged
+    // shapes in many colours with grain. Glyphs and shadow are removed and the scenery restored,
+    // the shadow is copied as a shadow, and the scenery is not taken for text. The grain alone
+    // keeps the PSNR near the glyphs below about 24 dB; a shadow left in place drops it to about 10.
+    const styled_text subtitle{{250, 250, 250}, std::nullopt, 0.0F, rgb8{0, 0, 0}, 4.0F, 2.0F};
+    const scenario_result busy_subtitle = run(busy_geometry, subtitle, false);
+    print("busy geometric scenery, white text with a soft shadow", busy_subtitle);
+    assert(busy_subtitle.report.source == restore_source::inpainted && busy_subtitle.psnr >= 15.0);
+    assert(busy_subtitle.report.decoration.shadow.has_value() && !busy_subtitle.report.decoration.outline.has_value());
+    assert(busy_subtitle.report.decoration.shadow_offset.x > 0.0F && busy_subtitle.report.decoration.shadow_offset.y > 0.0F);
 
     // A confirmed text-free frame that still matches the surroundings is used as is.
     const scenario_result exact = run(soft_texture, yellow_outlined, true);
@@ -654,6 +685,11 @@ int evidence(const std::filesystem::path& directory) {
             {{{120, 90, 1000, 56}, u"Watch out! Something is moving in the forest."}},
             {{250, 250, 250}, std::nullopt, 0.0F, rgb8{0, 0, 0}, 3.0F});
     }
+    // 4. A two-line subtitle over hard-edged busy scenery with grain, white with a soft drop shadow.
+    evidence_scene(directory, "busy_geometry_subtitle", make_background(1280, 260, busy_geometry),
+        {{{140, 60, 1000, 60}, u"The engines fell silent as the ship drifted"},
+         {{300, 150, 680, 60}, u"toward the edge of the nebula."}},
+        {{250, 250, 250}, std::nullopt, 0.0F, rgb8{0, 0, 0}, 5.0F, 2.0F});
     const std::filesystem::path parchment = directory;
     static_cast<void>(typeface_and_grain(&parchment));
     timing(600, 60);
