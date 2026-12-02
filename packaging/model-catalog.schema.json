@@ -39,7 +39,7 @@
           "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,35}$" },
           "uniqueItems": true
         },
-        "tier": { "enum": ["fast", "accurate"] },
+        "tier": { "enum": ["fast", "balanced", "accurate"] },
         "prefersGpu": { "type": "boolean" },
         "architectures": { "type": "array", "minItems": 1, "items": { "enum": ["win-x64"] }, "uniqueItems": true },
         "downloadOrigins": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "type": "string", "format": "uri", "pattern": "^https://" }, "uniqueItems": true },

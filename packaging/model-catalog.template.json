@@ -2,13 +2,14 @@
   "schemaVersion": 1,
   "models": [
     {
-      "modelId": "hy-mt2-1.8b",
-      "version": "6c541cd9ceb0f6ae60efb2c29fb597a498203db1",
-      "displayName": "Hy-MT2 1.8B Q8_0",
+      "modelId": "hy-mt3-1.8b",
+      "version": "02969629feae5b30a9c084179517a5de188f8862",
+      "displayName": "Hy-MT3 1.8B Q8_0",
       "licenseSpdx": "Apache-2.0",
       "runtime": "llama-cpp-hy-mt-v1",
       "opset": 0,
       "tier": "fast",
+      "prefersGpu": true,
       "architectures": ["win-x64"],
       "sourceLanguages": [
         "auto", "de", "en", "es", "fr", "it", "ja", "ko", "pl", "pt", "ru",
@@ -19,20 +20,20 @@
         "tr", "vi", "zh", "zh-Hans", "zh-Hant"
       ],
       "downloadOrigins": [
-        "https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/6c541cd9ceb0f6ae60efb2c29fb597a498203db1/"
+        "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/02969629feae5b30a9c084179517a5de188f8862/"
       ],
       "files": [
         {
-          "relativePath": "Hy-MT2-1.8B-Q8_0.gguf",
-          "byteSize": 1908528192,
-          "sha256": "5c3fe0b1408a5ceb0143184ef247b11b579c525f4b02b060e6c851bb76fef1a4"
+          "relativePath": "Hy-MT3-1.8B-Q8_0.gguf",
+          "byteSize": 1908528448,
+          "sha256": "03e246991a57d31fe01ac203331e032eabd327ffd0098e570411b811f6119af8"
         }
       ]
     },
     {
-      "modelId": "hy-mt2-7b",
-      "version": "0924f827befbb4f3db4cea8a07dc74fa94024662",
-      "displayName": "Hy-MT2 7B Q4_K_M",
+      "modelId": "hy-mt3-7b",
+      "version": "4447cb3fa166b0a9b7219fe942a7fa979ac46423",
+      "displayName": "Hy-MT3 7B Q4_K_M · best quality, needs about 5.5 GB of graphics memory",
       "licenseSpdx": "Apache-2.0",
       "runtime": "llama-cpp-hy-mt-v1",
       "opset": 0,
@@ -48,13 +49,13 @@
         "tr", "vi", "zh", "zh-Hans", "zh-Hant"
       ],
       "downloadOrigins": [
-        "https://huggingface.co/tencent/Hy-MT2-7B-GGUF/resolve/0924f827befbb4f3db4cea8a07dc74fa94024662/"
+        "https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/4447cb3fa166b0a9b7219fe942a7fa979ac46423/"
       ],
       "files": [
         {
-          "relativePath": "Hy-MT2-7B-Q4_K_M.gguf",
-          "byteSize": 4624648896,
-          "sha256": "9f96256500f3fc1ab4d64336b58f52a949a95ad7516b0c229476eef782f9f77b"
+          "relativePath": "Hy-MT3-7B-Q4_K_M.gguf",
+          "byteSize": 5145531232,
+          "sha256": "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9"
         }
       ]
     },
@@ -110,53 +111,28 @@
       ]
     },
     {
-      "modelId": "ppocr-v6-medium-det",
-      "version": "6.0.0",
-      "displayName": "PP-OCRv6 medium text detection",
+      "modelId": "paddleocr-vl-1.6",
+      "version": "511b09642bb324401f15f97cc23bc67e8f0a291d",
+      "displayName": "PaddleOCR-VL 1.6 text recognition (graphics card)",
       "licenseSpdx": "Apache-2.0",
-      "runtime": "ppocr-onnx-v6",
-      "opset": 14,
+      "runtime": "llama-cpp-paddleocr-vl-v1",
+      "opset": 0,
       "tier": "accurate",
+      "prefersGpu": true,
       "architectures": ["win-x64"],
       "downloadOrigins": [
-        "https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_det_onnx/resolve/61323801669c338b7891481ec7bac61ce31b576a/"
+        "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6-GGUF/resolve/511b09642bb324401f15f97cc23bc67e8f0a291d/"
       ],
       "files": [
         {
-          "relativePath": "inference.onnx",
-          "byteSize": 62032837,
-          "sha256": "eb13b44b25bb36f89528b68720af8a61d9cf381176107f465db1757b65d086e1"
+          "relativePath": "PaddleOCR-VL-1.6-GGUF.gguf",
+          "byteSize": 935769056,
+          "sha256": "f3ae46ec885050acf4b3d31944431e1fd90d50664fb09126af4a3c050ba14ee8"
         },
         {
-          "relativePath": "inference.yml",
-          "byteSize": 886,
-          "sha256": "7298d5ead546584af2504d03355f881ac7a7bc0eb1e282d3e159277c1d0af871"
-        }
-      ]
-    },
-    {
-      "modelId": "ppocr-v6-medium-rec",
-      "version": "6.0.0",
-      "displayName": "PP-OCRv6 medium text recognition",
-      "licenseSpdx": "Apache-2.0",
-      "runtime": "ppocr-onnx-v6",
-      "opset": 11,
-      "tier": "accurate",
-      "architectures": ["win-x64"],
-      "sourceLanguages": ["de", "en", "es", "fr", "it", "ja", "pl", "pt", "tr", "zh-Hans", "zh-Hant"],
-      "downloadOrigins": [
-        "https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_rec_onnx/resolve/50c7eacafc52fa7bcf4194e8cd08e46f8558504b/"
-      ],
-      "files": [
-        {
-          "relativePath": "inference.onnx",
-          "byteSize": 76554979,
-          "sha256": "9c09abf0957f7968c7586464b7397b84ad2387a0497a351af40e9acc71b673ba"
-        },
-        {
-          "relativePath": "inference.yml",
-          "byteSize": 150580,
-          "sha256": "991b700facf5b50a7de193468207d5f4255b538dde0d312ae3b7c7a9b6873129"
+          "relativePath": "PaddleOCR-VL-1.6-GGUF-mmproj.gguf",
+          "byteSize": 881770560,
+          "sha256": "204d757d7610d9b3faab10d506d69e5b244e32bf765e2bab2d0167e65e0a058a"
         }
       ]
     },

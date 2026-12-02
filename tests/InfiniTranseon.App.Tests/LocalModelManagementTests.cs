@@ -250,7 +250,7 @@ public sealed class LocalModelManagementTests
             temp.Path,
             "models",
             "packages",
-            "hy-mt2-1.8b",
+            "hy-mt3-1.8b",
             "1");
         Directory.CreateDirectory(package);
         await File.WriteAllTextAsync(
@@ -260,15 +260,15 @@ public sealed class LocalModelManagementTests
         var usage = new LocalModelManagementService.ModelUsageTracker();
         LocalModelManagementService manager = CreateUsageTrackedService(temp.Path, usage);
 
-        IDisposable lease = manager.AcquireUsage("hy-mt2-1.8b", "1");
+        IDisposable lease = manager.AcquireUsage("hy-mt3-1.8b", "1");
         await Assert.ThrowsAsync<InvalidOperationException>(() => manager.RemoveAsync(
-            "hy-mt2-1.8b",
+            "hy-mt3-1.8b",
             "1",
             userConfirmed: true,
             TestContext.Current.CancellationToken).AsTask());
         lease.Dispose();
         await manager.RemoveAsync(
-            "hy-mt2-1.8b",
+            "hy-mt3-1.8b",
             "1",
             userConfirmed: true,
             TestContext.Current.CancellationToken);
@@ -285,7 +285,7 @@ public sealed class LocalModelManagementTests
             temp.Path,
             "models",
             "packages",
-            "hy-mt2-1.8b",
+            "hy-mt3-1.8b",
             "1");
         Directory.CreateDirectory(package);
         await File.WriteAllTextAsync(Path.Combine(package, "installation.json"), "{}", ct);
@@ -309,7 +309,7 @@ public sealed class LocalModelManagementTests
             });
 
         Task removal = Task.Run(async () => await manager.RemoveAsync(
-            "hy-mt2-1.8b",
+            "hy-mt3-1.8b",
             "1",
             userConfirmed: true,
             ct), ct);
@@ -317,7 +317,7 @@ public sealed class LocalModelManagementTests
         try
         {
             Assert.True(Directory.Exists(package));
-            Assert.Throws<LocalModelRemovalInProgressException>(() => manager.AcquireUsage("hy-mt2-1.8b", "1"));
+            Assert.Throws<LocalModelRemovalInProgressException>(() => manager.AcquireUsage("hy-mt3-1.8b", "1"));
         }
         finally
         {

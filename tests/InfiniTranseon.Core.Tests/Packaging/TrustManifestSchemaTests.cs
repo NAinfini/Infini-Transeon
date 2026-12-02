@@ -240,20 +240,28 @@ public sealed class TrustManifestSchemaTests
                     Path.GetExtension(file.RelativePath),
                     new[] { ".dll", ".exe", ".ps1", ".py" },
                     StringComparer.OrdinalIgnoreCase));
-            // Hy-MT2 offers the fast/accurate choice as one GGUF file each, from Tencent's own repos.
-            ModelCatalogEntry accurate = Assert.Single(
-                catalog.Models,
-                entry => entry.ModelId == "hy-mt2-7b");
+            // Hy-MT3 offers the fast/accurate choice as one GGUF file each, from Tencent's own repos;
+            // the 1.8B model is the default translator, the 7B one is opt-in and needs the GPU.
+            ModelCatalogEntry fast = Assert.Single(catalog.Models, entry => entry.ModelId == "hy-mt3-1.8b");
+            Assert.Equal(("llama-cpp-hy-mt-v1", "fast"), (fast.Runtime, fast.Tier));
+            Assert.Contains(fast.Files, file =>
+                file.RelativePath == "Hy-MT3-1.8B-Q8_0.gguf" &&
+                file.ByteSize == 1_908_528_448L &&
+                file.Sha256 == "03e246991a57d31fe01ac203331e032eabd327ffd0098e570411b811f6119af8");
+            ModelCatalogEntry accurate = Assert.Single(catalog.Models, entry => entry.ModelId == "hy-mt3-7b");
             Assert.Equal(("llama-cpp-hy-mt-v1", "accurate", true), (accurate.Runtime, accurate.Tier, accurate.PrefersGpu));
-            Assert.Contains(accurate.Files, file =>
-                file.RelativePath == "Hy-MT2-7B-Q4_K_M.gguf" &&
-                file.ByteSize == 4_624_648_896L &&
-                file.Sha256 == "9f96256500f3fc1ab4d64336b58f52a949a95ad7516b0c229476eef782f9f77b");
-            Assert.Equal("fast", Assert.Single(catalog.Models, entry => entry.ModelId == "hy-mt2-1.8b").Tier);
 
-            // OCR ships as one upstream PaddlePaddle ONNX export per package, pinned to a revision:
-            // a detector and a recognizer per tier, plus PP-OCRv5 Korean, which PP-OCRv6 lacks. Every
-            // package id the resolver asks for is published.
+            // OCR ships as upstream PaddlePaddle packages pinned to a revision: PP-OCRv6 small ONNX
+            // detection and recognition, PP-OCRv5 Korean, which PP-OCRv6 lacks, and PaddleOCR-VL as a
+            // GGUF model with its vision projector. Every package id the resolver asks for is published.
+            ModelCatalogEntry vision = Assert.Single(
+                catalog.Models,
+                entry => entry.ModelId == ManagedPaddleOcrModelCatalog.VisionModelId);
+            Assert.Equal(("llama-cpp-paddleocr-vl-v1", true), (vision.Runtime, vision.PrefersGpu));
+            Assert.Contains(vision.Files, file =>
+                file.RelativePath == "PaddleOCR-VL-1.6-GGUF-mmproj.gguf" &&
+                file.ByteSize == 881_770_560L &&
+                file.Sha256 == "204d757d7610d9b3faab10d506d69e5b244e32bf765e2bab2d0167e65e0a058a");
             ModelCatalogEntry recognizer = Assert.Single(
                 catalog.Models,
                 entry => entry.ModelId == "ppocr-v6-small-rec");
