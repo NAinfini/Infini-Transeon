@@ -213,6 +213,9 @@ int32_t INFINI_MODEL_CALL infini_model_runtime_translate(
         ctranslate2::TranslationOptions options;
         options.beam_size = 1;
         options.max_input_length = 1024;
+        // A joined sentence can still send the model into repeating one clause until the decoding cap
+        // (over a minute on the CPU); a repeated 4-gram is never a translation of game dialog.
+        options.no_repeat_ngram_size = 4;
         options.max_decoding_length = std::min(
             kMaximumDecodingTokens,
             maximum_output_characters);
