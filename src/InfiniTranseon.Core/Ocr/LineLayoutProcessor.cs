@@ -43,7 +43,8 @@ public sealed record ProcessedOcrLine(
     string OriginalText,
     string NormalizedText,
     NormalizedRect Bounds,
-    double Confidence);
+    double Confidence,
+    bool IsVertical = false);
 
 public sealed record ProcessedOcrText(
     SensitiveSourceText OriginalText,
@@ -73,7 +74,7 @@ public sealed class LineLayoutProcessor
             {
                 continue;
             }
-            processed.Add(new ProcessedOcrLine(line.Text, normalized, line.Bounds, line.Confidence));
+            processed.Add(new ProcessedOcrLine(line.Text, normalized, line.Bounds, line.Confidence, line.IsVertical));
         }
 
         string? speaker = null;

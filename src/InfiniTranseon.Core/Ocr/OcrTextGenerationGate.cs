@@ -146,7 +146,7 @@ public sealed class OcrTextGenerationGate
                 .Select(line => new TextLine(
                     line.NormalizedText,
                     MapToTarget(line.Bounds, region.Bounds),
-                    line.Confidence))
+                    line.Confidence) { IsVertical = line.IsVertical })
                 .ToArray();
             NormalizedRect bounds = Union(mappedLines.Select(line => line.Bounds));
             state.EmittedText = processed.NormalizedText;
