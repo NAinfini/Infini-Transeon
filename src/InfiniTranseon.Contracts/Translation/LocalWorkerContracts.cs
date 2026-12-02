@@ -53,7 +53,8 @@ public sealed record LocalWorkerHandshake(
 /// to: where they run and why that device, how much GPU memory loading them took, and whether the
 /// vision OCR model was loaded (it is only ever run on a GPU; on the CPU it would take seconds per
 /// line, so the caller reads with its CPU recognizer instead). <see cref="ErrorCode"/> is set when
-/// loading failed; the worker then exits.
+/// loading failed; the worker then exits. <see cref="KeepWarmMilliseconds"/> is the idle time after
+/// which the worker keeps the GPU's clocks up, or zero when it does not (no model on a GPU).
 /// </summary>
 public sealed record LocalWorkerReady(
     int ProtocolVersion,
@@ -63,7 +64,8 @@ public sealed record LocalWorkerReady(
     long GpuMemoryUsedBytes,
     bool RecognizerLoaded,
     long WarmUpMilliseconds,
-    string? ErrorCode);
+    string? ErrorCode,
+    long KeepWarmMilliseconds = 0);
 
 /// <summary>One request to the worker; the wire form names its kind.</summary>
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]

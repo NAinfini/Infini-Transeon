@@ -68,6 +68,8 @@ public sealed class LlamaHyMtRuntime : ILocalModelRuntime
 
     public string ModelId => _modelId;
 
+    internal LlamaModel Model => _model;
+
     public PhraseTableTranslationResult Translate(
         string modelId,
         string sourceLanguage,

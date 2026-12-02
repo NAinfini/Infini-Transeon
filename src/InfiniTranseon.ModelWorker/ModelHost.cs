@@ -15,15 +15,49 @@ internal sealed class ModelHost : IDisposable
     private const int WarmUpOutputCharacters = 64;
     private const byte WarmUpGrey = 128;
 
-    private ModelHost(ILocalModelRuntime? translator, LlamaPaddleOcrVlRuntime? recognizer)
+    private readonly LlamaModel? _keepWarmModel;
+    private readonly int _keepWarmBurst;
+
+    private ModelHost(ILocalModelRuntime? translator, LlamaPaddleOcrVlRuntime? recognizer, WarmUpData data)
     {
         Translator = translator;
         Recognizer = recognizer;
+        // The translator's decodes are the cheapest that hold the clocks; the vision model, which only
+        // ever loads onto a GPU, serves when the translator is not there or runs on the CPU.
+        _keepWarmModel = translator is LlamaHyMtRuntime { UsesGpu: true } llama ? llama.Model : recognizer?.Model;
+        int interval = (int)data.KeepWarm.Value("interval");
+        if (_keepWarmModel is not null && interval > 0)
+        {
+            KeepWarmInterval = TimeSpan.FromMilliseconds(interval);
+            KeepWarmIdleLimit = data.KeepWarm.Value("idleLimit") is var limit and > 0
+                ? TimeSpan.FromSeconds(limit)
+                : Timeout.InfiniteTimeSpan;
+            _keepWarmBurst = Math.Max(1, (int)data.KeepWarm.Value("burst"));
+        }
     }
 
     public ILocalModelRuntime? Translator { get; }
 
     public LlamaPaddleOcrVlRuntime? Recognizer { get; }
+
+    /// <summary>
+    /// How long the worker waits for a request before it runs a keep-warm burst; zero when keep-warm
+    /// is off because no model runs on a GPU or the data turns it off.
+    /// </summary>
+    public TimeSpan KeepWarmInterval { get; }
+
+    /// <summary>How long after the last request keep-warm bursts continue; infinite when they never pause.</summary>
+    public TimeSpan KeepWarmIdleLimit { get; }
+
+    /// <summary>
+    /// Runs one keep-warm burst of one-token requests on the GPU model, stopping before the next one
+    /// as soon as a real request is waiting, so that request waits for at most the one in flight.
+    /// </summary>
+    public void KeepWarm(Func<bool> requestWaiting)
+    {
+        for (int index = 0; index < _keepWarmBurst && !requestWaiting(); index++)
+            _keepWarmModel!.KeepWarm();
+    }
 
     /// <summary>
     /// Loads what the bootstrap names and runs the warm-up requests. The vision OCR model is loaded
@@ -53,8 +87,9 @@ internal sealed class ModelHost : IDisposable
                     recognizer = null;
                 }
             }
-            var host = new ModelHost(translator, recognizer);
-            long warmUp = host.WarmUp();
+            WarmUpData data = ReadWarmUpData();
+            var host = new ModelHost(translator, recognizer, data);
+            long warmUp = host.WarmUp(data);
             ulong freeAfter = freeBefore;
             if (native)
                 (_, device, freeAfter) = LlamaModel.Device();
@@ -70,7 +105,8 @@ internal sealed class ModelHost : IDisposable
                 freeBefore > freeAfter ? (long)(freeBefore - freeAfter) : 0L,
                 recognizer is not null,
                 warmUp,
-                null));
+                null,
+                (long)host.KeepWarmInterval.TotalMilliseconds));
         }
         catch
         {
@@ -81,14 +117,9 @@ internal sealed class ModelHost : IDisposable
     }
 
     /// <summary>Runs every warm-up request once and returns how long that took, in milliseconds.</summary>
-    private long WarmUp()
+    private long WarmUp(WarmUpData data)
     {
         long start = Stopwatch.GetTimestamp();
-        using Stream stream = typeof(ModelHost).Assembly.GetManifestResourceStream(WarmUpResource) ??
-            throw new InvalidDataException("The worker's warm-up data is missing.");
-        WarmUpData data = JsonSerializer.Deserialize<WarmUpData>(
-            stream, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ??
-            throw new InvalidDataException("The worker's warm-up data is empty.");
         if (Translator is LlamaHyMtRuntime translator)
         {
             foreach (WarmUpLine line in data.Translation.Lines)
@@ -113,7 +144,24 @@ internal sealed class ModelHost : IDisposable
         Recognizer?.Dispose();
     }
 
-    private sealed record WarmUpData(WarmUpTranslation Translation, WarmUpRecognition Recognition);
+    private static WarmUpData ReadWarmUpData()
+    {
+        using Stream stream = typeof(ModelHost).Assembly.GetManifestResourceStream(WarmUpResource) ??
+            throw new InvalidDataException("The worker's warm-up data is missing.");
+        return JsonSerializer.Deserialize<WarmUpData>(
+            stream, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ??
+            throw new InvalidDataException("The worker's warm-up data is empty.");
+    }
+
+    private sealed record WarmUpData(WarmUpTranslation Translation, WarmUpRecognition Recognition, KeepWarmData KeepWarm);
+
+    private sealed record KeepWarmData(KeepWarmValue[] Values)
+    {
+        public double Value(string id) => Values.SingleOrDefault(value => value.Id == id)?.Value ??
+            throw new InvalidDataException($"The worker's keep-warm value '{id}' is missing.");
+    }
+
+    private sealed record KeepWarmValue(string Id, double Value);
 
     private sealed record WarmUpTranslation(string SourceLanguage, string TargetLanguage, WarmUpLine[] Lines);
 

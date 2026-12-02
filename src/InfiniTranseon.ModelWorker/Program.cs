@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -54,13 +55,27 @@ internal static partial class WorkerMain
             using (host)
             {
                 await WriteFrameAsync(pipe, ready, CancellationToken.None);
+                Task<LocalWorkerRequest>? pending = null;
+                long lastRequest = Stopwatch.GetTimestamp();
                 while (pipe.IsConnected)
                 {
+                    pending ??= ReadFrameAsync<LocalWorkerRequest>(pipe, CancellationToken.None);
+                    // No request for one interval: a keep-warm burst holds the GPU's clocks for the next
+                    // one, until the session has been idle for the idle limit.
+                    if (host.KeepWarmInterval > TimeSpan.Zero &&
+                        Stopwatch.GetElapsedTime(lastRequest) < host.KeepWarmIdleLimit &&
+                        await Task.WhenAny(pending, Task.Delay(host.KeepWarmInterval)) != pending)
+                    {
+                        host.KeepWarm(() => pending.IsCompleted);
+                        continue;
+                    }
                     LocalWorkerRequest request;
-                    try { request = await ReadFrameAsync<LocalWorkerRequest>(pipe, CancellationToken.None); }
+                    try { request = await pending; }
                     catch (EndOfStreamException) { break; }
+                    pending = null;
                     LocalTranslationResponse response = Answer(request, bootstrap.WorkerSessionEpoch, host);
                     await WriteFrameAsync(pipe, response, CancellationToken.None);
+                    lastRequest = Stopwatch.GetTimestamp();
                 }
             }
             return 0;

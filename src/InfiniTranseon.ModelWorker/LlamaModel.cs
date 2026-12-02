@@ -13,6 +13,8 @@ internal sealed partial class LlamaModel : IDisposable
     internal const string NativeLibraryName = "InfiniTranseon.ModelRuntime.Native";
     private const int ErrorBufferBytes = 256;
     private const int DeviceBufferBytes = 512;
+    private const string KeepWarmPrompt = "ok";
+    private const int KeepWarmOutputBytes = 64;
     private readonly NativeRuntimeHandle _runtime;
 
     private LlamaModel(NativeRuntimeHandle runtime, bool usesGpu)
@@ -79,6 +81,12 @@ internal sealed partial class LlamaModel : IDisposable
             return (-1, null);
         }
     }
+
+    /// <summary>
+    /// One request of a one-token prompt and one generated token: two small decodes that keep the
+    /// GPU busy for a moment. Its answer and status do not matter.
+    /// </summary>
+    public void KeepWarm() => _ = Generate(KeepWarmPrompt, 1, KeepWarmOutputBytes);
 
     public void Dispose() => _runtime.Dispose();
 
