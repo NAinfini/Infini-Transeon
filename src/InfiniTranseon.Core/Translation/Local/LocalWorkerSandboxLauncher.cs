@@ -448,11 +448,6 @@ internal sealed class SanitizedEnvironmentBlock : IDisposable
             // creates the process. Leave it out and CreateProcess never starts the worker at all:
             // it fails with ERROR_ENVVAR_NOT_FOUND before any of the sandbox limits even apply.
             [LocalAppDataVariable] = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            // Implicit Vulkan layers are overlays and capture hooks other software registers for every
-            // process (Steam, OBS, GPU vendor tools). The worker needs none of them, and inside the
-            // AppContainer one of them aborted the worker while the GPU was being enumerated (an
-            // AMD hook, amdihk64.dll, with an NVIDIA GPU beside an AMD integrated one).
-            ["VK_LOADER_LAYERS_DISABLE"] = "~implicit~",
         };
         string? dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
         if (!string.IsNullOrWhiteSpace(dotnetRoot)) values["DOTNET_ROOT"] = dotnetRoot;
