@@ -49,6 +49,12 @@ public interface IRuntimeTranslationPipeline : IAsyncDisposable
         ValueTask.FromException(
             new EngineRuntimeUnsupportedOperationException("replaceProfile"));
     void Unregister(TargetInstanceId targetInstanceId);
+
+    /// <summary>
+    /// Takes the captured frame's current pixel size (a resized window, a DPI or monitor change)
+    /// so overlay geometry is placed in the frame the engine is drawing over.
+    /// </summary>
+    void UpdateTargetSize(TargetInstanceId targetInstanceId, int pixelWidth, int pixelHeight);
     ValueTask EnqueueAsync(OcrResultSnapshot result, CancellationToken cancellationToken);
     Task DrainAsync(CancellationToken cancellationToken);
 
@@ -207,6 +213,10 @@ public sealed record RuntimeTranslationTarget
     public int TargetPixelHeight { get; }
     public TranslationRunOptions RunOptions { get; }
     public bool ReducedMotion { get; }
+
+    public RuntimeTranslationTarget WithPixelSize(int pixelWidth, int pixelHeight) => new(
+        RuntimeEpoch, TargetInstanceId, CaptureTargetId, ProfileRevision, Profile, ProfileTarget,
+        pixelWidth, pixelHeight, RunOptions, ReducedMotion);
 }
 
 public sealed record RuntimePipelineFailure(
@@ -402,6 +412,20 @@ public sealed class RuntimeTranslationPipeline :
         {
             _contextLedger.Clear(clearedProfileId);
             _recent.Clear(clearedProfileId);
+        }
+    }
+
+    public void UpdateTargetSize(TargetInstanceId targetInstanceId, int pixelWidth, int pixelHeight)
+    {
+        ArgumentNullException.ThrowIfNull(targetInstanceId);
+        lock (_gate)
+        {
+            if (!_targets.TryGetValue(targetInstanceId.Value, out RuntimeTranslationTarget? current) ||
+                (current.TargetPixelWidth == pixelWidth && current.TargetPixelHeight == pixelHeight)) return;
+            _targets[targetInstanceId.Value] = current.WithPixelSize(pixelWidth, pixelHeight);
+            // Text that only scaled with the frame keeps its normalized bounds, so the gate would
+            // hold back the next observation and leave the overlay at the old pixel size.
+            _textGate.Clear(targetInstanceId);
         }
     }
 
@@ -898,7 +922,7 @@ public sealed class RuntimeTranslationPipeline :
                         valid = incremental.Accept(generation, output);
                         PublishProgress(incremental, displayRegionId, true, channels);
                         if (output.StreamCompleted || output.SourceLines is not null)
-                            state = incremental.Present(coordinator, displayRegionId, target, region, channels);
+                            state = incremental.Present(coordinator, displayRegionId, CurrentTarget(target), region, channels);
                     }
                     if (!valid)
                     {
@@ -993,7 +1017,7 @@ public sealed class RuntimeTranslationPipeline :
                 {
                     incremental.Complete(generation, channels, outputs, _timeProvider.GetUtcNow());
                     PublishProgress(incremental, key.RegionId, false, channels);
-                    final = incremental.Present(coordinator, key.RegionId, target, region, channels);
+                    final = incremental.Present(coordinator, key.RegionId, CurrentTarget(target), region, channels);
                 }
             }
             if (final is not null)
@@ -1057,6 +1081,14 @@ public sealed class RuntimeTranslationPipeline :
     {
         if (content.Progress(regionId, processing, _timeProvider.GetUtcNow(), channels) is { } progress)
             _progress?.Invoke(progress);
+    }
+
+    // A translation keeps the target it started with; only its pixel size may have moved on since.
+    private RuntimeTranslationTarget CurrentTarget(RuntimeTranslationTarget started)
+    {
+        lock (_gate)
+            return _targets.GetValueOrDefault(started.TargetInstanceId.Value) is { } current &&
+                current.ProfileRevision == started.ProfileRevision ? current : started;
     }
 
     private bool IsCurrentExecution(

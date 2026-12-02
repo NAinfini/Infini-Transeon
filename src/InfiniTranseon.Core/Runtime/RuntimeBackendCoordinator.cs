@@ -198,7 +198,13 @@ public sealed class RuntimeBackendCoordinator : IRecoverableRuntimeBackend, ITra
         _dispatcher = new RuntimeEngineEventDispatcher(
             cloudOcr,
             DispatchOcrAsync,
-            targetLifecycle,
+            (lifecycle, cancellationToken) =>
+            {
+                if (lifecycle.Target.State != TargetLifecycleState.Closed)
+                    _pipeline.UpdateTargetSize(lifecycle.Target.TargetInstanceId,
+                        lifecycle.Target.PixelWidth, lifecycle.Target.PixelHeight);
+                return targetLifecycle(lifecycle, cancellationToken);
+            },
             HandleBudgetSnapshotAsync,
             localOcr: localOcr);
         _commandTimeout = commandTimeout;

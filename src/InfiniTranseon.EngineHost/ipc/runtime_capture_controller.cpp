@@ -501,6 +501,8 @@ struct RuntimeCaptureController::Implementation final
         std::map<std::uint64_t, AdapterBinding> bindings;
         std::uint64_t last_frame_sequence{};
         std::uint64_t last_device_epoch{};
+        std::uint32_t last_frame_width{};
+        std::uint32_t last_frame_height{};
         std::uint64_t scheduled_regions{};
         std::uint64_t frames_without_configuration{};
         std::uint64_t cloud_requests_sent{};
@@ -1001,6 +1003,29 @@ struct RuntimeCaptureController::Implementation final
                 {
                     ++frames_without_configuration;
                     return;
+                }
+                if (frame->width != last_frame_width || frame->height != last_frame_height)
+                {
+                    if (last_frame_width != 0U)
+                    {
+                        // Backgrounds and change signatures were taken at the old pixel size and
+                        // no longer line up with this frame; drop them and recognise every
+                        // region now so the overlay is rebuilt at the new size.
+                        OutputDebugStringA("InfiniTranseon capture: frame size changed; cached "
+                            "backgrounds and change signatures dropped\n");
+                        background_cache.clear();
+                        background_blurs.clear();
+                        background_restores.clear();
+                        non_user_background_key.reset();
+                        next_due.clear();
+                        for (auto& [id, region_state] : ocr_regions)
+                        {
+                            region_state.last_dispatched_signature.reset();
+                            region_state.automatic_signature_observations = 0U;
+                        }
+                    }
+                    last_frame_width = frame->width;
+                    last_frame_height = frame->height;
                 }
                 active_configuration = configuration;
                 if (target_crop.has_value()) active_crop = *target_crop;
@@ -1619,15 +1644,20 @@ struct RuntimeCaptureController::Implementation final
             logical_id,
             identity,
             descriptor,
-            [status, processing_state, update_dimensions](
+            [this, status, processing_state, update_dimensions](
                 const std::shared_ptr<capture::captured_frame> frame) noexcept
             {
                 if (!frame) return;
                 if (update_dimensions)
                 {
-                    status->pixel_width.store(frame->width);
-                    status->pixel_height.store(frame->height);
-                    status->dpi.store(frame->dpi);
+                    // The capture source reports a resize before the first frame of the new
+                    // size arrives, so the size managed code maps overlay pixels with is
+                    // published here, once the frame actually has it.
+                    const bool width_changed = status->pixel_width.exchange(frame->width) != frame->width;
+                    const bool height_changed = status->pixel_height.exchange(frame->height) != frame->height;
+                    const bool dpi_changed = status->dpi.exchange(frame->dpi) != frame->dpi;
+                    if (width_changed || height_changed || dpi_changed)
+                        notify(status, status->state.load());
                 }
                 processing_state->submit(frame);
             },

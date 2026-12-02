@@ -417,6 +417,7 @@ public sealed class RuntimeBackendCoordinatorTests
             return ValueTask.CompletedTask;
         }
         public void Unregister(TargetInstanceId targetInstanceId) => Unregistered.Add(targetInstanceId);
+        public void UpdateTargetSize(TargetInstanceId targetInstanceId, int pixelWidth, int pixelHeight) { }
         public ValueTask EnqueueAsync(OcrResultSnapshot result, CancellationToken cancellationToken) =>
             _results.Writer.WriteAsync(result, cancellationToken);
         public async Task<OcrResultSnapshot[]> WaitForResultsAsync(

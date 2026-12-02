@@ -142,6 +142,9 @@ public sealed class PausableRuntimeTranslationPipeline :
         _inner.Unregister(targetInstanceId);
     }
 
+    public void UpdateTargetSize(TargetInstanceId targetInstanceId, int pixelWidth, int pixelHeight) =>
+        _inner.UpdateTargetSize(targetInstanceId, pixelWidth, pixelHeight);
+
     public ValueTask EnqueueAsync(OcrResultSnapshot result, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(result);

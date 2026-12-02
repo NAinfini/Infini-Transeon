@@ -258,6 +258,7 @@ public sealed class EngineRuntimePipelineWiringTests
 
         public void Register(RuntimeTranslationTarget target) { }
         public void Unregister(TargetInstanceId targetInstanceId) { }
+        public void UpdateTargetSize(TargetInstanceId targetInstanceId, int pixelWidth, int pixelHeight) { }
         public ValueTask EnqueueAsync(OcrResultSnapshot result, CancellationToken cancellationToken)
         {
             Enqueued.Add(result);

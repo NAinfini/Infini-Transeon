@@ -529,9 +529,10 @@ public sealed class RuntimeTranslationPipelineTests
             records);
         RuntimeTranslationTarget registration = Target(providerId);
         pipeline.Register(registration);
+        OcrResultSnapshot observed = Result(registration, "攻撃:100");
 
         await pipeline.EnqueueAsync(
-            Result(registration, "攻撃:100"),
+            observed,
             TestContext.Current.CancellationToken);
         await pipeline.DrainAsync(TestContext.Current.CancellationToken);
 
@@ -552,6 +553,22 @@ public sealed class RuntimeTranslationPipelineTests
         Assert.Equal("Dialogue", records.Items[0].RegionName);
         Assert.Contains(records.Items[0].Outputs, item =>
             item.StreamCompleted && item.Text == "译:攻撃:100");
+
+        // The captured frame shrinks (window resized, DPI or monitor changed) while the text only
+        // scales with it; the next observation re-places the overlay at the new pixel size.
+        int width = registration.TargetPixelWidth / 2, height = registration.TargetPixelHeight / 2;
+        pipeline.UpdateTargetSize(registration.TargetInstanceId, width, height);
+        SourceGenerationToken first = observed.ExecutionToken.Source;
+        await pipeline.EnqueueAsync(observed with
+        {
+            ExecutionToken = new OcrExecutionToken(new SourceGenerationToken(first.RuntimeEpoch,
+                first.TargetInstanceId, first.Area, first.TextTrackId, 2, first.ProfileRevision), Guid.NewGuid(), 1, 1),
+        }, TestContext.Current.CancellationToken);
+        await pipeline.DrainAsync(TestContext.Current.CancellationToken);
+        Assert.Empty(failures);
+        Assert.Equal(
+            ProfileOverlaySnapshotFactory.ToPixels(records.Items[0].Source.SourceBounds, width, height),
+            sink.States.Last().Regions.Single().Bounds);
     }
 
     [Fact]
