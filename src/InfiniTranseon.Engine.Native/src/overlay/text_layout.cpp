@@ -13,6 +13,11 @@
 namespace infini::overlay {
 namespace {
 
+// The smallest size a wrapped block shrinks to, in DIPs: the smallest preferred font size a profile
+// accepts. Text that still does not fit at it overflows its box rather than becoming unreadable. A
+// single captured line has no floor: it must fit its OCR box, however small the game label is.
+constexpr float kMinimumWrappedFontDip = 12.0F;
+
 // Stem over em of a face, measured on a rendered sample line the way the captured glyphs are.
 [[nodiscard]] float regular_stem(IDWriteFactory* const factory, IDWriteFontFace* const face) {
     static constexpr wchar_t sample[] = L"\x90A3\x5EA7\x65E7\x6865\x53C8\x584C\x4E86\x6211\x4EEC\x53EA\x80FD\x8D70";
@@ -172,7 +177,8 @@ std::vector<line_layout> layout_slot_lines(
                 (single || (metrics.height <= available_height + .01F && metrics.lineCount <= value.style.maximum_lines));
         };
         if ((single || value.style.automatic_shrink) && !fits()) {
-            float low = .1F, high = preferred;
+            float low = single ? .1F : (std::min)(preferred, kMinimumWrappedFontDip * pixels_per_dip);
+            float high = preferred;
             for (int step = 0; step < 12; ++step) {
                 const float candidate = (low + high) * .5F;
                 if (!measure(candidate)) return {};

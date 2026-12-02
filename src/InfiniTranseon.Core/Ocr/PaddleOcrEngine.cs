@@ -96,9 +96,7 @@ public sealed class PaddleOcrEngine : IDisposable
         VisionOcrTuning tuning = VisionOcrTuning.Default;
         var lines = new List<PaddleOcrLine>();
         bool visionRead = vision is not null;
-        foreach (List<TextBox> block in vision is null
-            ? boxes.Select(box => new List<TextBox> { box })
-            : VisionTextBlocks.Group(boxes, tuning))
+        foreach (List<TextBox> block in VisionTextBlocks.Group(boxes, tuning))
         {
             if (visionRead &&
                 await ReadBlockAsync(image, block, vision!, tuning, cancellationToken).ConfigureAwait(false)
@@ -109,6 +107,7 @@ public sealed class PaddleOcrEngine : IDisposable
             }
 
             visionRead = false;
+            var recognizedLines = new List<PaddleOcrLine>(block.Count);
             foreach (TextBox box in block)
             {
                 RgbImage crop = image.Crop(box.X, box.Y, box.Width, box.Height);
@@ -120,8 +119,22 @@ public sealed class PaddleOcrEngine : IDisposable
                 RecognizedText recognized = _recognizer.Recognize(crop);
                 if (!string.IsNullOrWhiteSpace(recognized.Text))
                 {
-                    lines.Add(Line(recognized.Text, recognized.Confidence, box));
+                    recognizedLines.Add(Line(recognized.Text, recognized.Confidence, box));
                 }
+            }
+
+            // The columns of a vertical block are one passage; see ReadBlockAsync.
+            if (block[0].IsTall && recognizedLines.Count > 1)
+            {
+                lines.Add(Line(
+                    JoinWrapped([.. recognizedLines.Select(line => line.Text)]),
+                    recognizedLines.Average(line => line.Confidence),
+                    Union(block),
+                    vertical: true));
+            }
+            else
+            {
+                lines.AddRange(recognizedLines);
             }
         }
 
@@ -151,6 +164,14 @@ public sealed class PaddleOcrEngine : IDisposable
         }
 
         string[] read = SplitLines(text);
+        // The columns of a vertical block are one passage cut by the column height, not separate
+        // texts: translated one by one, a column ending mid-word became a wrong fragment. They are
+        // read as one text over the whole block, in the order the model read them.
+        if (block[0].IsTall && block.Count > 1)
+        {
+            return read.Length == 0 ? [] : [Line(JoinWrapped(read), block.Average(box => box.Score), Union(block), vertical: true)];
+        }
+
         if (read.Length == block.Count)
         {
             return [.. block.Select((box, index) => Line(read[index], box.Score, box))];
@@ -219,6 +240,18 @@ public sealed class PaddleOcrEngine : IDisposable
     private static string JoinWrapped(string[] lines) => lines.Aggregate((joined, next) =>
         joined[^1] > '\u2E7F' && next[0] > '\u2E7F' ? joined + next : joined + " " + next);
 
-    private static PaddleOcrLine Line(string text, double confidence, TextBox box) =>
-        new(text, confidence, box.X, box.Y, box.Width, box.Height, box.IsTall);
+    private static PaddleOcrLine Line(string text, double confidence, TextBox box, bool? vertical = null) =>
+        new(text, confidence, box.X, box.Y, box.Width, box.Height, vertical ?? box.IsTall);
+
+    private static TextBox Union(List<TextBox> boxes)
+    {
+        int left = boxes.Min(box => box.X);
+        int top = boxes.Min(box => box.Y);
+        return new TextBox(
+            left,
+            top,
+            boxes.Max(box => box.X + box.Width) - left,
+            boxes.Max(box => box.Y + box.Height) - top,
+            boxes.Average(box => box.Score));
+    }
 }
