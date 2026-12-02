@@ -114,15 +114,6 @@ jobs:
           Copy-Item packaging/portable-manifest.json artifacts/release/publish/
           $licenseRoot = 'artifacts/release/publish/licenses/native'
           New-Item -ItemType Directory -Force -Path $licenseRoot | Out-Null
-          Copy-Item artifacts/cmake/windows-x64/_deps/ctranslate2-src/LICENSE "$licenseRoot/CTranslate2-MIT.txt"
-          Copy-Item artifacts/cmake/windows-x64/_deps/ctranslate2-src/third_party/cpu_features/LICENSE "$licenseRoot/cpu_features-Apache-2.0.txt"
-          Copy-Item artifacts/cmake/windows-x64/_deps/ctranslate2-src/third_party/ruy/LICENSE "$licenseRoot/ruy-Apache-2.0.txt"
-          Copy-Item artifacts/cmake/windows-x64/_deps/ctranslate2-src/third_party/spdlog/LICENSE "$licenseRoot/spdlog-MIT.txt"
-          Copy-Item artifacts/cmake/windows-x64/_deps/sentencepiece-src/LICENSE "$licenseRoot/SentencePiece-Apache-2.0.txt"
-          Copy-Item artifacts/cmake/windows-x64/_deps/sentencepiece-src/third_party/absl/LICENSE "$licenseRoot/abseil-Apache-2.0.txt"
-          Copy-Item artifacts/cmake/windows-x64/_deps/sentencepiece-src/third_party/darts_clone/LICENSE "$licenseRoot/darts-clone-BSD-3-Clause.txt"
-          Copy-Item artifacts/cmake/windows-x64/_deps/sentencepiece-src/third_party/esaxx/LICENSE "$licenseRoot/esaxx-MIT.txt"
-          Copy-Item artifacts/cmake/windows-x64/_deps/sentencepiece-src/third_party/protobuf-lite/LICENSE "$licenseRoot/protobuf-lite-BSD-3-Clause.txt"
           Copy-Item artifacts/cmake/windows-x64/_deps/llama_cpp-src/LICENSE "$licenseRoot/llama.cpp-MIT.txt"
           Get-ChildItem -LiteralPath artifacts/release/publish -Recurse -Filter *.pdb |
             Remove-Item -Force

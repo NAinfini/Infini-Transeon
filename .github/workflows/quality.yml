@@ -30,7 +30,7 @@ jobs:
       - name: Native configure
         shell: pwsh
         # INFINI_ENABLE_LOCAL_MODEL_RUNTIME defaults to OFF, so without this flag the
-        # CTranslate2/SentencePiece runtime that build-release.yml ships would never be compiled by
+        # llama.cpp runtime that build-release.yml ships would never be compiled by
         # CI. Match the release configuration.
         run: cmake --preset windows-x64 -DINFINI_ENABLE_LOCAL_MODEL_RUNTIME=ON
       - name: Native Release tests

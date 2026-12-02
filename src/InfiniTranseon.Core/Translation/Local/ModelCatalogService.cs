@@ -170,24 +170,6 @@ public sealed class ModelCatalogService
                     $"Phrase table '{model.ModelId}' must use the worker-owned canonical path.");
             if (string.Equals(
                     model.Runtime,
-                    "ctranslate2-madlad-v1",
-                    StringComparison.Ordinal) &&
-                (model.Opset != 0 ||
-                    !new[]
-                    {
-                        "config.json",
-                        "model.bin",
-                        "shared_vocabulary.json",
-                        "spiece.model",
-                    }.All(required => model.Files.Any(file =>
-                        string.Equals(
-                            file.RelativePath,
-                            required,
-                            StringComparison.Ordinal)))))
-                throw new InvalidDataException(
-                    $"CTranslate2 model '{model.ModelId}' is missing a required data file.");
-            if (string.Equals(
-                    model.Runtime,
                     LocalModelRuntimeAvailability.LlamaHyMtRuntime,
                     StringComparison.Ordinal) &&
                 (model.Opset != 0 || model.Files.Count != 1 ||

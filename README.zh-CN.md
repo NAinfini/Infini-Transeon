@@ -91,10 +91,8 @@ ctest --test-dir artifacts/cmake/windows-x64 -C Release --output-on-failure
 
 ### 原生翻译依赖
 
-原生翻译库从固定版本的上游源码构建推理引擎：CTranslate2 和 SentencePiece 运行
-MADLAD-400，llama.cpp（标签 `b12410`，MIT 许可）运行 GGUF 模型（Hy-MT2）。引入
-llama.cpp 是因为 Hy-MT2 只以 GGUF 格式的解码器大模型发布，CTranslate2 无法加载；
-而且它的 ggml 后端在运行时加载：CPU 后端针对每一级 x64 指令集各构建一份，Vulkan
+原生翻译库从固定版本的上游源码构建推理引擎：llama.cpp（标签 `b12410`，MIT 许可）运行 GGUF 模型（Hy-MT2）。
+它的 ggml 后端在运行时加载：CPU 后端针对每一级 x64 指令集各构建一份，Vulkan
 后端只在显卡驱动提供 `vulkan-1.dll` 时加载，因此同一个安装包在有 NVIDIA、AMD 或
 Intel 显卡时使用显卡，否则使用 CPU。选择 Vulkan 而不是 CUDA，是为了让 GPU 后端
 留在安装包里（几十 MB，而 CUDA 运行库要几百 MB）。原生库在

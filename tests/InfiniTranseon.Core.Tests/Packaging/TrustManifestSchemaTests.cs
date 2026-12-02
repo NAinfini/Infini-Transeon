@@ -232,24 +232,13 @@ public sealed class TrustManifestSchemaTests
                 await File.ReadAllBytesAsync(
                     output,
                     TestContext.Current.CancellationToken));
-            ModelCatalogEntry model = Assert.Single(
-                catalog.Models,
-                entry => entry.ModelId == "madlad");
-
             Assert.Equal(17, catalog.CatalogSequence);
-            Assert.Equal("ctranslate2-madlad-v1", model.Runtime);
-            Assert.Equal(4, model.Files.Count);
             Assert.All(
                 catalog.Models.SelectMany(entry => entry.Files),
                 file => Assert.DoesNotContain(
                     Path.GetExtension(file.RelativePath),
                     new[] { ".dll", ".exe", ".ps1", ".py" },
                     StringComparer.OrdinalIgnoreCase));
-            Assert.Contains(model.Files, file =>
-                file.RelativePath == "model.bin" &&
-                file.ByteSize == 2_950_208_290L &&
-                file.Sha256 == "890ed3b7e4654dcf1b9e7f2ce6ce641447462e782881e81aac443568eb1ca702");
-
             // Hy-MT2 offers the fast/accurate choice as one GGUF file each, from Tencent's own repos.
             ModelCatalogEntry accurate = Assert.Single(
                 catalog.Models,

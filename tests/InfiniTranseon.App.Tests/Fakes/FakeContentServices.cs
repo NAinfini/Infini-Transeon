@@ -139,7 +139,7 @@ public sealed class FakeSettingsService : ISettingsService
             Id = "llm.openai",
             Credentials = [new("openai-api-key", "API key", true)],
         },
-        new("Local MADLAD-400 3B", "NMT · local", "Not installed", StatusSeverity.Neutral, "4.1 GB download · Apache-2.0")
+        new("Hy-MT2 1.8B Q8_0", "NMT · local", "Not installed", StatusSeverity.Neutral, "1.9 GB download · Apache-2.0")
         {
             IsSelectable = false,
             IsLocalModel = true,

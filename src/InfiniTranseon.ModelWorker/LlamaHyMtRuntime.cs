@@ -7,11 +7,13 @@ namespace InfiniTranseon.ModelWorker;
 /// <summary>
 /// Tencent Hy-MT2 translation models in GGUF form, run by llama.cpp. Each non-blank line of a
 /// request is one prompt in the model card's default translation template, and its answer is one
-/// line, so the reply lines up with the request exactly as the CTranslate2 runtime's does.
+/// line, so the reply lines up with the request line for line.
 /// </summary>
 public sealed partial class LlamaHyMtRuntime : ILocalModelRuntime
 {
     public const string RuntimeId = "llama-cpp-hy-mt-v1";
+    internal const string NativeLibraryName = "InfiniTranseon.ModelRuntime.Native";
+    private const int ErrorBufferBytes = 256;
     private const int MaximumOutputTokensPerLine = 1024;
     private readonly string _modelId;
     private readonly NativeRuntimeHandle _runtime;
@@ -49,16 +51,16 @@ public sealed partial class LlamaHyMtRuntime : ILocalModelRuntime
         string[] models = Directory.GetFiles(root, "*.gguf", SearchOption.TopDirectoryOnly);
         if (models.Length != 1)
             throw new InvalidDataException("The local model package must hold exactly one GGUF file.");
-        string model = CTranslate2MadladRuntime.ResolveDataFile(root, Path.GetFileName(models[0]));
+        string model = ResolveDataFile(root, Path.GetFileName(models[0]));
 
-        byte[] error = new byte[CTranslate2MadladRuntime.ErrorBufferBytes];
+        byte[] error = new byte[ErrorBufferBytes];
         int status = NativeMethods.Create(model, gpuLayers, out NativeRuntimeHandle runtime,
             out int usesGpu, error, (nuint)error.Length);
         if (status != 0 || runtime.IsInvalid)
         {
             runtime?.Dispose();
             throw new InvalidDataException(
-                $"The local model could not be loaded: {CTranslate2MadladRuntime.ReadUtf8(error)}");
+                $"The local model could not be loaded: {ReadUtf8(error)}");
         }
         _modelId = modelId;
         _runtime = runtime;
@@ -99,7 +101,7 @@ public sealed partial class LlamaHyMtRuntime : ILocalModelRuntime
         string[] lines = text.Split('\n');
         var translated = new string[lines.Length];
         byte[] output = new byte[checked(maximumOutputCharacters * 4 + 1)];
-        byte[] error = new byte[CTranslate2MadladRuntime.ErrorBufferBytes];
+        byte[] error = new byte[ErrorBufferBytes];
         for (int index = 0; index < lines.Length; index++)
         {
             string line = lines[index].TrimEnd('\r');
@@ -147,6 +149,29 @@ public sealed partial class LlamaHyMtRuntime : ILocalModelRuntime
 
     public void Dispose() => _runtime.Dispose();
 
+    private static string ResolveDataFile(string root, string relativePath)
+    {
+        string prefix = root.TrimEnd(Path.DirectorySeparatorChar) +
+            Path.DirectorySeparatorChar;
+        string path = Path.GetFullPath(Path.Combine(prefix, relativePath));
+        var file = new FileInfo(path);
+        if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            !file.Exists ||
+            file.Length < 1 ||
+            (file.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException(
+                $"The local model data file '{relativePath}' is invalid.");
+        return path;
+    }
+
+    private static string ReadUtf8(byte[] buffer)
+    {
+        int length = Array.IndexOf(buffer, (byte)0);
+        if (length < 0)
+            length = buffer.Length;
+        return Encoding.UTF8.GetString(buffer, 0, length);
+    }
+
     private sealed class NativeRuntimeHandle : SafeHandleZeroOrMinusOneIsInvalid
     {
         public NativeRuntimeHandle() : base(ownsHandle: true)
@@ -163,7 +188,7 @@ public sealed partial class LlamaHyMtRuntime : ILocalModelRuntime
     private static partial class NativeMethods
     {
         [LibraryImport(
-            CTranslate2MadladRuntime.NativeLibraryName,
+            NativeLibraryName,
             EntryPoint = "infini_llama_runtime_create",
             StringMarshalling = StringMarshalling.Utf8)]
         [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
@@ -176,7 +201,7 @@ public sealed partial class LlamaHyMtRuntime : ILocalModelRuntime
             nuint errorCapacity);
 
         [LibraryImport(
-            CTranslate2MadladRuntime.NativeLibraryName,
+            NativeLibraryName,
             EntryPoint = "infini_llama_runtime_generate",
             StringMarshalling = StringMarshalling.Utf8)]
         [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
@@ -191,13 +216,13 @@ public sealed partial class LlamaHyMtRuntime : ILocalModelRuntime
             nuint errorCapacity);
 
         [LibraryImport(
-            CTranslate2MadladRuntime.NativeLibraryName,
+            NativeLibraryName,
             EntryPoint = "infini_llama_runtime_chat_template")]
         [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
         internal static partial IntPtr ChatTemplate(NativeRuntimeHandle runtime);
 
         [LibraryImport(
-            CTranslate2MadladRuntime.NativeLibraryName,
+            NativeLibraryName,
             EntryPoint = "infini_llama_runtime_destroy")]
         [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
         internal static partial void Destroy(IntPtr runtime);

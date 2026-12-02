@@ -5,13 +5,12 @@ namespace InfiniTranseon.Core.Translation.Local;
 public static class LocalModelRuntimeAvailability
 {
     public const string PhraseTableRuntime = "phrase-table-v1";
-    public const string CTranslate2MadladRuntime = "ctranslate2-madlad-v1";
     public const string LlamaHyMtRuntime = "llama-cpp-hy-mt-v1";
     public const string PpOcrOnnxRuntime = "ppocr-onnx-v4";
     public const string WorkerExecutableName = "InfiniTranseon.ModelWorker.exe";
     public const string NativeLibraryName = "InfiniTranseon.ModelRuntime.Native.dll";
     public const string OnnxRuntimeLibraryName = "onnxruntime.dll";
-    private const uint NativeAbiVersion = 1;
+    private const uint NativeAbiVersion = 2;
 
     public static bool IsReady(ModelCatalogEntry model, string applicationDirectory)
     {
@@ -28,7 +27,7 @@ public static class LocalModelRuntimeAvailability
         return model.Runtime switch
         {
             PhraseTableRuntime => true,
-            CTranslate2MadladRuntime or LlamaHyMtRuntime => HasCompatibleNativeLibrary(root),
+            LlamaHyMtRuntime => HasCompatibleNativeLibrary(root),
             _ => false,
         };
     }

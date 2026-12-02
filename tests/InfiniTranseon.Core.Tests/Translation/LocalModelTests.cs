@@ -1,4 +1,4 @@
-﻿using System.IO.Pipes;
+using System.IO.Pipes;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.Versioning;
@@ -359,9 +359,9 @@ public sealed class LocalModelTests
         using var temp = new TempDirectory();
         Uri origin = new("https://models.example.test/releases/");
         var file = new ModelCatalogFile(
-            "madlad/model.bin", payload.Length, Convert.ToHexString(SHA256.HashData(payload)));
+            "example/model.bin", payload.Length, Convert.ToHexString(SHA256.HashData(payload)));
         var model = new ModelCatalogEntry(
-            "madlad-3b-int8", "1", "Apache-2.0", "undecided", 1,
+            "example-model", "1", "Apache-2.0", "undecided", 1,
             ["win-x64"], [origin], [file]);
         var service = new ModelDownloadService(() =>
         {
@@ -688,10 +688,10 @@ public sealed class LocalModelTests
         using var temp = new TempDirectory();
         Uri origin = new("https://models.example.test/releases/");
         var model = new ModelCatalogEntry(
-            "madlad-3b-int8",
+            "example-model",
             "1.0.0",
             "Apache-2.0",
-            "ctranslate2-v1",
+            "example-runtime-v1",
             0,
             ["win-x64"],
             [origin],
@@ -943,7 +943,7 @@ public sealed class LocalModelTests
         await using var manager = new LocalWorkerSessionManager(
             _ => ValueTask.FromResult<ILocalWorkerSession>(session),
             new LocalWorkerSessionManagerOptions(TimeSpan.FromMinutes(1), PinWarm: false));
-        var provider = new LocalTranslationProvider("local.madlad", "madlad-3b-int8", manager);
+        var provider = new LocalTranslationProvider("local.example", "example-model", manager);
 
         IReadOnlyList<ProviderWireEvent> events = await CollectAsync(provider.StreamAsync(
             Request(strictOffline: true), CancellationToken.None));

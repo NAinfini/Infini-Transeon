@@ -55,7 +55,8 @@ test('missing local models download and start from step 3', async ({ page }) => 
   // Japanese has no Windows recognizer on the mock PC, so local OCR is PP-OCR and needs a download.
   await page.getByLabel('Game language').selectOption('ja');
   await expect(page.getByText(/PP-OCR — a .* download from huggingface\.co/)).toBeVisible();
-  await page.getByRole('button', { name: /^MADLAD-400 3B/ }).click();
+  // The fast local translator is preselected when nothing is set up yet.
+  await expect(page.getByRole('button', { name: /^Hy-MT2 1\.8B/ })).toHaveAttribute('aria-pressed', 'true');
 
   const start = page.getByRole('button', { name: /^Download and start \(/ });
   await expect(start).toBeEnabled();

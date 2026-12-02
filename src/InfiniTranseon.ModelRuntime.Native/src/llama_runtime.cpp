@@ -119,6 +119,10 @@ bool open_model(llama_runtime& runtime, const char* path, int32_t gpu_layers) {
 
 }  // namespace
 
+uint32_t INFINI_MODEL_CALL infini_model_runtime_abi_version(void) {
+    return 2;
+}
+
 int32_t INFINI_MODEL_CALL infini_llama_runtime_create(
     const char* model_path_utf8,
     int32_t gpu_layers,

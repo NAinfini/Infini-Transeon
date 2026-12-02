@@ -625,10 +625,10 @@ public sealed class RealServiceIntegrationTests
                 new FakeRuntimeControlService(),
                 new RuntimeCapabilitiesService(),
                 new ProviderListStub(
-                    new ProviderRow("Local MADLAD-400 3B INT8", "NMT · local", "Ready",
+                    new ProviderRow("Hy-MT2 1.8B Q8_0", "NMT · local", "Ready",
                         StatusSeverity.Success, "installed")
                     {
-                        Id = "translation.local.madlad",
+                        Id = "translation.local.hy-mt2-1.8b",
                         IsSelectable = installed,
                         IsLocalModel = true,
                     }));
@@ -637,7 +637,7 @@ public sealed class RealServiceIntegrationTests
             WorkbenchChannelDraft channel = loaded.Targets[0].Regions[0].Channels[0];
             WorkbenchProfileDraft changed = Retarget(
                 loaded,
-                channel with { ProviderId = "translation.local.madlad" });
+                channel with { ProviderId = "translation.local.hy-mt2-1.8b" });
 
             if (installed)
             {
@@ -645,7 +645,7 @@ public sealed class RealServiceIntegrationTests
                 ProfileDocument saved = Assert.IsType<ProfileDocument>(
                     await repository.LoadAsync(original.ProfileId, ct));
                 Assert.Equal(
-                    "translation.local.madlad",
+                    "translation.local.hy-mt2-1.8b",
                     saved.Targets[0].Regions[0].TranslationChannels[0].InitialProviderId);
             }
             else

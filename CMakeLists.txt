@@ -15,7 +15,7 @@ endif()
 option(INFINI_ENABLE_ADDRESS_SANITIZER "Enable AddressSanitizer for native test builds" OFF)
 option(
     INFINI_ENABLE_LOCAL_MODEL_RUNTIME
-    "Build the optional CTranslate2/SentencePiece local translation runtime"
+    "Build the optional llama.cpp local translation runtime"
     OFF
 )
 if(INFINI_ENABLE_ADDRESS_SANITIZER)

@@ -107,9 +107,7 @@ The local translation runtime also needs the
 ### Native translation dependencies
 
 The native translation library builds its engines from pinned upstream sources:
-CTranslate2 and SentencePiece run MADLAD-400, and llama.cpp (tag `b12410`, MIT)
-runs the GGUF models (Hy-MT2). llama.cpp is there because Hy-MT2 ships only as
-a decoder LLM in GGUF form, which CTranslate2 does not load, and because its
+llama.cpp (tag `b12410`, MIT) runs the GGUF models (Hy-MT2). Its
 ggml backends load at run time: the CPU backend is built for every x64
 instruction-set level, and the Vulkan backend loads only where a GPU driver
 provides `vulkan-1.dll`, so one installer uses an NVIDIA, AMD or Intel GPU when

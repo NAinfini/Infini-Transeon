@@ -16,7 +16,7 @@ jobs:
       - name: Native AddressSanitizer tests
         shell: pwsh
         # Left at the default INFINI_ENABLE_LOCAL_MODEL_RUNTIME=OFF: instrumenting vendored
-        # CTranslate2 costs far more than it finds, and this repository's code is the target.
+        # llama.cpp costs far more than it finds, and this repository's code is the target.
         run: |
           cmake --preset windows-x64-asan
           cmake --build --preset windows-x64-asan

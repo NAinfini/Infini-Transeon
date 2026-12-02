@@ -534,9 +534,17 @@ function StepStart(props: {
         const { list, catalog } = await loadLocal();
         const translators = readyFirst(list.filter((p) => p.translation));
         const ready = translators.find((p) => p.ready);
-        const installable = (p: Provider) =>
-          catalog.models.some((m) => m.modelId === p.modelId && m.version === p.modelVersion && m.canInstall);
-        setProviderId(ready?.id ?? translators.find((p) => p.selectable || installable(p))?.id ?? null);
+        const installable = (p: Provider, tier?: LocalModel['tier']) =>
+          catalog.models.some(
+            (m) => m.modelId === p.modelId && m.version === p.modelVersion && m.canInstall && (tier === undefined || m.tier === tier),
+          );
+        // Out of the box the fast local translator (Hy-MT2 1.8B) needs no key, only a download.
+        setProviderId(
+          ready?.id ??
+            translators.find((p) => installable(p, 'fast'))?.id ??
+            translators.find((p) => p.selectable || installable(p))?.id ??
+            null,
+        );
         setChoosing(!ready);
       } catch (e) {
         setError(errorCode(e));

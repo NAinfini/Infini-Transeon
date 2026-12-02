@@ -26,26 +26,6 @@ enum infini_model_status {
 
 INFINI_MODEL_API uint32_t INFINI_MODEL_CALL infini_model_runtime_abi_version(void);
 
-INFINI_MODEL_API int32_t INFINI_MODEL_CALL infini_model_runtime_create(
-    const char* model_directory_utf8,
-    const char* sentencepiece_model_utf8,
-    void** runtime,
-    char* error_utf8,
-    size_t error_capacity);
-
-INFINI_MODEL_API int32_t INFINI_MODEL_CALL infini_model_runtime_translate(
-    void* runtime,
-    const char* target_token_utf8,
-    const char* source_text_utf8,
-    size_t maximum_output_characters,
-    char* output_utf8,
-    size_t output_capacity,
-    size_t* output_bytes,
-    char* error_utf8,
-    size_t error_capacity);
-
-INFINI_MODEL_API void INFINI_MODEL_CALL infini_model_runtime_destroy(void* runtime);
-
 /* GGUF models on llama.cpp. gpu_layers < 0 offloads every layer to the best GPU backend that
  * loaded (none loads without a GPU driver), 0 keeps the model on the CPU. A model that does not
  * fit the GPU is loaded on the CPU instead; uses_gpu reports where it ended up. */
