@@ -188,6 +188,7 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
     /// </summary>
     private void OnLocalModels(LocalModelReport report)
     {
+        // While the models load, OCR reads on the CPU: the page says so until the ready report.
         _localModelsOnCpu = report.Ready is not { UsesGpu: true };
         var arguments = new Dictionary<string, StatusArgument>(StringComparer.Ordinal);
         if (report.Ready is { } ready)

@@ -41,7 +41,7 @@ public sealed class LocalWorkerLease : IDisposable
         Sessions = sessions;
         HostsVision = hostsVision;
         _usage = usage;
-        _warm = WarmAsync(sessions, onReport);
+        _warm = WarmAsync(sessions, hostsVision, onReport);
     }
 
     /// <summary>The translation provider this worker serves; null for an OCR-only worker.</summary>
@@ -59,7 +59,10 @@ public sealed class LocalWorkerLease : IDisposable
     /// A failure is not reported here because nothing has been read yet: the first request repeats
     /// the same launch and surfaces the real error code through the provider or the OCR reader.
     /// </summary>
-    private static async Task WarmAsync(LocalWorkerSessionManager sessions, Action<LocalModelReport>? onReport)
+    private static async Task WarmAsync(
+        LocalWorkerSessionManager sessions,
+        bool hostsVision,
+        Action<LocalModelReport>? onReport)
     {
         try
         {
@@ -69,6 +72,10 @@ public sealed class LocalWorkerLease : IDisposable
         }
         catch (Exception)
         {
+            // Local OCR waits for this worker's ready report, so a worker that never starts would
+            // leave it on the CPU recognizer without a word; say so once.
+            if (hostsVision)
+                onReport?.Invoke(new LocalModelReport(null, PaddleOcrUnavailableException.VisionWorkerFailedCode));
         }
     }
 
@@ -404,7 +411,8 @@ public static class EngineRuntimeComposition
                             () => OcrRuntimeBackendResolver.LocalTier(ocrBackend),
                             modelSet => AcquirePaddleOcrUsage(localModels, modelSet),
                             local.VisionWorker is { } worker ? VisionReader(worker) : null,
-                            code => onLocalModels?.Invoke(new LocalModelReport(null, code))),
+                            code => onLocalModels?.Invoke(new LocalModelReport(null, code)),
+                            local.VisionWorker is { } loading ? () => loading.Ready is not null : null),
                 });
             return EngineRuntimeService.CreateForLaunch(
                 EngineHostLocator.Locate(),

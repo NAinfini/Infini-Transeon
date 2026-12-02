@@ -26,6 +26,7 @@ public sealed class PaddleOcrUnavailableException(string errorCode, string messa
     public const string VisionNoGpuCode = "ocr.vision.noGpu";
     public const string VisionNotHostedCode = "ocr.vision.notHosted";
     public const string VisionWorkerFailedCode = "ocr.vision.workerFailed";
+    public const string VisionLoadingCode = "ocr.vision.loading";
 
     public string ErrorCode { get; } = errorCode;
 }
@@ -38,6 +39,9 @@ public sealed class PaddleOcrUnavailableException(string errorCode, string messa
 /// The accurate tier reads through <c>vision</c>, the PaddleOCR-VL model in the model worker. When
 /// that is not possible (no vision reader here, no usable GPU, the worker failed) it reads with the
 /// PP-OCRv6 recognizer from then on and reports the reason once through <c>visionFallback</c>.
+/// While <c>visionReady</c> says the worker is still loading and warming up its models, which takes
+/// tens of seconds, each crop is read with the CPU recognizer instead of waiting: a recognition the
+/// engine waits that long for backs up its event queue.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
@@ -49,6 +53,8 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
     private readonly Func<PaddleOcrModelSet, IDisposable>? _acquireModelLease;
     private readonly VisionBlockReader? _vision;
     private readonly Action<string>? _visionFallback;
+    private readonly Func<bool>? _visionReady;
+    private int _loadingReported;
     private readonly Dictionary<string, LoadedEngine> _engines = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _gate = new(1, 1);
     private int _visionUnavailable;
@@ -59,13 +65,15 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
         Func<PaddleOcrTier> tier,
         Func<PaddleOcrModelSet, IDisposable>? acquireModelLease = null,
         VisionBlockReader? vision = null,
-        Action<string>? visionFallback = null)
+        Action<string>? visionFallback = null,
+        Func<bool>? visionReady = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         _tier = tier ?? throw new ArgumentNullException(nameof(tier));
         _acquireModelLease = acquireModelLease;
         _vision = vision;
         _visionFallback = visionFallback;
+        _visionReady = visionReady;
     }
 
     public void Dispose()
@@ -112,7 +120,15 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
         {
             vision = _vision;
             if (vision is null)
+            {
                 FallBackToRecognizer(PaddleOcrUnavailableException.VisionNotHostedCode);
+            }
+            else if (_visionReady?.Invoke() == false)
+            {
+                vision = null;
+                if (Interlocked.Exchange(ref _loadingReported, 1) == 0)
+                    _visionFallback?.Invoke(PaddleOcrUnavailableException.VisionLoadingCode);
+            }
         }
 
         long start = Stopwatch.GetTimestamp();
