@@ -91,6 +91,7 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
     private readonly HashSet<TargetInstanceId> _closedTargets = [];
     private bool _isPaused;
     private bool _isOverlayVisible = true;
+    private volatile bool _localModelsOnCpu;
 
     public RealRuntimeControlService(
         ProfileRepository profiles,
@@ -174,7 +175,48 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
                 OcrRuntimeBackendResolver.ToPreference(settings.OcrBackend),
                 settings.EffectiveProviderModels,
                 settings.EffectiveProviderReasoningEfforts,
-                _customRestAdapters?.LoadOpenAiCompatible()));
+                _customRestAdapters?.LoadOpenAiCompatible(),
+                OnLocalModels));
+    }
+
+    public bool LocalModelsOnCpu => _engine is not null && _localModelsOnCpu;
+
+    /// <summary>
+    /// Records where the local models run, once per worker launch and once per OCR fallback, and
+    /// tells the page when they run on the CPU. The device description is reduced to a log-safe
+    /// token: it names hardware, never user content.
+    /// </summary>
+    private void OnLocalModels(LocalModelReport report)
+    {
+        _localModelsOnCpu = report.Ready is not { UsesGpu: true };
+        var arguments = new Dictionary<string, StatusArgument>(StringComparer.Ordinal);
+        if (report.Ready is { } ready)
+        {
+            arguments["gpu"] = ready.UsesGpu;
+            arguments["device"] = StatusArgument.Id(LogToken(ready.Device));
+            arguments["gpuMemoryUsedMiB"] = ready.GpuMemoryUsedBytes / (1024 * 1024);
+            arguments["visionOcrLoaded"] = ready.RecognizerLoaded;
+            arguments["warmUpMilliseconds"] = ready.WarmUpMilliseconds;
+        }
+        else
+        {
+            arguments["reason"] = StatusArgument.Id(report.VisionFallbackCode);
+        }
+        _statusLog?.Record(new StatusEvent(
+            DateTimeOffset.UtcNow,
+            "app.model",
+            report.Ready is null ? "localModels.visionFallback" : "localModels.ready",
+            "status.app.model",
+            _localModelsOnCpu ? StatusEventSeverity.Warning : StatusEventSeverity.Information,
+            arguments));
+        TargetsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private static string LogToken(string text)
+    {
+        string token = new([.. text.Select(character =>
+            char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or ':' or '/' ? character : '_')]);
+        return token.Length == 0 ? "unknown" : token[..Math.Min(token.Length, 128)];
     }
 
     public EngineRuntimeStatus Status =>
@@ -288,6 +330,7 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
             IRuntimeTranslationRecordSink? historySink =
                 CreateHistorySink(profile, applicationSettings);
 
+            _localModelsOnCpu = false;
             IEngineRuntime engine = _engineFactory(
                 profile,
                 binding,

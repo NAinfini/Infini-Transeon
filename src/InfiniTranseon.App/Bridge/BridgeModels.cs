@@ -265,7 +265,8 @@ public sealed record RuntimeStateDto(
     string? ProfileId,
     string? ProfileName,
     string? ErrorCode,
-    bool TargetClosed);
+    bool TargetClosed,
+    bool LocalModelsOnCpu);
 
 public sealed record PausedParams(bool Paused);
 

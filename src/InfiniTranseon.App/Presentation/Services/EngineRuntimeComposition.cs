@@ -13,44 +13,59 @@ using InfiniTranseon.Core.Translation.Rest;
 namespace InfiniTranseon.App.Presentation.Services;
 
 /// <summary>
-/// A locally installed model, wired as a translation provider and held open. The worker process and
-/// the usage lease live exactly as long as the caller keeps this: dropping it lets the model be
-/// updated or removed again.
+/// What the local model worker reported once its models loaded, or why local OCR stopped reading
+/// with the vision model; exactly one of the two is set.
 /// </summary>
-public sealed class LocalTranslationProviderLease : IDisposable
+public sealed record LocalModelReport(LocalWorkerReady? Ready, string? VisionFallbackCode);
+
+/// <summary>
+/// Locally installed models held open in one worker process: a translator wired as a provider, the
+/// vision OCR model, or both on one GPU context. The worker process and the usage leases live exactly
+/// as long as the caller keeps this: dropping it lets the models be updated or removed again.
+/// </summary>
+public sealed class LocalWorkerLease : IDisposable
 {
-    private readonly LocalWorkerSessionManager _sessions;
     private readonly IDisposable _usage;
     private readonly Task _warm;
 
-    public LocalTranslationProviderLease(
-        ProviderRegistration registration,
+    public LocalWorkerLease(
+        ProviderRegistration? registration,
         LocalWorkerSessionManager sessions,
-        IDisposable usage)
+        IDisposable usage,
+        bool hostsVision,
+        Action<LocalModelReport>? onReport = null)
     {
-        ArgumentNullException.ThrowIfNull(registration);
         ArgumentNullException.ThrowIfNull(sessions);
         ArgumentNullException.ThrowIfNull(usage);
         Registration = registration;
-        _sessions = sessions;
+        Sessions = sessions;
+        HostsVision = hostsVision;
         _usage = usage;
-        _warm = WarmAsync(sessions);
+        _warm = WarmAsync(sessions, onReport);
     }
 
-    public ProviderRegistration Registration { get; }
+    /// <summary>The translation provider this worker serves; null for an OCR-only worker.</summary>
+    public ProviderRegistration? Registration { get; }
+
+    public LocalWorkerSessionManager Sessions { get; }
+
+    /// <summary>Whether the vision OCR model was asked of this worker.</summary>
+    public bool HostsVision { get; }
 
     /// <summary>
-    /// This lease exists because something is about to translate with the model, so the worker is
-    /// launched either way; starting it here moves the multi-gigabyte model read off the first
-    /// translation instead of leaving the first line of a session seconds behind every later one.
-    /// A failure is not reported here because nothing has been translated yet: the first
-    /// translation repeats the same launch and surfaces the real error code through the provider.
+    /// This lease exists because something is about to use the models, so the worker is launched
+    /// either way; starting it here moves the multi-gigabyte model read and the GPU warm-up off the
+    /// first line instead of leaving the first line of a session seconds behind every later one.
+    /// A failure is not reported here because nothing has been read yet: the first request repeats
+    /// the same launch and surfaces the real error code through the provider or the OCR reader.
     /// </summary>
-    private static async Task WarmAsync(LocalWorkerSessionManager sessions)
+    private static async Task WarmAsync(LocalWorkerSessionManager sessions, Action<LocalModelReport>? onReport)
     {
         try
         {
             await sessions.WarmAsync(CancellationToken.None).ConfigureAwait(false);
+            if (sessions.Ready is { } ready)
+                onReport?.Invoke(new LocalModelReport(ready, null));
         }
         catch (Exception)
         {
@@ -62,7 +77,7 @@ public sealed class LocalTranslationProviderLease : IDisposable
         try
         {
             _warm.GetAwaiter().GetResult();
-            _sessions.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            Sessions.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
         finally
         {
@@ -322,16 +337,22 @@ public static class EngineRuntimeComposition
         OcrBackendPreference ocrBackend = OcrBackendPreference.Automatic,
         IReadOnlyDictionary<string, string>? providerModels = null,
         IReadOnlyDictionary<string, ModelReasoningEffort>? providerReasoningEfforts = null,
-        IReadOnlyList<CustomOpenAiCompatibleDefinition>? customOpenAiProviders = null)
+        IReadOnlyList<CustomOpenAiCompatibleDefinition>? customOpenAiProviders = null,
+        Action<LocalModelReport>? onLocalModels = null)
     {
         ArgumentNullException.ThrowIfNull(binding);
         ArgumentNullException.ThrowIfNull(credentials);
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
-        LocalProviderResources local = CreateLocalProviders(binding, localModels, appData);
-        bool strictOffline = binding.Profile.StrictOffline;
         var paddleCatalog = appData is null
             ? null
             : new ManagedPaddleOcrModelCatalog(appData.ModelDirectory);
+        // The accurate OCR tier reads with the vision model, which loads into the same worker as the
+        // local translator so the two share one GPU context.
+        string? vision = OcrRuntimeBackendResolver.LocalTier(ocrBackend) == PaddleOcrTier.Accurate
+            ? paddleCatalog?.FindVisionPackage()
+            : null;
+        LocalProviderResources local = CreateLocalProviders(binding, localModels, appData, vision, onLocalModels);
+        bool strictOffline = binding.Profile.StrictOffline;
         var ocrAvailability = new WindowsOcrLanguageAvailability(
             installedModelLanguages: () => paddleCatalog?.InstalledLanguageTags ?? []);
         OnlineProviderService? providers = null;
@@ -381,7 +402,9 @@ public static class EngineRuntimeComposition
                         : () => new PaddleOcrProbe(
                             new ManagedPaddleOcrModelCatalog(appData!.ModelDirectory),
                             () => OcrRuntimeBackendResolver.LocalTier(ocrBackend),
-                            modelSet => AcquirePaddleOcrUsage(localModels, modelSet)),
+                            modelSet => AcquirePaddleOcrUsage(localModels, modelSet),
+                            local.VisionWorker is { } worker ? VisionReader(worker) : null,
+                            code => onLocalModels?.Invoke(new LocalModelReport(null, code))),
                 });
             return EngineRuntimeService.CreateForLaunch(
                 EngineHostLocator.Locate(),
@@ -435,6 +458,37 @@ public static class EngineRuntimeComposition
         }
     }
 
+    /// <summary>
+    /// Reads OCR blocks through the worker's vision model. A worker without one (no usable GPU)
+    /// answers <c>local.ocrNotLoaded</c>, which is the CPU fallback; any other failure is reported as
+    /// an unavailable runtime, which the OCR reader also answers by falling back, once and logged.
+    /// </summary>
+    private static VisionBlockReader VisionReader(LocalWorkerSessionManager sessions) =>
+        async (width, height, rgb, maximumOutputCharacters, cancellationToken) =>
+        {
+            LocalTranslationOutcome outcome;
+            try
+            {
+                outcome = await sessions.RecognizeAsync(
+                    width, height, rgb, maximumOutputCharacters, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException ||
+                !cancellationToken.IsCancellationRequested)
+            {
+                throw new PaddleOcrUnavailableException(
+                    PaddleOcrUnavailableException.RuntimeUnavailableCode, exception.Message);
+            }
+
+            return outcome switch
+            {
+                { Success: true } => outcome.Text ?? string.Empty,
+                { ErrorCode: "local.ocrNotLoaded" } => null,
+                _ => throw new PaddleOcrUnavailableException(
+                    PaddleOcrUnavailableException.RuntimeUnavailableCode,
+                    $"The model worker could not read the block: {outcome.ErrorCode}."),
+            };
+        };
+
     private sealed class OwnedModelLeases(IReadOnlyList<IDisposable> leases) : IDisposable
     {
         public void Dispose()
@@ -476,23 +530,26 @@ public static class EngineRuntimeComposition
     private static LocalProviderResources CreateLocalProviders(
         RuntimeProfileBinding binding,
         LocalModelManagementService? localModels,
-        AppDataOptions? appData)
+        AppDataOptions? appData,
+        string? visionPackage,
+        Action<LocalModelReport>? onReport)
     {
         if (localModels is null || appData is null)
             return new LocalProviderResources();
 
         HashSet<string> referenced = ReferencedLocalProviderIds(binding.Profile);
-        if (referenced.Count == 0)
-            return new LocalProviderResources();
-
         var resources = new LocalProviderResources();
         try
         {
-            foreach (string providerId in referenced)
+            foreach (string providerId in referenced.Order(StringComparer.Ordinal))
             {
-                if (CreateLocalTranslationProvider(providerId, localModels, appData) is { } lease)
+                // The first local translator also hosts the vision OCR model.
+                string? vision = resources.VisionWorker is null ? visionPackage : null;
+                if (CreateLocalTranslationProvider(providerId, localModels, appData, vision, onReport) is { } lease)
                     resources.Add(lease);
             }
+            if (visionPackage is not null && resources.VisionWorker is null)
+                resources.Add(CreateLocalWorker(null, visionPackage, localModels, appData, onReport));
             return resources;
         }
         catch
@@ -508,12 +565,15 @@ public static class EngineRuntimeComposition
     /// lease that keeps the package from being removed underneath it.
     ///
     /// Both the running engine and the wizard's translation test resolve local translators here, so
-    /// a model the provider list offers is a model both of them can actually run.
+    /// a model the provider list offers is a model both of them can actually run. With
+    /// <paramref name="visionPackage"/>, the same worker also hosts the vision OCR model.
     /// </summary>
-    public static LocalTranslationProviderLease? CreateLocalTranslationProvider(
+    public static LocalWorkerLease? CreateLocalTranslationProvider(
         string providerId,
         LocalModelManagementService localModels,
-        AppDataOptions appData)
+        AppDataOptions appData,
+        string? visionPackage = null,
+        Action<LocalModelReport>? onReport = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
         ArgumentNullException.ThrowIfNull(localModels);
@@ -525,28 +585,46 @@ public static class EngineRuntimeComposition
                 LocalTranslationProviderId(package.ModelId),
                 providerId,
                 StringComparison.Ordinal));
-        if (model is null)
-            return null;
+        return model is null
+            ? null
+            : CreateLocalWorker((providerId, model), visionPackage, localModels, appData, onReport);
+    }
 
+    private static LocalWorkerLease CreateLocalWorker(
+        (string ProviderId, LocalModelPackageView Package)? translator,
+        string? visionPackage,
+        LocalModelManagementService localModels,
+        AppDataOptions appData,
+        Action<LocalModelReport>? onReport)
+    {
+        // The vision package directory is packages/{modelId}/{version}.
+        (string ModelId, string Version)? vision = visionPackage is null
+            ? null
+            : (Path.GetFileName(Path.GetDirectoryName(visionPackage)!), Path.GetFileName(visionPackage));
         string scratch = Path.Combine(
             appData.ModelDirectory,
             ".worker-scratch",
-            $"{model.ModelId}-{model.Version}");
+            string.Join('+', new[]
+            {
+                translator is { } t ? $"{t.Package.ModelId}-{t.Package.Version}" : null,
+                vision is { } v ? $"{v.ModelId}-{v.Version}" : null,
+            }.OfType<string>()));
         var sandbox = new LocalWorkerSandboxOptions(
             Path.Combine(
                 InstallDirectory.Path,
                 LocalModelRuntimeAvailability.WorkerExecutableName),
             WorkerAssemblyPath: null,
-            model.PackageDirectory,
+            translator?.Package.PackageDirectory ?? string.Empty,
             scratch,
             LocalWorkerProtocol.DefaultMaximumCommittedBytes,
-            HandshakeTimeout);
-        // Pinned rather than idle-retired: the model this worker holds is a multi-gigabyte file, and
-        // reloading it costs seconds that land inside a single translation attempt's timeout. A
-        // player who reads one line, plays for a minute and reads the next would pay that reload
-        // every time. The lease below is what bounds the worker's life instead — it is disposed with
-        // the runtime session that resolved this provider, so the memory is released when the user
-        // stops translating rather than between two sentences.
+            HandshakeTimeout,
+            OcrModelDirectory: visionPackage ?? string.Empty);
+        // Pinned rather than idle-retired: the models this worker holds are multi-gigabyte files, and
+        // reloading them costs seconds that land inside a single attempt's timeout. A player who
+        // reads one line, plays for a minute and reads the next would pay that reload every time.
+        // The lease below is what bounds the worker's life instead — it is disposed with the runtime
+        // session that resolved it, so the memory is released when the user stops translating
+        // rather than between two sentences.
         var sessions = new LocalWorkerSessionManager(
             async cancellationToken => await LocalWorkerSandboxLauncher.LaunchAsync(
                 sandbox,
@@ -554,17 +632,27 @@ public static class EngineRuntimeComposition
             new LocalWorkerSessionManagerOptions(
                 IdleTimeout: TimeSpan.FromSeconds(30),
                 PinWarm: true));
+        var usages = new List<IDisposable>(2);
         try
         {
-            return new LocalTranslationProviderLease(
-                new ProviderRegistration(
-                    new LocalTranslationProvider(providerId, model.ModelId, sessions).Descriptor,
-                    () => new LocalTranslationProvider(providerId, model.ModelId, sessions)),
+            if (translator is { } translation)
+                usages.Add(localModels.AcquireUsage(translation.Package.ModelId, translation.Package.Version));
+            if (vision is { } visionModel)
+                usages.Add(localModels.AcquireUsage(visionModel.ModelId, visionModel.Version));
+            return new LocalWorkerLease(
+                translator is { } provider
+                    ? new ProviderRegistration(
+                        new LocalTranslationProvider(provider.ProviderId, provider.Package.ModelId, sessions).Descriptor,
+                        () => new LocalTranslationProvider(provider.ProviderId, provider.Package.ModelId, sessions))
+                    : null,
                 sessions,
-                localModels.AcquireUsage(model.ModelId, model.Version));
+                new OwnedModelLeases(usages),
+                hostsVision: vision is not null,
+                onReport);
         }
         catch
         {
+            foreach (IDisposable usage in usages) usage.Dispose();
             sessions.DisposeAsync().AsTask().GetAwaiter().GetResult();
             throw;
         }
@@ -583,19 +671,25 @@ public static class EngineRuntimeComposition
 
     private sealed class LocalProviderResources : IDisposable
     {
-        private readonly List<LocalTranslationProviderLease> _leases = [];
+        private readonly List<LocalWorkerLease> _leases = [];
 
         public List<ProviderRegistration> Registrations { get; } = [];
 
-        public void Add(LocalTranslationProviderLease lease)
+        /// <summary>The worker that hosts the vision OCR model, when one does.</summary>
+        public LocalWorkerSessionManager? VisionWorker { get; private set; }
+
+        public void Add(LocalWorkerLease lease)
         {
-            Registrations.Add(lease.Registration);
+            if (lease.Registration is { } registration)
+                Registrations.Add(registration);
+            if (lease.HostsVision)
+                VisionWorker = lease.Sessions;
             _leases.Add(lease);
         }
 
         public void Dispose()
         {
-            foreach (LocalTranslationProviderLease lease in _leases)
+            foreach (LocalWorkerLease lease in _leases)
                 lease.Dispose();
         }
     }

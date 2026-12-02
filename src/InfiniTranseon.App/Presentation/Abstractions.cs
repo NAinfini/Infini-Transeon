@@ -207,6 +207,10 @@ public interface IRuntimeControlService
     // is captured until the user stops and starts the profile again.
     bool IsTargetClosed => false;
 
+    // True once a local model worker reported that its models run on the CPU, or local OCR fell
+    // back from the GPU vision model to the CPU recognizer.
+    bool LocalModelsOnCpu => false;
+
     event EventHandler<EngineRuntimeStatusChange>? StatusChanged;
 
     // Raised whenever the running capture-target set or its user-visible control state changes.

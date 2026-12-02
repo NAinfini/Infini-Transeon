@@ -41,10 +41,10 @@ public sealed class PaddleOcrModelCatalogTests : IDisposable
     }
 
     /// <summary>
-    /// A tier is its detector plus a recognizer: the unified PP-OCRv6 one for the languages it
+    /// A tier is the detector plus a recognizer: the unified PP-OCRv6 one for the languages it
     /// covers, the language's own one (Korean, PP-OCRv5) otherwise, and none for a language neither
-    /// covers. Detection lives in its own package, so a recognizer alone is not reported as usable,
-    /// and the other tier's packages do not stand in.
+    /// covers. Detection lives in its own package, so a recognizer alone is not reported as usable.
+    /// The accurate tier adds the vision model and resolves only once it is installed.
     /// </summary>
     [Fact]
     public void ResolvesATierToItsDetectorAndTheLanguagesRecognizer()
@@ -71,8 +71,15 @@ public sealed class PaddleOcrModelCatalogTests : IDisposable
         Assert.Null(ManagedPaddleOcrModelCatalog.PackageIdsFor(PaddleOcrTier.Balanced, "th"));
         Assert.False(catalog.TryResolve("ja", PaddleOcrTier.Accurate, out _));
         Assert.Equal(
-            ["ppocr-v6-medium-det", "ppocr-v5-rec-ko"],
+            ["ppocr-v6-small-det", "ppocr-v5-rec-ko", ManagedPaddleOcrModelCatalog.VisionModelId],
             ManagedPaddleOcrModelCatalog.PackageIdsFor(PaddleOcrTier.Accurate, "ko"));
+
+        string vision = Path.Combine(_root, "packages", ManagedPaddleOcrModelCatalog.VisionModelId, "1");
+        Directory.CreateDirectory(vision);
+        File.WriteAllText(Path.Combine(vision, "model.gguf"), "not a real model");
+        Assert.True(catalog.TryResolve("ja", PaddleOcrTier.Accurate, out PaddleOcrModelSet? accurate));
+        Assert.Equal(vision, accurate!.VisionPackageDirectory);
+        Assert.Equal(japanese.RecognitionModelPath, accurate.RecognitionModelPath);
     }
 
     /// <summary>

@@ -115,8 +115,8 @@ export function createMockTransport(): Transport {
     service({ id: 'deepl', name: 'DeepL' }),
     llm('openai', 'OpenAI', 'https://api.openai.com/v1/', 'gpt-4o-mini'),
     service({ id: 'google', name: 'Google Translate' }),
-    service({ id: 'translation.local.hy-mt2-1.8b', name: 'Hy-MT2 1.8B Q8_0 (offline)', kind: 'local', selectable: false, credentials: [], modelId: 'hy-mt2-1.8b', modelVersion: '1.0.0' }),
-    service({ id: 'translation.local.hy-mt2-7b', name: 'Hy-MT2 7B Q4_K_M (offline)', kind: 'local', selectable: false, credentials: [], modelId: 'hy-mt2-7b', modelVersion: '1.0.0' }),
+    service({ id: 'translation.local.hy-mt3-1.8b', name: 'Hy-MT3 1.8B Q8_0 (offline)', kind: 'local', selectable: false, credentials: [], modelId: 'hy-mt3-1.8b', modelVersion: '1.0.0' }),
+    service({ id: 'translation.local.hy-mt3-7b', name: 'Hy-MT3 7B Q4_K_M · best quality, needs about 5.5 GB of graphics memory (offline)', kind: 'local', selectable: false, credentials: [], modelId: 'hy-mt3-7b', modelVersion: '1.0.0' }),
     service({ id: 'ocr.google-cloud-vision', name: 'Google Cloud Vision', translation: false, ocr: true }),
     service({
       id: 'ocr.baidu',
@@ -130,17 +130,16 @@ export function createMockTransport(): Transport {
     }),
   ];
 
-  // Mirrors the signed catalog: Hy-MT2 translation; PP-OCR as a detector plus a recognizer per tier
-  // (PP-OCRv6 small = balanced, medium = accurate), and the PP-OCRv5 Korean recognizer for both.
+  // Mirrors the signed catalog: Hy-MT3 translation; PP-OCRv6 small detection and recognition
+  // (balanced), plus PaddleOCR-VL for the accurate tier, and the PP-OCRv5 Korean recognizer for both.
   const unified = ['de', 'en', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'tr', 'zh-Hans', 'zh-Hant'];
   const ocrModel = (modelId: string, name: string, downloadBytes: number, sourceLanguages: string[], tier: LocalModel['tier']): LocalModel => ({ modelId, version: '6.0.0', name, kind: 'ocr', state: 'notInstalled', downloadBytes, license: 'Apache-2.0', runtime: 'ppocr-onnx-v6', sourceLanguages, targetLanguages: [], canInstall: true, canRemove: false, tier, prefersGpu: false });
   const models: LocalModel[] = [
-    { modelId: 'hy-mt2-1.8b', version: '1.0.0', name: 'Hy-MT2 1.8B Q8_0', kind: 'translation', state: 'notInstalled', downloadBytes: 1_908_528_192, license: 'Apache-2.0', runtime: 'llama-cpp-hy-mt-v1', sourceLanguages: ['auto', 'en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], targetLanguages: ['en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], canInstall: true, canRemove: false, tier: 'fast', prefersGpu: false },
-    { modelId: 'hy-mt2-7b', version: '1.0.0', name: 'Hy-MT2 7B Q4_K_M', kind: 'translation', state: 'notInstalled', downloadBytes: 4_624_648_896, license: 'Apache-2.0', runtime: 'llama-cpp-hy-mt-v1', sourceLanguages: ['auto', 'en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], targetLanguages: ['en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], canInstall: true, canRemove: false, tier: 'accurate', prefersGpu: true },
+    { modelId: 'hy-mt3-1.8b', version: '1.0.0', name: 'Hy-MT3 1.8B Q8_0', kind: 'translation', state: 'notInstalled', downloadBytes: 1_908_528_448, license: 'Apache-2.0', runtime: 'llama-cpp-hy-mt-v1', sourceLanguages: ['auto', 'en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], targetLanguages: ['en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], canInstall: true, canRemove: false, tier: 'fast', prefersGpu: true },
+    { modelId: 'hy-mt3-7b', version: '1.0.0', name: 'Hy-MT3 7B Q4_K_M · best quality, needs about 5.5 GB of graphics memory', kind: 'translation', state: 'notInstalled', downloadBytes: 5_145_531_232, license: 'Apache-2.0', runtime: 'llama-cpp-hy-mt-v1', sourceLanguages: ['auto', 'en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], targetLanguages: ['en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], canInstall: true, canRemove: false, tier: 'accurate', prefersGpu: true },
     ocrModel('ppocr-v6-small-det', 'PP-OCRv6 small text detection', 9_881_397, [], 'balanced'),
     ocrModel('ppocr-v6-small-rec', 'PP-OCRv6 small text recognition', 21_309_957, unified, 'balanced'),
-    ocrModel('ppocr-v6-medium-det', 'PP-OCRv6 medium text detection', 62_033_723, [], 'accurate'),
-    ocrModel('ppocr-v6-medium-rec', 'PP-OCRv6 medium text recognition', 76_705_559, unified, 'accurate'),
+    { ...ocrModel('paddleocr-vl-1.6', 'PaddleOCR-VL 1.6 text recognition (graphics card)', 1_817_539_616, [], 'accurate'), runtime: 'llama-cpp-paddleocr-vl-v1', prefersGpu: true },
     { ...ocrModel('ppocr-v5-rec-ko', 'PP-OCRv5 Korean text recognition', 13_514_826, ['ko'], null), version: '5.0.0' },
   ];
   // Windows recognizer packs on the pretend PC; other languages need the PP-OCR packages.
@@ -151,14 +150,15 @@ export function createMockTransport(): Transport {
       const [p, s] = tag.toLowerCase().split('-');
       return p === primary && (!script || s === script);
     });
-    const saved: Record<Settings['ocrBackend'], OcrTier> = { automatic: windows ? 'fast' : 'balanced', windows: 'fast', local: 'balanced', localAccurate: 'accurate' };
+    const covered = primary === 'ko' || unified.some((l) => l.toLowerCase() === language.toLowerCase());
+    const saved: Record<Settings['ocrBackend'], OcrTier> = { automatic: covered ? 'accurate' : windows ? 'fast' : 'balanced', windows: 'fast', local: 'balanced', localAccurate: 'accurate' };
     const tier = requested ?? saved[settings.ocrBackend];
     if (language === 'auto') return { engine: 'windows', recognizerTag: null, models: [], tier };
     if (tier === 'fast') return { engine: windows ? 'windows' : 'none', recognizerTag: windows ?? null, models: [], tier };
-    const size = tier === 'accurate' ? 'medium' : 'small';
-    const recognizer = primary === 'ko' ? 'ppocr-v5-rec-ko' : unified.some((l) => l.toLowerCase() === language.toLowerCase()) ? `ppocr-v6-${size}-rec` : null;
+    const recognizer = primary === 'ko' ? 'ppocr-v5-rec-ko' : covered ? 'ppocr-v6-small-rec' : null;
     if (!recognizer) return { engine: 'none', recognizerTag: null, models: [], tier };
-    const needed = [`ppocr-v6-${size}-det`, recognizer].map((id) => models.find((m) => m.modelId === id)!);
+    const ids = ['ppocr-v6-small-det', recognizer, ...(tier === 'accurate' ? ['paddleocr-vl-1.6'] : [])];
+    const needed = ids.map((id) => models.find((m) => m.modelId === id)!);
     return { engine: 'ppocr', recognizerTag: null, models: needed, tier };
   };
   let modelCancel: (() => void) | null = null;
@@ -171,7 +171,7 @@ export function createMockTransport(): Transport {
   }
 
   const glossaries = new Map<string, GlossaryView>();
-  let runtime: RuntimeState = { phase: 'stopped', paused: false, overlayVisible: true, profileId: null, profileName: null, errorCode: null, targetClosed: false };
+  let runtime: RuntimeState = { phase: 'stopped', paused: false, overlayVisible: true, profileId: null, profileName: null, errorCode: null, targetClosed: false, localModelsOnCpu: false };
   let update: UpdateState = { status: 'idle', currentVersion: '0.2.0', availableVersion: null, signed: false, errorCode: null };
 
   function makeProfile(

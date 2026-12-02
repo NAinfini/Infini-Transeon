@@ -147,7 +147,7 @@ public sealed class CatalogTranslationProbe : ITranslationProbe
         IReadOnlyList<DeclarativeRestAdapterDefinition> customDefinitions,
         CancellationToken cancellationToken)
     {
-        using LocalTranslationProviderLease? lease =
+        using LocalWorkerLease? lease =
             EngineRuntimeComposition.CreateLocalTranslationProvider(
                 providerId,
                 _localModels,
@@ -161,7 +161,7 @@ public sealed class CatalogTranslationProbe : ITranslationProbe
         ProviderRegistry registry = EngineRuntimeComposition.BuildProviderRegistry(
             _credentials,
             customDefinitions,
-            [lease.Registration]);
+            [lease.Registration!]);
         return await new TranslationProbe(registry, providerId)
             .TranslateAsync(request, cancellationToken)
             .ConfigureAwait(false);

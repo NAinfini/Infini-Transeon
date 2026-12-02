@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "description": "How the accurate local OCR tier groups the lines PP-OCRv6 detects into the blocks PaddleOCR-VL reads, one request per block. Lines of one paragraph are read together so the vision model sees their context and the GPU is asked once instead of once per line; a name plate set apart by size or distance stays its own block.",
+  "values": [
+    { "id": "lineGap", "value": 0.8, "unit": "line heights", "range": "0-3", "description": "Largest gap between two lines of one block, as a share of the smaller line's height (for vertical columns, its width)." },
+    { "id": "lineSizeRatio", "value": 1.5, "unit": "ratio", "range": "1-4", "description": "Largest ratio between the heights (vertical: widths) of two lines of one block; a larger name plate or title starts its own block." },
+    { "id": "padding", "value": 0.25, "unit": "line heights", "range": "0-1", "description": "Margin added around a block before it is cropped, as a share of its smallest line height, so glyph edges the detector trimmed are not cut off." },
+    { "id": "maximumOutputCharacters", "value": 2048, "unit": "characters", "range": "1-32768", "description": "Most characters the vision model may return for one block." }
+  ]
+}

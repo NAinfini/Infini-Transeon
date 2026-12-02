@@ -13,6 +13,9 @@
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Ocr\vision-ocr.json" LogicalName="InfiniTranseon.Core.Ocr.vision-ocr.json" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\InfiniTranseon.Contracts\InfiniTranseon.Contracts.csproj" />
   </ItemGroup>
 </Project>

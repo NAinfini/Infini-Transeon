@@ -601,7 +601,7 @@ public sealed class AppBridge : IStartupUpdateDialog
         model.ModelId,
         model.Version,
         model.DisplayName,
-        model.Runtime == LocalModelRuntimeAvailability.PpOcrOnnxRuntime ? "ocr" : "translation",
+        LocalModelRuntimeAvailability.IsOcr(model.Runtime) ? "ocr" : "translation",
         model.State,
         model.DownloadBytes,
         model.LicenseSpdx,
@@ -618,8 +618,9 @@ public sealed class AppBridge : IStartupUpdateDialog
     /// <summary>
     /// The local recognition for a language at a tier — the saved choice unless the page asks about
     /// another — with, for PP-OCR, the catalog packages it needs, so step 3 can show each tier's size
-    /// and download the chosen one. Fast is Windows; balanced and accurate are PP-OCRv6 small and
-    /// medium. "auto" always reads with Windows, as the runtime does.
+    /// and download the chosen one. Fast is Windows; balanced is PP-OCRv6 small on the CPU; accurate
+    /// is PaddleOCR-VL on the GPU over PP-OCRv6 small detection, and the default when the user never
+    /// chose. "auto" always reads with Windows, as the runtime does.
     /// </summary>
     private async Task<OcrPlanDto> OcrPlanAsync(OcrPlanParams parameters, CancellationToken cancellationToken)
     {
@@ -631,8 +632,12 @@ public sealed class AppBridge : IStartupUpdateDialog
             AppOcrBackend.Windows => "fast",
             AppOcrBackend.Local => "balanced",
             AppOcrBackend.LocalAccurate => "accurate",
-            _ => OcrRuntimeBackendResolver.Resolve(Core.Settings.OcrBackendPreference.Automatic, _s.OcrLanguages, language) ==
-                RuntimeOcrBackend.Windows ? "fast" : "balanced",
+            // Never chosen: the vision model where a PP-OCR package set covers the language, else
+            // Windows when it can read it.
+            _ => !automaticLanguage && ManagedPaddleOcrModelCatalog.PackageIdsFor(PaddleOcrTier.Accurate, language) is not null
+                ? "accurate"
+                : OcrRuntimeBackendResolver.Resolve(Core.Settings.OcrBackendPreference.Automatic, _s.OcrLanguages, language) ==
+                    RuntimeOcrBackend.Windows ? "fast" : "balanced",
         };
         if (tier is not ("fast" or "balanced" or "accurate"))
             throw new BridgeException("ocr.tier.unsupported", tier);
@@ -1098,7 +1103,8 @@ public sealed class AppBridge : IStartupUpdateDialog
             active && _activeProfileId != Guid.Empty ? _activeProfileId.ToString() : null,
             active ? runtime.GetRunningTargets().FirstOrDefault()?.ProfileName ?? _activeProfileName : null,
             errorCode,
-            phase == "running" && runtime.IsTargetClosed);
+            phase == "running" && runtime.IsTargetClosed,
+            active && runtime.LocalModelsOnCpu);
     }
 
     private void PublishRuntimeState() => _host.Post(BridgeDispatcher.Event("runtime.state", RuntimeState()));

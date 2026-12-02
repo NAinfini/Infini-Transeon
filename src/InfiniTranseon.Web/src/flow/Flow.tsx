@@ -544,7 +544,7 @@ function StepStart(props: {
           catalog.models.some(
             (m) => m.modelId === p.modelId && m.version === p.modelVersion && m.canInstall && (tier === undefined || m.tier === tier),
           );
-        // Out of the box the fast local translator (Hy-MT2 1.8B) needs no key, only a download.
+        // Out of the box the fast local translator (Hy-MT3 1.8B) needs no key, only a download.
         setProviderId(
           ready?.id ??
             translators.find((p) => installable(p, 'fast'))?.id ??
@@ -622,8 +622,10 @@ function StepStart(props: {
           await loadLocal().catch((e) => console.info(`step 3 refresh after download skipped: ${errorCode(e)}`));
         }
       }
-      if (ocrId === null && chosenTier && OCR_BACKEND[chosenTier] !== app.settings.ocrBackend)
-        await app.updateSettings({ ocrBackend: OCR_BACKEND[chosenTier] });
+      // The tier shown is the one that runs: the default (accurate) is saved too, except for "auto",
+      // which always reads with Windows whatever the tier.
+      if (ocrId === null && ocrTier && sourceLanguage !== 'auto' && OCR_BACKEND[ocrTier] !== app.settings.ocrBackend)
+        await app.updateSettings({ ocrBackend: OCR_BACKEND[ocrTier] });
       const { profileId } = await call('profiles.saveQuick', {
         profileId: savedProfileId,
         name: props.target.name,
@@ -946,6 +948,7 @@ function Running() {
       <div style={{ display: 'grid', gap: 8 }}>
         <h1>{t(closed ? 'running.closedTitle' : 'running.title', { name: runtime.profileName ?? '' })}</h1>
         <p className="muted hint">{t(closed ? 'running.closedHint' : 'running.hint')}</p>
+        {runtime.localModelsOnCpu && <p className="muted hint">{t('running.onCpu')}</p>}
       </div>
       <div className="actions">
         <button

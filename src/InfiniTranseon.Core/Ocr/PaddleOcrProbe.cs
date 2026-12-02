@@ -22,6 +22,11 @@ public sealed class PaddleOcrUnavailableException(string errorCode, string messa
     public const string RuntimeUnavailableCode = "ocr.paddle.runtimeUnavailable";
     public const string ModelBusyCode = "ocr.paddle.modelBusy";
 
+    /// <summary>Why the accurate tier reads with the CPU recognizer instead of the vision model.</summary>
+    public const string VisionNoGpuCode = "ocr.vision.noGpu";
+    public const string VisionNotHostedCode = "ocr.vision.notHosted";
+    public const string VisionWorkerFailedCode = "ocr.vision.workerFailed";
+
     public string ErrorCode { get; } = errorCode;
 }
 
@@ -29,6 +34,10 @@ public sealed class PaddleOcrUnavailableException(string errorCode, string messa
 /// Recognizes a caller-supplied crop with the downloaded PP-OCR models of the chosen tier. Sessions
 /// are expensive to create and cheap to keep, so one engine per model pair is loaded on first use and
 /// held until the probe is disposed.
+///
+/// The accurate tier reads through <c>vision</c>, the PaddleOCR-VL model in the model worker. When
+/// that is not possible (no vision reader here, no usable GPU, the worker failed) it reads with the
+/// PP-OCRv6 recognizer from then on and reports the reason once through <c>visionFallback</c>.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
@@ -38,18 +47,25 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
     private readonly IPaddleOcrModelCatalog _catalog;
     private readonly Func<PaddleOcrTier> _tier;
     private readonly Func<PaddleOcrModelSet, IDisposable>? _acquireModelLease;
+    private readonly VisionBlockReader? _vision;
+    private readonly Action<string>? _visionFallback;
     private readonly Dictionary<string, LoadedEngine> _engines = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private int _visionUnavailable;
     private bool _disposed;
 
     public PaddleOcrProbe(
         IPaddleOcrModelCatalog catalog,
         Func<PaddleOcrTier> tier,
-        Func<PaddleOcrModelSet, IDisposable>? acquireModelLease = null)
+        Func<PaddleOcrModelSet, IDisposable>? acquireModelLease = null,
+        VisionBlockReader? vision = null,
+        Action<string>? visionFallback = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         _tier = tier ?? throw new ArgumentNullException(nameof(tier));
         _acquireModelLease = acquireModelLease;
+        _vision = vision;
+        _visionFallback = visionFallback;
     }
 
     public void Dispose()
@@ -88,22 +104,46 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
                 "account's display languages.");
         }
 
-        PaddleOcrEngine engine = await ResolveEngineAsync(request.LanguageTag, cancellationToken)
+        PaddleOcrTier tier = _tier();
+        PaddleOcrEngine engine = await ResolveEngineAsync(request.LanguageTag, tier, cancellationToken)
             .ConfigureAwait(false);
+        VisionBlockReader? vision = null;
+        if (tier == PaddleOcrTier.Accurate && Volatile.Read(ref _visionUnavailable) == 0)
+        {
+            vision = _vision;
+            if (vision is null)
+                FallBackToRecognizer(PaddleOcrUnavailableException.VisionNotHostedCode);
+        }
 
         long start = Stopwatch.GetTimestamp();
-        // Recognition is CPU-bound and takes tens to hundreds of milliseconds; running it inline
+        // Detection and the CPU recognizer take tens to hundreds of milliseconds; running them inline
         // would block whichever thread the caller awaited on, which for the wizard is the UI thread.
         PaddleOcrReading reading;
         try
         {
-            reading = await Task.Run(
-                () => engine.Read(request.EncodedCrop), cancellationToken).ConfigureAwait(false);
+            reading = await Task.Run(async () =>
+            {
+                try
+                {
+                    return await engine.ReadAsync(request.EncodedCrop, vision, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (PaddleOcrUnavailableException exception) when (vision is not null &&
+                    exception.ErrorCode == PaddleOcrUnavailableException.RuntimeUnavailableCode)
+                {
+                    FallBackToRecognizer(PaddleOcrUnavailableException.VisionWorkerFailedCode);
+                    vision = null;
+                    return await engine.ReadAsync(request.EncodedCrop, null, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (TryMapReadFailure(exception, out string errorCode))
         {
             throw new PaddleOcrUnavailableException(errorCode, exception.Message);
         }
+        if (vision is not null && !reading.ReadWithVision)
+            FallBackToRecognizer(PaddleOcrUnavailableException.VisionNoGpuCode);
         TimeSpan latency = Stopwatch.GetElapsedTime(start);
 
         return new OcrProbeResult(
@@ -113,8 +153,16 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
             ManagedPaddleOcrModelCatalog.NormalizeLanguageTag(request.LanguageTag));
     }
 
+    /// <summary>Switches the accurate tier to the CPU recognizer for good and reports why, once.</summary>
+    private void FallBackToRecognizer(string reason)
+    {
+        if (Interlocked.Exchange(ref _visionUnavailable, 1) == 0)
+            _visionFallback?.Invoke(reason);
+    }
+
     private async ValueTask<PaddleOcrEngine> ResolveEngineAsync(
         string languageTag,
+        PaddleOcrTier tier,
         CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -123,7 +171,6 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
             PaddleOcrModelSet? modelSet;
             try
             {
-                PaddleOcrTier tier = _tier();
                 if (!_catalog.TryResolve(languageTag, tier, out modelSet))
                 {
                     throw new PaddleOcrUnavailableException(

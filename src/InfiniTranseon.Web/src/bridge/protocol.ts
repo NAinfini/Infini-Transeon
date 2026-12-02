@@ -36,7 +36,7 @@ export type HistoryRetention = 'off' | 'days30' | 'days90';
 export type TriggerMode = 'continuous' | 'onHotkey';
 /** Which engine reads text on this PC: 'automatic' is Windows where it has the language, else PP-OCR balanced. */
 export type OcrBackend = 'automatic' | 'windows' | 'local' | 'localAccurate';
-/** Local text recognition tiers: Windows (fast), PP-OCRv6 small (balanced), PP-OCRv6 medium (accurate). */
+/** Local text recognition tiers: Windows (fast), PP-OCRv6 small on the CPU (balanced), PaddleOCR-VL on the GPU (accurate). */
 export type OcrTier = 'fast' | 'balanced' | 'accurate';
 
 export type HotkeyAction =
@@ -334,6 +334,8 @@ export interface RuntimeState {
   errorCode: string | null;
   /** Running, but every game window of the profile has closed; nothing is captured. */
   targetClosed: boolean;
+  /** Local models run on the CPU: no usable GPU, or local OCR fell back from the GPU vision model. */
+  localModelsOnCpu: boolean;
 }
 
 export interface HistoryItem {

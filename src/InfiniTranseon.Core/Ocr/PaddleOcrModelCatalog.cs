@@ -3,26 +3,30 @@ using System.Diagnostics.CodeAnalysis;
 namespace InfiniTranseon.Core.Ocr;
 
 /// <summary>
-/// The local recognition tiers. Both use PP-OCRv6 detection and the unified PP-OCRv6 recognizer;
-/// the accurate one runs the larger "medium" models.
+/// The local recognition tiers. Both find text with PP-OCRv6 small detection on the CPU.
 /// </summary>
 public enum PaddleOcrTier
 {
-    /// <summary>PP-OCRv6 small: the default local tier.</summary>
+    /// <summary>PP-OCRv6 small recognition on the CPU.</summary>
     Balanced,
 
-    /// <summary>PP-OCRv6 medium: more accurate, several times the download and per-crop time.</summary>
+    /// <summary>
+    /// PaddleOCR-VL 1.6 reads each detected block on the GPU; without a usable GPU the PP-OCRv6
+    /// small recognizer reads instead.
+    /// </summary>
     Accurate,
 }
 
 /// <summary>
-/// The two models one reading needs: each path is a package's <c>inference.onnx</c>, with the
-/// package's <c>inference.yml</c> (thresholds, input shape, character dictionary) beside it.
+/// The models one reading needs: each path is a package's <c>inference.onnx</c>, with the
+/// package's <c>inference.yml</c> (thresholds, input shape, character dictionary) beside it. The
+/// vision package directory is set for the accurate tier only; the model worker loads it.
 /// </summary>
 public sealed record PaddleOcrModelSet(
     string LanguageTag,
     string DetectionModelPath,
-    string RecognitionModelPath);
+    string RecognitionModelPath,
+    string? VisionPackageDirectory = null);
 
 public interface IPaddleOcrModelCatalog
 {
@@ -41,10 +45,11 @@ public interface IPaddleOcrModelCatalog
 /// <c>packages/{modelId}/{version}/{relativePath}</c>. Every package is one upstream ONNX export:
 /// <c>inference.onnx</c> and <c>inference.yml</c> in the package root.
 ///
-/// A tier is a detector, <c>ppocr-v6-{size}-det</c>, plus a recognizer. PP-OCRv6 reads Chinese,
-/// English, Japanese and the Latin-script languages with one recognizer, <c>ppocr-v6-{size}-rec</c>;
-/// a language it does not cover uses its own recognizer from an earlier generation when the catalog
-/// has one (Korean: PP-OCRv5 <c>ppocr-v5-rec-ko</c>), with the tier's detector.
+/// Every tier detects with <c>ppocr-v6-small-det</c> and has a CPU recognizer. PP-OCRv6 reads
+/// Chinese, English, Japanese and the Latin-script languages with one recognizer,
+/// <c>ppocr-v6-small-rec</c>; a language it does not cover uses its own recognizer from an earlier
+/// generation when the catalog has one (Korean: PP-OCRv5 <c>ppocr-v5-rec-ko</c>). The accurate tier
+/// adds the PaddleOCR-VL package (<c>paddleocr-vl-1.6</c>: a GGUF model and its vision projector).
 ///
 /// When several explicitly installed versions of a package are present, the newest wins, so an
 /// approved update takes effect the moment its directory is published and never leaves the app
@@ -55,7 +60,12 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
     public const string ModelFileName = "inference.onnx";
     public const string ConfigurationFileName = "inference.yml";
 
+    /// <summary>The package of the vision OCR model the accurate tier reads with.</summary>
+    public const string VisionModelId = "paddleocr-vl-1.6";
+
     private const string PackagesDirectory = "packages";
+    private const string DetectionModelId = "ppocr-v6-small-det";
+    private const string UnifiedRecognitionModelId = "ppocr-v6-small-rec";
 
     /// <summary>The normalized tags the unified PP-OCRv6 recognizer's dictionary covers.</summary>
     private static readonly string[] UnifiedLanguages =
@@ -64,8 +74,6 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
     /// <summary>Languages PP-OCRv6 does not read, by primary subtag, and the recognizer that does.</summary>
     private static readonly IReadOnlyDictionary<string, string> LanguageRecognizers =
         new Dictionary<string, string>(StringComparer.Ordinal) { ["ko"] = "ppocr-v5-rec-ko" };
-
-    private static readonly PaddleOcrTier[] Tiers = [PaddleOcrTier.Balanced, PaddleOcrTier.Accurate];
 
     private readonly string _packagesRoot;
 
@@ -80,24 +88,21 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
         get
         {
             var tags = new SortedSet<string>(StringComparer.Ordinal);
-            foreach (PaddleOcrTier tier in Tiers)
+            if (FindModel(DetectionModelId) is null)
             {
-                if (FindModel(DetectionModelId(tier)) is null)
-                {
-                    continue;
-                }
+                return [];
+            }
 
-                if (FindModel(UnifiedRecognitionModelId(tier)) is not null)
-                {
-                    tags.UnionWith(UnifiedLanguages);
-                }
+            if (FindModel(UnifiedRecognitionModelId) is not null)
+            {
+                tags.UnionWith(UnifiedLanguages);
+            }
 
-                foreach ((string language, string modelId) in LanguageRecognizers)
+            foreach ((string language, string modelId) in LanguageRecognizers)
+            {
+                if (FindModel(modelId) is not null)
                 {
-                    if (FindModel(modelId) is not null)
-                    {
-                        tags.Add(language);
-                    }
+                    tags.Add(language);
                 }
             }
 
@@ -113,21 +118,36 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
         modelSet = null;
         if (string.IsNullOrWhiteSpace(languageTag) ||
             string.Equals(languageTag, "auto", StringComparison.OrdinalIgnoreCase) ||
-            PackageIdsFor(tier, languageTag) is not [string detectionId, string recognitionId] ||
+            PackageIdsFor(tier, languageTag) is not [string detectionId, string recognitionId, ..] ||
             FindModel(detectionId) is not { } detection ||
             FindModel(recognitionId) is not { } recognition)
         {
             return false;
         }
 
-        modelSet = new PaddleOcrModelSet(NormalizeLanguageTag(languageTag), detection, recognition);
+        string? vision = null;
+        if (tier == PaddleOcrTier.Accurate && (vision = FindVisionPackage()) is null)
+        {
+            return false;
+        }
+
+        modelSet = new PaddleOcrModelSet(NormalizeLanguageTag(languageTag), detection, recognition, vision);
         return true;
     }
 
+    /// <summary>The newest installed version directory of the vision OCR package, or null.</summary>
+    public string? FindVisionPackage() =>
+        ResolveNewestVersionDirectory(VisionModelId) is { } version &&
+            Directory.EnumerateFiles(version, "*.gguf").Any()
+            ? version
+            : null;
+
     /// <summary>
     /// The package ids reading <paramref name="languageTag"/> at <paramref name="tier"/> needs, in
-    /// install order (detector, recognizer), or null when no PP-OCR recognizer covers the language.
-    /// Whether the catalog publishes them is the caller's question.
+    /// install order (detector, CPU recognizer, then the vision model for the accurate tier), or null
+    /// when no PP-OCR recognizer covers the language. The accurate tier keeps the CPU recognizer
+    /// because it is what reads on a machine without a usable GPU. Whether the catalog publishes
+    /// them is the caller's question.
     /// </summary>
     public static IReadOnlyList<string>? PackageIdsFor(PaddleOcrTier tier, string languageTag)
     {
@@ -138,16 +158,14 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
             ? own
             : UnifiedLanguages.Contains(normalized, StringComparer.Ordinal) ||
                 UnifiedLanguages.Contains(primary, StringComparer.Ordinal)
-                ? UnifiedRecognitionModelId(tier)
+                ? UnifiedRecognitionModelId
                 : null;
-        return recognizer is null ? null : [DetectionModelId(tier), recognizer];
+        return recognizer is null
+            ? null
+            : tier == PaddleOcrTier.Accurate
+                ? [DetectionModelId, recognizer, VisionModelId]
+                : [DetectionModelId, recognizer];
     }
-
-    private static string Size(PaddleOcrTier tier) => tier == PaddleOcrTier.Accurate ? "medium" : "small";
-
-    private static string DetectionModelId(PaddleOcrTier tier) => $"ppocr-v6-{Size(tier)}-det";
-
-    private static string UnifiedRecognitionModelId(PaddleOcrTier tier) => $"ppocr-v6-{Size(tier)}-rec";
 
     /// <summary>
     /// Reduces a BCP-47 tag to the <c>language</c> or <c>language-script</c> form the packages are

@@ -2,6 +2,7 @@ using InfiniTranseon.App.Presentation;
 using InfiniTranseon.App.Presentation.Services;
 using InfiniTranseon.App.State;
 using InfiniTranseon.Contracts.Probes;
+using InfiniTranseon.Core.Diagnostics;
 using InfiniTranseon.Core.Ocr;
 using InfiniTranseon.Core.Privacy;
 using InfiniTranseon.Core.Probes;
@@ -168,7 +169,16 @@ public static class PresentationComposition
                 new PaddleOcrProbe(
                     provider.GetRequiredService<IPaddleOcrModelCatalog>(),
                     () => OcrRuntimeBackendResolver.LocalTier(
-                        OcrRuntimeBackendResolver.ToPreference(preference.Current))),
+                        OcrRuntimeBackendResolver.ToPreference(preference.Current)),
+                    // The wizard's test starts no model worker, so the accurate tier's test reads
+                    // with the CPU recognizer; the log says so once.
+                    visionFallback: code => provider.GetRequiredService<AppStatusLog>().Record(new StatusEvent(
+                        DateTimeOffset.UtcNow,
+                        "app.model",
+                        "localModels.visionFallback",
+                        "status.app.model",
+                        StatusEventSeverity.Information,
+                        new Dictionary<string, StatusArgument> { ["reason"] = StatusArgument.Id(code) }))),
                 provider.GetRequiredService<IOcrLanguageAvailability>(),
                 () => preference.Current);
         });
