@@ -1,0 +1,78 @@
+# Changelog / 更新日志
+
+Each release section below is also the release note on GitHub.
+以下每个版本小节同时作为 GitHub Release 的发布说明。
+
+## 0.3.0
+
+### English
+
+**New interface**
+- The settings window is now a web interface hosted in WebView2 with a three-step main flow: pick the game window, draw the areas to translate, choose a translation service and start.
+- Recent games start again with one click; advanced options (profiles, services, models, history, settings, channels) are under **Advanced**.
+- Custom OpenAI-compatible services can be added right in step 3, including servers on this PC over plain HTTP (for example Ollama or LM Studio at `http://127.0.0.1`).
+
+**Translations that look like the game's own text**
+- The new default **restore** background erases the original text and rebuilds the scenery behind it instead of covering it with a dark box; it keeps the surface grain and falls back to a soft translucent backing only when the scene is too busy.
+- Translations take the measured size, weight and serif/sans style of the original; lines of one block share one size.
+- Subtitles over busy scenery are read and restored, including white text with drop shadows and outlines.
+
+**More reliable recognition**
+- Text changes are picked up within about a second, and a translation disappears when its original text does.
+- Text over busy backgrounds is isolated by colour before recognition; lines that are not text are no longer translated.
+- After a window resize or a display-scale change the overlay follows the new size without a restart.
+- When the game window closes, the app says so instead of showing "Translating".
+
+**New features**
+- Hotkey-only areas, translated once per key press.
+- In-game history panel.
+- Optional vision-model fallback for text that OCR cannot read.
+- Glossary suggestions for recurring names.
+- Read new translations aloud with Windows voices.
+- Startup update check: when a newer release exists the app asks whether to update; nothing is downloaded unless you choose to.
+
+**Fixes**
+- A failed start keeps your choices on step 3 and explains the cause in one sentence.
+- OpenAI-compatible base URLs are posted to their `/chat/completions` route.
+- The window list shows only windows that can be a game, largest first.
+
+### 简体中文
+
+**全新界面**
+- 设置窗口改为 WebView2 承载的网页界面，主流程只有三步：选游戏窗口 → 框选要翻译的区域 → 选翻译服务并开始。
+- “最近游戏”一键重新开始；档案、服务、模型、历史、设置、通道等高级选项放在“高级”里。
+- 第 3 步可直接添加 OpenAI 兼容服务，支持本机 HTTP 服务（例如 `http://127.0.0.1` 上的 Ollama、LM Studio）。
+
+**译文看起来像游戏自带的**
+- 新的默认“还原”背景：擦掉原文并补回后面的画面，不再盖一块黑底；保留表面纹理，只有画面太杂时才退回柔和的半透明底。
+- 译文沿用原文测得的字号、粗细和衬线/无衬线风格，同一段文字统一字号。
+- 繁杂背景上的字幕（包括带阴影、描边的白字）也能识别并擦除还原。
+
+**识别更可靠**
+- 文字变化约 1 秒内跟上；原文消失后译文随之消失。
+- 繁杂背景上的文字先按颜色分离再识别；不是文字的内容不再被翻译。
+- 窗口改尺寸或系统缩放变化后，覆盖层自动跟随，无需重启。
+- 游戏窗口关闭时会明确提示，而不是继续显示“正在翻译”。
+
+**新功能**
+- 仅热键区域：按一次热键翻译一次。
+- 游戏内历史面板。
+- 可选的视觉模型兜底，处理 OCR 读不出的文字。
+- 反复出现的人名会被建议加入术语表。
+- 用 Windows 语音朗读新译文。
+- 启动时检查更新：有新版本时询问是否更新，不选“更新”就不会下载。
+
+**修复**
+- 启动失败时停留在第 3 步并保留选择，用一句话说明原因。
+- OpenAI 兼容服务的基础地址会正确请求 `/chat/completions`。
+- 窗口列表只列出可能是游戏的窗口，按大小排序。
+
+## 0.2.0
+
+See the [v0.2.0 release](https://github.com/NAinfini/Infini-Transeon/releases/tag/v0.2.0).
+见 [v0.2.0 发布页](https://github.com/NAinfini/Infini-Transeon/releases/tag/v0.2.0)。
+
+## 0.1.0
+
+See the [v0.1.0 release](https://github.com/NAinfini/Infini-Transeon/releases/tag/v0.1.0).
+见 [v0.1.0 发布页](https://github.com/NAinfini/Infini-Transeon/releases/tag/v0.1.0)。

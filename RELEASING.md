@@ -6,6 +6,8 @@
 
 以 `.github/workflows/build-release.yml` 为发布流程的唯一实现来源。它从不可变的 `vX.Y.Z` 标签运行托管及原生测试，构建自包含程序，生成模型目录、依赖清单和第三方声明，校验 MSI 与便携版，再签名更新清单。
 
+发布前在 `CHANGELOG.md` 写好 `## X.Y.Z` 小节，它就是 GitHub Release 的发布说明；缺少该小节时工作流失败。工作流只生成草稿 Release：下载草稿里的 MSI 安装验证后，用 `gh release edit vX.Y.Z --draft=false` 发布这份已验证的同一组文件。草稿发布前，应用的启动更新检查看不到它。
+
 正式发布需要 `release` 环境中的 `RELEASE_ED25519_PRIVATE_KEY` 和 `RELEASE_ED25519_KEY_ID`；签名必须匹配应用内置公钥，序号必须高于已发布版本。不要提交私钥、复用旧版本清单或跳过签名验证。触发带发布步骤的工作流会对外发布 GitHub Release，需要发布负责人批准。
 
 正式版本的完整资产包括：

@@ -184,7 +184,9 @@ jobs:
           ./scripts/verify-release-signing-key.ps1 `
             -ManifestPath artifacts/release/release-manifest.json
 
-      - name: Publish immutable GitHub Release
+      # The release stays a draft: the owner installs the drafted MSI and publishes those exact
+      # bytes with `gh release edit <tag> --draft=false` (see RELEASING.md).
+      - name: Stage draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -192,6 +194,12 @@ jobs:
           > [!WARNING]
           > **Unsigned Windows build:** the MSI and application binaries do not have an Authenticode signature. Windows will show **Unknown publisher** and SmartScreen may warn. The application updater verifies the Ed25519-signed release manifest, artifact size, and SHA-256 hash before offering the MSI.
           '@
+          $version = [regex]::Escape($env:RELEASE_TAG.TrimStart('v'))
+          $section = [regex]::Match((Get-Content CHANGELOG.md -Raw), "(?ms)^## $version\s*\r?\n(.*?)(?=^## |\z)")
+          if (-not $section.Success) {
+            throw "CHANGELOG.md has no '## $($env:RELEASE_TAG.TrimStart('v'))' section."
+          }
+          $notes = "$warning`n`n$($section.Groups[1].Value.Trim())"
           $assets = @(
             'artifacts/release/Infini-Transeon.msi',
             'artifacts/release/Infini-Transeon-portable.zip',
@@ -209,26 +217,15 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "Could not upload assets to draft release '$env:RELEASE_TAG'."
             }
-            $body = & gh release view $env:RELEASE_TAG --json body --jq '.body'
-            if ($body -notlike '*Unsigned Windows build*') {
-              & gh release edit $env:RELEASE_TAG --notes "$warning`n`n$body"
-              if ($LASTEXITCODE -ne 0) {
-                throw "Could not add the unsigned-build warning to '$env:RELEASE_TAG'."
-              }
-            }
+            & gh release edit $env:RELEASE_TAG --notes $notes
           }
           else {
             & gh release create $env:RELEASE_TAG @assets `
               --verify-tag `
               --draft `
-              --generate-notes `
-              --notes $warning `
+              --notes $notes `
               --title "Infini-Transeon $env:RELEASE_TAG"
           }
           if ($LASTEXITCODE -ne 0) {
             throw "Could not stage GitHub Release '$env:RELEASE_TAG'."
-          }
-          & gh release edit $env:RELEASE_TAG --draft=false
-          if ($LASTEXITCODE -ne 0) {
-            throw "Could not publish GitHub Release '$env:RELEASE_TAG'."
           }

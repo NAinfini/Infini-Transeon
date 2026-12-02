@@ -26,6 +26,14 @@ than silently degraded.
 
 ## Highlights
 
+- A three-step main flow: pick the game window, draw the areas, choose a service
+  and start; recent games restart with one click
+- Translations that look like the game's own text: the original is erased and the
+  scenery behind it restored, and the translation takes the original's size,
+  weight and serif/sans style
+- Hotkey-only areas, an in-game history panel, an optional vision-model fallback,
+  glossary suggestions for recurring names, and read-aloud with Windows voices
+- Startup update check that asks before downloading anything
 - Multiple simultaneous windows, monitors, and fixed desktop regions
 - Per-game profiles with multiple named, normalized capture regions
 - Full-window automatic scanning alongside user-defined high-priority regions
@@ -50,11 +58,19 @@ than silently degraded.
    [Releases](https://github.com/NAinfini/Infini-Transeon/releases).
 2. Accept the unsigned-publisher warning only if the download came from this
    repository.
-3. Add at least one translation service and its credential.
-4. Create a profile, select one or more capture targets, and define regions or
-   enable full-window scanning.
-5. Configure translation channels and an overlay strategy for each region.
-6. Start the profile. Use global hotkeys or the tray menu while playing.
+3. Start the game, then in Infini-Transeon pick its window (step 1), draw the
+   areas that hold text (step 2), and choose the languages and a translation
+   service — adding its key or an OpenAI-compatible endpoint there if needed —
+   and press **Start translating** (step 3).
+4. Play. Use global hotkeys or the tray menu; the window can be closed and the
+   translation keeps running in the tray. Profiles, multiple targets, channels
+   and overlay styles are under **Advanced**.
+
+On every start the app checks this repository's releases. When a newer version
+exists it asks whether to update; choosing **Not now** downloads nothing. The
+check can be turned off in Settings.
+
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 The portable build stores user data under `%LOCALAPPDATA%\InfiniTranseon`; it
 does not place credentials or history beside the executable.
