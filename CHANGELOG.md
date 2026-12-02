@@ -3,7 +3,7 @@
 Each release section below is also the release note on GitHub.
 以下每个版本小节同时作为 GitHub Release 的发布说明。
 
-## 0.3.1
+## 0.3.2
 
 ### English
 
@@ -32,6 +32,7 @@ Each release section below is also the release note on GitHub.
 - Startup update check: when a newer release exists the app asks whether to update; nothing is downloaded unless you choose to.
 
 **Fixes**
+- The released single-file build finds its engine, model worker and model catalog beside the executable (0.3.1 could not start translating and showed no local models; it was never published).
 - A failed start keeps your choices on step 3 and explains the cause in one sentence.
 - OpenAI-compatible base URLs are posted to their `/chat/completions` route.
 - The window list shows only windows that can be a game, largest first.
@@ -63,6 +64,7 @@ Each release section below is also the release note on GitHub.
 - 启动时检查更新：有新版本时询问是否更新，不选“更新”就不会下载。
 
 **修复**
+- 单文件发布版能在程序旁找到引擎、模型进程和模型目录（0.3.1 无法开始翻译、看不到本地模型，未发布）。
 - 启动失败时停留在第 3 步并保留选择，用一句话说明原因。
 - OpenAI 兼容服务的基础地址会正确请求 `/chat/completions`。
 - 窗口列表只列出可能是游戏的窗口，按大小排序。

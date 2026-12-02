@@ -1,6 +1,7 @@
 using System.Net;
 using InfiniTranseon.Contracts.Security;
 using InfiniTranseon.Core.Diagnostics;
+using InfiniTranseon.Core.Runtime;
 using InfiniTranseon.Core.Translation.Local;
 using InfiniTranseon.Core.Updates;
 
@@ -131,10 +132,10 @@ public sealed class LocalModelManagementService : IManagedModelGateway
         return new LocalModelManagementService(
             catalogs,
             packages,
-            Path.Combine(AppContext.BaseDirectory, CatalogFileName),
+            Path.Combine(InstallDirectory.Path, CatalogFileName),
             model => LocalModelRuntimeAvailability.IsReady(
                 model,
-                AppContext.BaseDirectory),
+                InstallDirectory.Path),
             statusLog,
             usage);
     }

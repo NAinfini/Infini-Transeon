@@ -48,7 +48,7 @@ public static class EngineHostLocator
 
     /// <summary>Probe every known location and report the first hit plus all searched paths.</summary>
     public static EngineHostLocateResult Locate() => Locate(
-        AppContext.BaseDirectory,
+        InstallDirectory.Path,
         Environment.GetEnvironmentVariable(EnvironmentVariableName),
         File.Exists,
         File.GetLastWriteTimeUtc);

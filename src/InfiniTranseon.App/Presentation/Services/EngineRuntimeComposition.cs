@@ -540,7 +540,7 @@ public static class EngineRuntimeComposition
             $"{model.ModelId}-{model.Version}");
         var sandbox = new LocalWorkerSandboxOptions(
             Path.Combine(
-                AppContext.BaseDirectory,
+                InstallDirectory.Path,
                 LocalModelRuntimeAvailability.WorkerExecutableName),
             WorkerAssemblyPath: null,
             model.PackageDirectory,
