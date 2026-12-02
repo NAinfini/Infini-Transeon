@@ -17,7 +17,7 @@ Each release section below is also the release note on GitHub.
 - When a second area changes at the same time, its local translation no longer waits about three seconds behind the first.
 - An unchanged screen is no longer read twice before it is translated.
 - With local models, new text is translated on screen about 0.1 s sooner: the confirming second look is taken as soon as it is due, wrapped dialogue lines are read one by one instead of twice, and a fading translation no longer holds up the next one.
-- With local models on the graphics card, a new line after a pause is read and translated about 0.2 s sooner: while translation runs, the model process keeps the graphics card from dropping to its idle clocks (an RTX 4080 drew 30 to 70 W more while the screen showed no new text; it stops after 5 minutes without new text).
+- With local models on the graphics card, a new line after a pause is read and translated about 0.2 s sooner: while translation runs, the model process keeps the graphics card from dropping to its idle clocks (an RTX 4080 drew 30 to 70 W more while the screen showed no new text; it stops after 1 minute without new text).
 
 **Vertical text**
 - The columns of a vertical passage are translated together as one text instead of column by column. The translation is laid out horizontally over the columns and does not shrink below a readable size.
@@ -39,7 +39,7 @@ Each release section below is also the release note on GitHub.
 - 两个区域同时变化时，第二个区域的本地翻译不再排在第一个后面等大约 3 秒。
 - 画面没有变化时，不再识别两遍才开始翻译。
 - 使用本地模型时，新文字的译文出现在屏幕上约快 0.1 秒：用于确认的第二次查看一到时间就进行；换行的对话逐行识别，不再识别两遍；正在淡入的译文不再拖住下一条译文。
-- 在显卡上使用本地模型时，停顿之后出现的新文字识别和翻译约快 0.2 秒：翻译运行期间，模型进程让显卡不降到空闲频率（画面没有新文字时，RTX 4080 多耗 30 到 70 W；5 分钟没有新文字后停止）。
+- 在显卡上使用本地模型时，停顿之后出现的新文字识别和翻译约快 0.2 秒：翻译运行期间，模型进程让显卡不降到空闲频率（画面没有新文字时，RTX 4080 多耗 30 到 70 W；1 分钟没有新文字后停止）。
 
 **竖排文字**
 - 竖排段落的各列合成一段一起翻译，不再逐列翻译。译文在原来那几列的位置上横排显示，字号不会缩到看不清。

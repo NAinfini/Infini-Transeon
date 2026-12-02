@@ -26,7 +26,7 @@
     "values": [
       { "id": "interval", "value": 500, "unit": "ms", "range": "0-10000", "description": "Idle time after a request or the last burst before the next burst; 0 turns keep-warm off." },
       { "id": "burst", "value": 8, "unit": "requests", "range": "1-64", "description": "One-token requests per burst, two decodes each; one takes about 15 ms at full clocks and 30 ms at idle clocks." },
-      { "id": "idleLimit", "value": 300, "unit": "s", "range": "0-86400", "description": "Keep-warm pauses after this long without a request (no new text on screen) and resumes with the next request; 0 never pauses." }
+      { "id": "idleLimit", "value": 60, "unit": "s", "range": "0-86400", "description": "Keep-warm pauses after this long without a request (no new text on screen) and resumes with the next request; 0 never pauses." }
     ]
   }
 }
