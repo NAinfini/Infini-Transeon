@@ -9,6 +9,8 @@
       Compressed="yes">
     <SummaryInformation Description="Infini-Transeon Windows game translation overlay" />
     <MediaTemplate EmbedCab="yes" />
+    <Icon Id="AppIcon.exe" SourceFile="$(PublishDir)\InfiniTranseon.App.exe" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.exe" />
     <!-- Keep removal of the previous version inside the install transaction so a
          failed upgrade restores the working application. -->
     <MajorUpgrade
@@ -39,6 +41,7 @@
                 Directory="ProgramMenuFolder"
                 Name="Infini-Transeon"
                 WorkingDirectory="INSTALLFOLDER"
+                Icon="AppIcon.exe"
                 Advertise="yes" />
           </File>
         </Component>

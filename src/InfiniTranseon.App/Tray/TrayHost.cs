@@ -133,6 +133,9 @@ public sealed class TrayHost : IDisposable
         }
     }
 
+    /// <summary>The application's own icon, which the SDK embeds from ApplicationIcon as resource 32512.</summary>
+    internal static nint LoadApplicationIcon() => LoadIcon(GetModuleHandle(null), new nint(IdiApplication));
+
     private NotifyIconData CreateIconData(uint operation)
     {
         EngineRuntimeStatus status = _runtime.Status;
@@ -146,7 +149,9 @@ public sealed class TrayHost : IDisposable
             EngineRuntimeStatus.Running => IdiInformation,
             _ => IdiApplication,
         };
-        nint icon = LoadIcon(nint.Zero, new nint(iconId));
+        nint icon = iconId == IdiApplication
+            ? LoadApplicationIcon()
+            : LoadIcon(nint.Zero, new nint(iconId));
         if (icon == nint.Zero)
         {
             throw new Win32Exception(Marshal.GetLastWin32Error(), "tray.icon.loadFailed");

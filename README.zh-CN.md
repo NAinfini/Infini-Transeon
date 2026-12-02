@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/brand/logo-256.png" alt="Infini-Transeon" width="128"></p>
+
 # Infini-Transeon
 
 [English](README.md) | [简体中文](README.zh-CN.md)

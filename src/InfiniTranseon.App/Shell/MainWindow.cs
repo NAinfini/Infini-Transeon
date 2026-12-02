@@ -51,6 +51,7 @@ public sealed class MainWindow : Window, IAppHost
         _tray = new TrayHost(_runtime, _statusLog, DispatcherQueue);
         _tray.OpenRequested += (_, _) => ShowAndActivate();
         _tray.ExitRequested += (_, _) => Exit();
+        AppWindow.SetIcon(Microsoft.UI.Win32Interop.GetIconIdFromIcon(TrayHost.LoadApplicationIcon()));
         AppWindow.Resize(Scale(new SizeInt32(1200, 800)));
         AppWindow.Closing += OnClosing;
         Closed += (_, _) => _tray.Dispose();
