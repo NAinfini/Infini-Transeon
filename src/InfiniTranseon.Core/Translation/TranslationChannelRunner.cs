@@ -267,7 +267,12 @@ public sealed class TranslationChannelRunner
         try
         {
             lease = await _dispatch.AcquireAsync(
-                options.ProfileId, providerId, request.CostReservation, cancellationToken).ConfigureAwait(false);
+                options.ProfileId,
+                providerId,
+                request.CostReservation,
+                cancellationToken,
+                paced: !_providers.TryGetDescriptor(providerId, out ProviderDescriptor? dispatched) ||
+                    dispatched!.RequiresNetwork).ConfigureAwait(false);
         }
         catch (ProviderDispatchRejectedException exception)
         {

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using InfiniTranseon.Contracts.Probes;
 using InfiniTranseon.Contracts.Runtime;
 using Microsoft.ML.OnnxRuntime;
@@ -53,6 +54,7 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
     private readonly Func<PaddleOcrModelSet, IDisposable>? _acquireModelLease;
     private readonly VisionBlockReader? _vision;
     private readonly Action<string>? _visionFallback;
+    private readonly Dictionary<RegionId, LastReading> _lastReadings = [];
     private readonly Func<bool>? _visionReady;
     private int _loadingReported;
     private readonly Dictionary<string, LoadedEngine> _engines = new(StringComparer.Ordinal);
@@ -132,11 +134,24 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
         }
 
         long start = Stopwatch.GetTimestamp();
-        // Detection and the CPU recognizer take tens to hundreds of milliseconds; running them inline
-        // would block whichever thread the caller awaited on, which for the wizard is the UI thread.
+        // The text gate confirms a new text with a second observation of the same unchanged image.
+        // Reading byte-identical pixels again with the same models gives the same lines by
+        // construction, so the second observation reuses the first reading instead of spending
+        // another detection and vision pass on it; the confirmation itself still takes place.
+        byte[] crop = SHA256.HashData(request.EncodedCrop.Span);
+        LastReading? last;
+        lock (_lastReadings)
+            _lastReadings.TryGetValue(request.RegionId, out last);
         PaddleOcrReading reading;
-        try
+        if (last is not null && last.Matches(crop, request.LanguageTag!, tier, vision is not null))
         {
+            reading = last.Reading;
+        }
+        else try
+        {
+            // Detection and the CPU recognizer take tens to hundreds of milliseconds; running them
+            // inline would block whichever thread the caller awaited on, which for the wizard is the
+            // UI thread.
             reading = await Task.Run(async () =>
             {
                 try
@@ -160,6 +175,9 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
         }
         if (vision is not null && !reading.ReadWithVision)
             FallBackToRecognizer(PaddleOcrUnavailableException.VisionNoGpuCode);
+        lock (_lastReadings)
+            _lastReadings[request.RegionId] = new LastReading(
+                crop, request.LanguageTag!, tier, vision is not null && reading.ReadWithVision, reading);
         TimeSpan latency = Stopwatch.GetElapsedTime(start);
 
         return new OcrProbeResult(
@@ -167,6 +185,21 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
             [.. reading.Lines.Select(line => ToTextLine(line, request.PixelWidth, request.PixelHeight))],
             latency,
             ManagedPaddleOcrModelCatalog.NormalizeLanguageTag(request.LanguageTag));
+    }
+
+    /// <summary>
+    /// The last reading of a region and what produced it: the crop's hash, the language, the tier
+    /// and whether the vision model read it. Any difference means the image is read again.
+    /// </summary>
+    private sealed record LastReading(
+        byte[] Crop,
+        string LanguageTag,
+        PaddleOcrTier Tier,
+        bool Vision,
+        PaddleOcrReading Reading)
+    {
+        public bool Matches(byte[] crop, string languageTag, PaddleOcrTier tier, bool vision) =>
+            Crop.AsSpan().SequenceEqual(crop) && LanguageTag == languageTag && Tier == tier && Vision == vision;
     }
 
     /// <summary>Switches the accurate tier to the CPU recognizer for good and reports why, once.</summary>

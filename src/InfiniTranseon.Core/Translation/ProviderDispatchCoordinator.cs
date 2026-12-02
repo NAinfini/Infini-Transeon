@@ -87,11 +87,18 @@ public sealed class ProviderDispatchCoordinator : IDisposable
             _budgets[(profileId, providerId, billingUnit, currency)] = new BudgetState(limit);
     }
 
+    /// <param name="paced">
+    /// Whether the provider's requests are paced to <see cref="ProviderDispatchLimits.RequestsPerMinute"/>.
+    /// The pace spreads an online service's quota over a minute of changing screens; a model on this
+    /// PC has no quota, and pacing it made a second area wait up to three seconds for its turn.
+    /// Concurrency limits apply either way.
+    /// </param>
     public async ValueTask<ProviderDispatchLease> AcquireAsync(
         Guid profileId,
         string providerId,
         ProviderCostReservation cost,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool paced = true)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (profileId == Guid.Empty)
@@ -124,7 +131,7 @@ public sealed class ProviderDispatchCoordinator : IDisposable
             await provider.WaitAsync(cancellationToken).ConfigureAwait(false);
             providerHeld = true;
             TimeSpan delay;
-            while ((delay = bucket.TakeOrDelay()) > TimeSpan.Zero)
+            while (paced && (delay = bucket.TakeOrDelay()) > TimeSpan.Zero)
                 await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
             return new ProviderDispatchLease(
                 this, profileId, providerId, cost, reserved, profile, provider);

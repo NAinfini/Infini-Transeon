@@ -28,5 +28,14 @@ public sealed class ProviderDispatchCoordinatorTests
         Array.Sort(times);
         Assert.True(times[0] >= 95, $"First paced request arrived at {times[0]} ms");
         Assert.True(times[1] - times[0] >= 95, $"Waiting requests shared a token: {times[1] - times[0]} ms apart");
+
+        // A model on this PC has no quota to pace: it acquires at once although the bucket is empty.
+        double unpacedStart = watch.Elapsed.TotalMilliseconds;
+        await using (await dispatch.AcquireAsync(
+            profile, "provider", cost, TestContext.Current.CancellationToken, paced: false))
+        {
+        }
+        double unpaced = watch.Elapsed.TotalMilliseconds - unpacedStart;
+        Assert.True(unpaced < 90, $"An unpaced request waited {unpaced} ms");
     }
 }
