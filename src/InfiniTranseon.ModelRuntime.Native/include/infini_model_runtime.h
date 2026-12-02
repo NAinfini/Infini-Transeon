@@ -69,6 +69,9 @@ INFINI_MODEL_API int32_t INFINI_MODEL_CALL infini_llama_runtime_generate(
     char* error_utf8,
     size_t error_capacity);
 
+/* The chat template the GGUF file carries (owned by the runtime), or NULL when it has none. */
+INFINI_MODEL_API const char* INFINI_MODEL_CALL infini_llama_runtime_chat_template(void* runtime);
+
 INFINI_MODEL_API void INFINI_MODEL_CALL infini_llama_runtime_destroy(void* runtime);
 
 #ifdef __cplusplus

@@ -240,6 +240,12 @@ int32_t INFINI_MODEL_CALL infini_llama_runtime_generate(
     }
 }
 
+const char* INFINI_MODEL_CALL infini_llama_runtime_chat_template(void* runtime) {
+    return runtime == nullptr
+        ? nullptr
+        : llama_model_chat_template(static_cast<llama_runtime*>(runtime)->model, nullptr);
+}
+
 void INFINI_MODEL_CALL infini_llama_runtime_destroy(void* runtime) {
     delete static_cast<llama_runtime*>(runtime);
 }

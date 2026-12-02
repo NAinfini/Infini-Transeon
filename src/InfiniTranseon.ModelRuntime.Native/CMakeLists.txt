@@ -70,6 +70,15 @@ FetchContent_Declare(
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     EXCLUDE_FROM_ALL
 )
+# llama.dll and ggml-base.dll hand each other FILE pointers and heap blocks, which a CRT linked
+# statically into each DLL cannot share. The Windows-provided Universal CRT is linked dynamically
+# instead (the "hybrid CRT"): one C runtime for every DLL, and still no Visual C++ redistributable.
+if(MSVC)
+    add_link_options(
+        "/NODEFAULTLIB:libucrt$<$<CONFIG:Debug>:d>.lib"
+        "ucrt$<$<CONFIG:Debug>:d>.lib"
+    )
+endif()
 # Shared only inside llama.cpp's scope. llama.cpp is C++17: its u8 literals are char8_t in C++20.
 set(BUILD_SHARED_LIBS ON)
 set(CMAKE_CXX_STANDARD 17)

@@ -15,6 +15,8 @@ public sealed partial class LlamaHyMtRuntime : ILocalModelRuntime
     private const int MaximumOutputTokensPerLine = 1024;
     private readonly string _modelId;
     private readonly NativeRuntimeHandle _runtime;
+    private readonly string _turnPrefix;
+    private readonly string _turnSuffix;
 
     // The model card asks for the Chinese prompt with Chinese language names whenever Chinese is on
     // either side of the pair, and the English prompt with English names otherwise.
@@ -61,6 +63,15 @@ public sealed partial class LlamaHyMtRuntime : ILocalModelRuntime
         _modelId = modelId;
         _runtime = runtime;
         UsesGpu = usesGpu != 0;
+        // Tencent's GGUF conversions do not share one chat format: the 1.8B file speaks the
+        // Hunyuan-dense turn tokens, the 7B file the original Hy-MT2 ones. Each file's own template
+        // says which, for a single user turn with no system prompt.
+        string template = Marshal.PtrToStringUTF8(NativeMethods.ChatTemplate(_runtime)) ?? string.Empty;
+        (_turnPrefix, _turnSuffix) = template.Contains("<｜hy_User｜>", StringComparison.Ordinal)
+            ? ("<｜hy_begin▁of▁sentence｜><｜hy_User｜>", "<｜hy_Assistant｜>")
+            : template.Contains("<|extra_0|>", StringComparison.Ordinal)
+                ? ("<|startoftext|>", "<|extra_0|>")
+                : throw new InvalidDataException("The local model's chat template is not a Hy-MT2 one.");
     }
 
     /// <summary>Whether the model ended up on a GPU rather than the CPU.</summary>
@@ -100,8 +111,7 @@ public sealed partial class LlamaHyMtRuntime : ILocalModelRuntime
             string instruction = chinese
                 ? $"将以下文本翻译为{target.Chinese}，注意只需要输出翻译后的结果，不要额外解释：\n\n{line}"
                 : $"Translate the following text into {target.English}. Note that you should only output the translated result without any additional explanation:\n\n{line}";
-            // The model's chat template for a single user turn with no system prompt.
-            string prompt = "<|startoftext|>" + instruction + "<|extra_0|>";
+            string prompt = _turnPrefix + instruction + _turnSuffix;
             int status = NativeMethods.Generate(
                 _runtime,
                 prompt,
@@ -179,6 +189,12 @@ public sealed partial class LlamaHyMtRuntime : ILocalModelRuntime
             out nuint outputBytes,
             [Out] byte[] error,
             nuint errorCapacity);
+
+        [LibraryImport(
+            CTranslate2MadladRuntime.NativeLibraryName,
+            EntryPoint = "infini_llama_runtime_chat_template")]
+        [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+        internal static partial IntPtr ChatTemplate(NativeRuntimeHandle runtime);
 
         [LibraryImport(
             CTranslate2MadladRuntime.NativeLibraryName,

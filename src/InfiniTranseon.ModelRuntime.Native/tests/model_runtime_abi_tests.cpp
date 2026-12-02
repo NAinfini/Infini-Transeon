@@ -43,7 +43,8 @@ int main() {
     runtime = reinterpret_cast<void*>(1);
     if (infini_llama_runtime_create(nullptr, -1, &runtime, &uses_gpu, error.data(), error.size()) !=
             INFINI_MODEL_INVALID_ARGUMENT ||
-        runtime != nullptr || uses_gpu != 0) {
+        runtime != nullptr || uses_gpu != 0 ||
+        infini_llama_runtime_chat_template(nullptr) != nullptr) {
         return 4;
     }
     infini_llama_runtime_destroy(nullptr);
