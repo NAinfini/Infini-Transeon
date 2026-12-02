@@ -34,6 +34,10 @@ export type ThemePreference = 'system' | 'light' | 'dark';
 export type UiLanguage = 'en-US' | 'zh-CN';
 export type HistoryRetention = 'off' | 'days30' | 'days90';
 export type TriggerMode = 'continuous' | 'onHotkey';
+/** Which engine reads text on this PC: 'automatic' is Windows where it has the language, else PP-OCR balanced. */
+export type OcrBackend = 'automatic' | 'windows' | 'local' | 'localAccurate';
+/** Local text recognition tiers: Windows (fast), PP-OCRv6 small (balanced), PP-OCRv6 medium (accurate). */
+export type OcrTier = 'fast' | 'balanced' | 'accurate';
 
 export type HotkeyAction =
   | 'ToggleOverlay'
@@ -76,6 +80,7 @@ export interface Settings {
   strictOffline: boolean;
   historyRetention: HistoryRetention;
   hotkeys: Hotkey[];
+  ocrBackend: OcrBackend;
 }
 
 export interface Language {
@@ -156,8 +161,8 @@ export interface LocalModel {
   targetLanguages: string[];
   canInstall: boolean;
   canRemove: boolean;
-  /** Where the catalog offers a choice of translation models: the quick one or the careful one. */
-  tier: 'fast' | 'accurate' | null;
+  /** Where the catalog offers a choice of models: the quick one, the middle one or the careful one. */
+  tier: 'fast' | 'balanced' | 'accurate' | null;
   /** Practical with a graphics card; slow on the CPU alone. */
   prefersGpu: boolean;
 }
@@ -188,14 +193,15 @@ export interface OcrTestResult {
 }
 
 /**
- * The local text recognition the runtime picks for a source language: Windows (recognizerTag is the
- * pack it holds) or PP-OCR (models are the packages it needs); 'none' when the catalog has no
- * PP-OCR recognizer for the language.
+ * The local text recognition for a source language at one tier: Windows (recognizerTag is the pack
+ * it holds) or PP-OCR (models are the packages it needs); 'none' when Windows has no recognizer for
+ * the language (fast) or the catalog has no PP-OCR recognizer for it (balanced, accurate).
  */
 export interface OcrPlan {
   engine: 'windows' | 'ppocr' | 'none';
   recognizerTag: string | null;
   models: LocalModel[];
+  tier: OcrTier;
 }
 
 export interface ProviderTestResult {
@@ -410,7 +416,8 @@ export interface Methods {
   'targets.thumbnail': { params: { targetId: string }; result: Snapshot };
   /** Reads one area of a still frame taken now with the runtime's OCR. */
   'ocr.test': { params: { targetId: string; region: NormalizedRect; sourceLanguage: string }; result: OcrTestResult };
-  'ocr.plan': { params: { sourceLanguage: string }; result: OcrPlan };
+  /** Without a tier: the saved choice. */
+  'ocr.plan': { params: { sourceLanguage: string; tier?: OcrTier }; result: OcrPlan };
   'hotkeys.targets': { params: Record<string, never>; result: HotkeyTarget[] };
   'providers.list': { params: Record<string, never>; result: Provider[] };
   'providers.setKey': { params: { providerId: string; referenceId: string | null; secret: string }; result: Provider };

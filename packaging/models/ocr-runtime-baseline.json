@@ -6,7 +6,7 @@
     "architecture": "x64",
     "defaultExecutionProvider": "cpu",
     "optionalExecutionProviders": ["winml"],
-    "minimumOpset": 11,
+    "minimumOpset": 7,
     "maximumOpset": 23
   },
   "modelsDownloadedOnlyOnUserRequest": true,

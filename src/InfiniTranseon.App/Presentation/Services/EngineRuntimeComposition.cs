@@ -1,4 +1,4 @@
-﻿using InfiniTranseon.Contracts.Runtime;
+using InfiniTranseon.Contracts.Runtime;
 using InfiniTranseon.Contracts.Translation;
 using InfiniTranseon.Core.Ocr;
 using InfiniTranseon.Core.Privacy;
@@ -380,6 +380,7 @@ public static class EngineRuntimeComposition
                         ? null
                         : () => new PaddleOcrProbe(
                             new ManagedPaddleOcrModelCatalog(appData!.ModelDirectory),
+                            () => OcrRuntimeBackendResolver.LocalTier(ocrBackend),
                             modelSet => AcquirePaddleOcrUsage(localModels, modelSet)),
                 });
             return EngineRuntimeService.CreateForLaunch(
@@ -404,16 +405,9 @@ public static class EngineRuntimeComposition
         ArgumentNullException.ThrowIfNull(localModels);
         ArgumentNullException.ThrowIfNull(modelSet);
         var identities = new HashSet<(string ModelId, string Version)>();
-        foreach (string path in new[]
+        foreach (string path in new[] { modelSet.DetectionModelPath, modelSet.RecognitionModelPath })
         {
-            modelSet.DetectionModelPath,
-            modelSet.RecognitionModelPath,
-            modelSet.ClassificationModelPath,
-        }.OfType<string>())
-        {
-            DirectoryInfo slot = Directory.GetParent(path)
-                ?? throw new InvalidDataException("OCR model path has no package slot.");
-            DirectoryInfo version = slot.Parent
+            DirectoryInfo version = Directory.GetParent(path)
                 ?? throw new InvalidDataException("OCR model path has no package version.");
             DirectoryInfo model = version.Parent
                 ?? throw new InvalidDataException("OCR model path has no package identity.");

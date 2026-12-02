@@ -38,8 +38,14 @@ public enum OcrBackendPreference
     /// <summary>Always Windows, and fail plainly when it has no recognizer for the language.</summary>
     Windows,
 
-    /// <summary>Always the downloaded PP-OCR models, even where Windows would also work.</summary>
+    /// <summary>
+    /// Always the downloaded PP-OCR models (the balanced tier, PP-OCRv6 small), even where Windows
+    /// would also work.
+    /// </summary>
     Local,
+
+    /// <summary>Always the downloaded PP-OCR models of the accurate tier (PP-OCRv6 medium).</summary>
+    LocalAccurate,
 }
 
 public sealed record HotkeySetting(

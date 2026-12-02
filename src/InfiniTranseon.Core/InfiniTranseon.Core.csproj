@@ -4,10 +4,12 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
-    <!-- Local OCR: PP-OCR detection/classification/recognition run in-process on ONNX Runtime.
-         System.Drawing decodes the PNG crop the probe contract carries. -->
+    <!-- Local OCR: PP-OCR detection and recognition run in-process on ONNX Runtime.
+         System.Drawing decodes the PNG crop the probe contract carries; YamlDotNet reads the
+         inference.yml each PP-OCR package ships (thresholds, input shape, character dictionary). -->
     <PackageReference Include="Microsoft.ML.OnnxRuntime" />
     <PackageReference Include="System.Drawing.Common" />
+    <PackageReference Include="YamlDotNet" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
   </ItemGroup>
   <ItemGroup>

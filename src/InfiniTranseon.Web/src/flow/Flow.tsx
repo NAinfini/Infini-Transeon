@@ -5,7 +5,9 @@ import type {
   LocalModel,
   ModelProgress,
   NormalizedRect,
+  OcrBackend,
   OcrPlan,
+  OcrTier,
   ProfileSummary,
   Provider,
   Snapshot,
@@ -477,6 +479,8 @@ function StepArea(props: {
 }
 
 const SERVICE_GROUPS = ['llm', 'mt', 'local'] as const;
+const OCR_TIERS: OcrTier[] = ['fast', 'balanced', 'accurate'];
+const OCR_BACKEND: Record<OcrTier, OcrBackend> = { fast: 'windows', balanced: 'local', accurate: 'localAccurate' };
 /** Local packages run on this PC; services with a selectable model are LLMs; the rest are machine translation. */
 const serviceGroup = (p: Provider): (typeof SERVICE_GROUPS)[number] =>
   p.kind === 'local' ? 'local' : p.canOverrideModel ? 'llm' : 'mt';
@@ -506,7 +510,9 @@ function StepStart(props: {
   // Text recognition: null reads on this PC (Windows or PP-OCR, as the runtime resolves it); otherwise a cloud OCR service.
   const [ocrId, setOcrId] = useState<string | null>(null);
   const [models, setModels] = useState<LocalModel[]>([]);
-  const [ocrPlan, setOcrPlan] = useState<OcrPlan | null>(null);
+  // Each local tier's plan for the game language; the saved choice applies until the user picks one here.
+  const [ocrPlans, setOcrPlans] = useState<{ saved: OcrTier; plans: Record<OcrTier, OcrPlan> } | null>(null);
+  const [chosenTier, setChosenTier] = useState<OcrTier | null>(null);
   const [choosing, setChoosing] = useState(false);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -555,9 +561,13 @@ function StepStart(props: {
 
   useEffect(() => {
     let alive = true;
-    setOcrPlan(null);
-    call('ocr.plan', { sourceLanguage }).then(
-      (plan) => alive && setOcrPlan(plan),
+    setOcrPlans(null);
+    Promise.all([
+      call('ocr.plan', { sourceLanguage }),
+      ...OCR_TIERS.map((tier) => call('ocr.plan', { sourceLanguage, tier })),
+    ]).then(
+      ([saved, ...plans]) =>
+        alive && setOcrPlans({ saved: saved.tier, plans: Object.fromEntries(plans.map((p) => [p.tier, p])) as Record<OcrTier, OcrPlan> }),
       (e) => alive && setError(errorCode(e)),
     );
     return () => {
@@ -567,6 +577,8 @@ function StepStart(props: {
 
   const translators = providers?.filter((p) => p.translation) ?? null;
   const ocrServices = providers?.filter((p) => p.ocr) ?? [];
+  const ocrTier = chosenTier ?? ocrPlans?.saved ?? null;
+  const ocrPlan = ocrPlans && ocrTier ? ocrPlans.plans[ocrTier] : null;
   const provider = translators?.find((p) => p.id === providerId) ?? null;
   const ocrProvider = ocrServices.find((p) => p.id === ocrId) ?? null;
   const modelOf = (p: Provider) => models.find((m) => m.modelId === p.modelId && m.version === p.modelVersion);
@@ -610,6 +622,8 @@ function StepStart(props: {
           await loadLocal().catch((e) => console.info(`step 3 refresh after download skipped: ${errorCode(e)}`));
         }
       }
+      if (ocrId === null && chosenTier && OCR_BACKEND[chosenTier] !== app.settings.ocrBackend)
+        await app.updateSettings({ ocrBackend: OCR_BACKEND[chosenTier] });
       const { profileId } = await call('profiles.saveQuick', {
         profileId: savedProfileId,
         name: props.target.name,
@@ -701,7 +715,35 @@ function StepStart(props: {
           ))}
         </div>
         {ocrId === null ? (
-          localOcrText && <p className="muted">{localOcrText}</p>
+          <>
+            <div className="service-options" role="group" aria-label={t('step3.ocrTier')}>
+              {OCR_TIERS.map((tier) => {
+                const plan = ocrPlans?.plans[tier];
+                const download = plan?.engine === 'ppocr' ? plan.models.filter(notInstalled) : [];
+                return (
+                  <button
+                    key={tier}
+                    className="service-option"
+                    aria-pressed={tier === ocrTier}
+                    disabled={!plan || plan.engine === 'none'}
+                    title={plan?.engine === 'none' ? t('step3.ocrNone') : undefined}
+                    onClick={() => setChosenTier(tier)}
+                  >
+                    <span>
+                      {t(`step3.ocrTier.${tier}`)}
+                      <span className="subtle" style={{ display: 'block', fontWeight: 400 }}>{t(`step3.ocrTierNote.${tier}`)}</span>
+                    </span>
+                    {download.length > 0 ? (
+                      <span className="pill no-dot">{formatBytes(download.reduce((sum, m) => sum + m.downloadBytes, 0))}</span>
+                    ) : plan && plan.engine !== 'none' ? (
+                      <span className="pill ok">{t('services.ready')}</span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+            {localOcrText && <p className="muted">{localOcrText}</p>}
+          </>
         ) : (
           ocrProvider && (
             <>

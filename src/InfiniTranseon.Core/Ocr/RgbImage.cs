@@ -5,8 +5,8 @@ using System.Runtime.Versioning;
 namespace InfiniTranseon.Core.Ocr;
 
 /// <summary>
-/// A tightly packed 24-bit RGB raster. PP-OCR wants RGB planes in NCHW order, so carrying pixels in
-/// this shape keeps the tensor builders free of stride and channel-order arithmetic.
+/// A tightly packed 24-bit RGB raster; the PP-OCR tensor builders read it into BGR planes in NCHW
+/// order.
 ///
 /// Resampling is implemented here rather than delegated to GDI+: the results must be identical on
 /// every machine for the recognizer's output to be reproducible, and GDI+ interpolation is neither
@@ -139,22 +139,6 @@ internal sealed class RgbImage
                 result.Pixels[destination + 1] = Pixels[source + 1];
                 result.Pixels[destination + 2] = Pixels[source + 2];
             }
-        }
-
-        return result;
-    }
-
-    internal RgbImage RotateHalfTurn()
-    {
-        var result = new RgbImage(Width, Height);
-        int count = Width * Height;
-        for (int index = 0; index < count; index++)
-        {
-            int source = index * 3;
-            int destination = (count - 1 - index) * 3;
-            result.Pixels[destination] = Pixels[source];
-            result.Pixels[destination + 1] = Pixels[source + 1];
-            result.Pixels[destination + 2] = Pixels[source + 2];
         }
 
         return result;

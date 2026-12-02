@@ -26,9 +26,9 @@ public sealed class PaddleOcrUnavailableException(string errorCode, string messa
 }
 
 /// <summary>
-/// Recognizes a caller-supplied crop with the downloaded PP-OCR models. Sessions are expensive to
-/// create and cheap to keep, so one engine per language is loaded on first use and held until the
-/// probe is disposed.
+/// Recognizes a caller-supplied crop with the downloaded PP-OCR models of the chosen tier. Sessions
+/// are expensive to create and cheap to keep, so one engine per model pair is loaded on first use and
+/// held until the probe is disposed.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
@@ -36,6 +36,7 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
     private sealed record LoadedEngine(PaddleOcrEngine Engine, IDisposable? ModelLease);
 
     private readonly IPaddleOcrModelCatalog _catalog;
+    private readonly Func<PaddleOcrTier> _tier;
     private readonly Func<PaddleOcrModelSet, IDisposable>? _acquireModelLease;
     private readonly Dictionary<string, LoadedEngine> _engines = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -43,9 +44,11 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
 
     public PaddleOcrProbe(
         IPaddleOcrModelCatalog catalog,
+        Func<PaddleOcrTier> tier,
         Func<PaddleOcrModelSet, IDisposable>? acquireModelLease = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+        _tier = tier ?? throw new ArgumentNullException(nameof(tier));
         _acquireModelLease = acquireModelLease;
     }
 
@@ -107,7 +110,7 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
             reading.Text,
             [.. reading.Lines.Select(line => ToTextLine(line, request.PixelWidth, request.PixelHeight))],
             latency,
-            engine.LanguageTag);
+            ManagedPaddleOcrModelCatalog.NormalizeLanguageTag(request.LanguageTag));
     }
 
     private async ValueTask<PaddleOcrEngine> ResolveEngineAsync(
@@ -120,11 +123,12 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
             PaddleOcrModelSet? modelSet;
             try
             {
-                if (!_catalog.TryResolve(languageTag, out modelSet))
+                PaddleOcrTier tier = _tier();
+                if (!_catalog.TryResolve(languageTag, tier, out modelSet))
                 {
                     throw new PaddleOcrUnavailableException(
                         PaddleOcrUnavailableException.LanguageNotInstalledCode,
-                        $"No local OCR model is installed for '{languageTag}'.");
+                        $"No {tier} local OCR model is installed for '{languageTag}'.");
                 }
             }
             catch (Exception exception) when (IsInvalidPackage(exception))
@@ -134,14 +138,15 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
                     exception.Message);
             }
 
-            if (!_engines.TryGetValue(modelSet.LanguageTag, out LoadedEngine? loaded))
+            string key = modelSet.DetectionModelPath + "|" + modelSet.RecognitionModelPath;
+            if (!_engines.TryGetValue(key, out LoadedEngine? loaded))
             {
                 IDisposable? lease = null;
                 try
                 {
                     lease = _acquireModelLease?.Invoke(modelSet);
                     loaded = new LoadedEngine(PaddleOcrEngine.Load(modelSet), lease);
-                    _engines[modelSet.LanguageTag] = loaded;
+                    _engines[key] = loaded;
                 }
                 catch (PaddleOcrUnavailableException)
                 {

@@ -761,6 +761,7 @@ public sealed class RealSettingsService : ISettingsService
     {
         CoreOcrBackend.Windows => AppOcrBackend.Windows,
         CoreOcrBackend.Local => AppOcrBackend.Local,
+        CoreOcrBackend.LocalAccurate => AppOcrBackend.LocalAccurate,
         _ => AppOcrBackend.Automatic,
     };
 
@@ -768,6 +769,7 @@ public sealed class RealSettingsService : ISettingsService
     {
         AppOcrBackend.Windows => CoreOcrBackend.Windows,
         AppOcrBackend.Local => CoreOcrBackend.Local,
+        AppOcrBackend.LocalAccurate => CoreOcrBackend.LocalAccurate,
         _ => CoreOcrBackend.Automatic,
     };
 

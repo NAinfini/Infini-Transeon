@@ -18,15 +18,14 @@ public sealed record PaddleOcrLine(
 public sealed record PaddleOcrReading(string Text, IReadOnlyList<PaddleOcrLine> Lines);
 
 /// <summary>
-/// The complete PP-OCR pipeline for one language: detect text regions, optionally correct their
-/// orientation, then recognize each one. Everything runs in-process on ONNX Runtime, so a machine
+/// The complete PP-OCR pipeline for one language: detect text regions, then recognize each one.
+/// The models' own configuration files carry everything that differs between PP-OCR generations.
+/// Everything runs in-process on ONNX Runtime, so a machine
 /// that has already downloaded the package keeps reading text with no network at all.
 ///
-/// Known limitation, stated rather than hidden: a column of vertical CJK text is detected as one
-/// tall region and rotated a quarter turn to be read, which is what the reference implementation
-/// does. That suits text which is itself rotated; for true vertical layout the glyphs end up on
-/// their side and accuracy drops. Fixing it needs a recognition model trained on vertical text, not
-/// a change here.
+/// A column of vertical CJK text is detected as one tall region and rotated a quarter turn to be
+/// read, as the reference implementation does; the PP-OCRv6 recognizer reads those sideways glyphs
+/// (the mock game's vertical scene comes back character-exact), and columns are ordered right to left.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class PaddleOcrEngine : IDisposable
@@ -38,35 +37,27 @@ public sealed class PaddleOcrEngine : IDisposable
     {
         _detector = detector;
         _recognizer = recognizer;
-        LanguageTag = string.Empty;
     }
-
-    public string LanguageTag { get; private init; }
 
     public static PaddleOcrEngine Load(PaddleOcrModelSet modelSet)
     {
         ArgumentNullException.ThrowIfNull(modelSet);
+        DetectionSettings detectionSettings = PaddleOcrConfiguration.ReadDetection(modelSet.DetectionModelPath);
+        RecognitionSettings recognitionSettings =
+            PaddleOcrConfiguration.ReadRecognition(modelSet.RecognitionModelPath);
         InferenceSession? detection = null;
-        InferenceSession? classification = null;
         InferenceSession? recognition = null;
         try
         {
             detection = new InferenceSession(modelSet.DetectionModelPath);
-            classification = modelSet.ClassificationModelPath is null
-                ? null
-                : new InferenceSession(modelSet.ClassificationModelPath);
             recognition = new InferenceSession(modelSet.RecognitionModelPath);
             return new PaddleOcrEngine(
-                new PaddleTextDetector(detection),
-                new PaddleTextRecognizer(recognition, classification))
-            {
-                LanguageTag = modelSet.LanguageTag,
-            };
+                new PaddleTextDetector(detection, detectionSettings),
+                new PaddleTextRecognizer(recognition, recognitionSettings));
         }
         catch
         {
             detection?.Dispose();
-            classification?.Dispose();
             recognition?.Dispose();
             throw;
         }

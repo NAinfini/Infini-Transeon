@@ -21,7 +21,7 @@ internal readonly record struct TextBox(int X, int Y, int Width, int Height, dou
 /// background, which the recognizer reads less reliably. Vertical runs are handled — see
 /// <see cref="TextBox.IsTall"/> — because vertical Japanese is common.
 /// </summary>
-internal sealed class PaddleTextDetector(InferenceSession session) : IDisposable
+internal sealed class PaddleTextDetector(InferenceSession session, DetectionSettings settings) : IDisposable
 {
     /// <summary>Longest side fed to the network. Larger finds smaller glyphs and costs quadratically.</summary>
     private const int MaximumSide = 960;
@@ -29,15 +29,13 @@ internal sealed class PaddleTextDetector(InferenceSession session) : IDisposable
     /// <summary>The network is fully convolutional with stride 32, so both sides must be multiples.</summary>
     private const int SizeMultiple = 32;
 
-    private const float BinaryThreshold = 0.3f;
-    private const double BoxScoreThreshold = 0.5;
-    private const double UnclipRatio = 1.5;
     private const int MinimumBoxSide = 3;
 
     private static readonly float[] Mean = [0.485f, 0.456f, 0.406f];
     private static readonly float[] StandardDeviation = [0.229f, 0.224f, 0.225f];
 
     private readonly InferenceSession _session = session;
+    private readonly DetectionSettings _settings = settings;
 
     public void Dispose() => _session.Dispose();
 
@@ -53,10 +51,12 @@ internal sealed class PaddleTextDetector(InferenceSession session) : IDisposable
             for (int x = 0; x < width; x++)
             {
                 int source = ((y * width) + x) * 3;
+                // PaddleOCR decodes with OpenCV, so its networks are trained on BGR planes and the
+                // mean and deviation apply in that order too.
                 for (int channel = 0; channel < 3; channel++)
                 {
                     input[0, channel, y, x] =
-                        ((resized.Pixels[source + channel] / 255f) - Mean[channel]) /
+                        ((resized.Pixels[source + 2 - channel] / 255f) - Mean[channel]) /
                         StandardDeviation[channel];
                 }
             }
@@ -68,7 +68,7 @@ internal sealed class PaddleTextDetector(InferenceSession session) : IDisposable
 
         double scaleX = (double)image.Width / width;
         double scaleY = (double)image.Height / height;
-        return ExtractBoxes(probabilities, width, height, scaleX, scaleY, image.Width, image.Height);
+        return ExtractBoxes(probabilities, width, height, scaleX, scaleY, image.Width, image.Height, _settings);
     }
 
     /// <summary>
@@ -93,7 +93,8 @@ internal sealed class PaddleTextDetector(InferenceSession session) : IDisposable
         double scaleX,
         double scaleY,
         int sourceWidth,
-        int sourceHeight)
+        int sourceHeight,
+        DetectionSettings settings)
     {
         var labels = new int[width * height];
         var boxes = new List<TextBox>();
@@ -102,7 +103,7 @@ internal sealed class PaddleTextDetector(InferenceSession session) : IDisposable
 
         for (int start = 0; start < labels.Length; start++)
         {
-            if (labels[start] != 0 || probabilities[0, 0, start / width, start % width] < BinaryThreshold)
+            if (labels[start] != 0 || probabilities[0, 0, start / width, start % width] < settings.BinaryThreshold)
             {
                 continue;
             }
@@ -139,7 +140,7 @@ internal sealed class PaddleTextDetector(InferenceSession session) : IDisposable
 
                         int neighbour = (ny * width) + nx;
                         if (labels[neighbour] != 0 ||
-                            probabilities[0, 0, ny, nx] < BinaryThreshold)
+                            probabilities[0, 0, ny, nx] < settings.BinaryThreshold)
                         {
                             continue;
                         }
@@ -151,12 +152,12 @@ internal sealed class PaddleTextDetector(InferenceSession session) : IDisposable
             }
 
             double score = total / count;
-            if (score < BoxScoreThreshold)
+            if (score < settings.BoxScoreThreshold)
             {
                 continue;
             }
 
-            if (Unclip(minX, minY, maxX, maxY) is not { } box)
+            if (Unclip(minX, minY, maxX, maxY, settings.UnclipRatio) is not { } box)
             {
                 continue;
             }
@@ -178,13 +179,16 @@ internal sealed class PaddleTextDetector(InferenceSession session) : IDisposable
         }
 
         // Reading order: top to bottom, then left to right, with a tolerance so that glyphs on the
-        // same visual line are not reordered by a few pixels of baseline jitter.
+        // same visual line are not reordered by a few pixels of baseline jitter. Vertical columns
+        // side by side read right to left, as vertical CJK text does.
         boxes.Sort((left, right) =>
         {
             int rowDelta = left.Y - right.Y;
             return Math.Abs(rowDelta) > Math.Max(left.Height, right.Height) / 2
                 ? rowDelta
-                : left.X - right.X;
+                : left.IsTall && right.IsTall
+                    ? right.X - left.X
+                    : left.X - right.X;
         });
         return boxes;
     }
@@ -193,7 +197,7 @@ internal sealed class PaddleTextDetector(InferenceSession session) : IDisposable
     /// Grows the region by the standard differentiable-binarization offset, area × ratio ÷ perimeter.
     /// The network is trained on shrunk polygons, so an unexpanded box clips the glyph edges.
     /// </summary>
-    private static (int X, int Y, int Width, int Height)? Unclip(int minX, int minY, int maxX, int maxY)
+    private static (int X, int Y, int Width, int Height)? Unclip(int minX, int minY, int maxX, int maxY, double unclipRatio)
     {
         double width = maxX - minX + 1;
         double height = maxY - minY + 1;
@@ -202,7 +206,7 @@ internal sealed class PaddleTextDetector(InferenceSession session) : IDisposable
             return null;
         }
 
-        double distance = width * height * UnclipRatio / (2 * (width + height));
+        double distance = width * height * unclipRatio / (2 * (width + height));
         int offset = (int)Math.Round(distance);
         return (minX - offset, minY - offset, (int)width + (offset * 2), (int)height + (offset * 2));
     }

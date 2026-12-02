@@ -127,8 +127,9 @@ public sealed class RuntimeLocalOcrDispatcherTests
     public async Task InvalidInstalledPackageReturnsStableFailure()
     {
         OcrExecutionToken token = Token();
-        using var probe = new PaddleOcrProbe(new ThrowingCatalog(
-            new InvalidDataException("duplicate models")));
+        using var probe = new PaddleOcrProbe(
+            new ThrowingCatalog(new InvalidDataException("duplicate models")),
+            () => PaddleOcrTier.Balanced);
         var sink = new RecordingSink();
         var dispatcher = new RuntimeLocalOcrDispatcher(probe, sink);
         using RuntimeEngineEvent runtimeEvent = Event(token);
@@ -169,6 +170,7 @@ public sealed class RuntimeLocalOcrDispatcherTests
         OcrExecutionToken token = Token();
         using var probe = new PaddleOcrProbe(
             new FixedCatalog(),
+            () => PaddleOcrTier.Balanced,
             _ => throw new PaddleOcrUnavailableException(
                 PaddleOcrUnavailableException.ModelBusyCode,
                 "The model is being removed."));
@@ -250,6 +252,7 @@ public sealed class RuntimeLocalOcrDispatcherTests
 
         public bool TryResolve(
             string? languageTag,
+            PaddleOcrTier tier,
             [NotNullWhen(true)] out PaddleOcrModelSet? modelSet)
         {
             modelSet = null;
@@ -263,13 +266,13 @@ public sealed class RuntimeLocalOcrDispatcherTests
 
         public bool TryResolve(
             string? languageTag,
+            PaddleOcrTier tier,
             [NotNullWhen(true)] out PaddleOcrModelSet? modelSet)
         {
             modelSet = new PaddleOcrModelSet(
                 "ja",
                 "unused-det.onnx",
-                "unused-rec.onnx",
-                null);
+                "unused-rec.onnx");
             return true;
         }
     }

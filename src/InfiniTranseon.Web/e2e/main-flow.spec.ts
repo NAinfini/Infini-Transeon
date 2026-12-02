@@ -52,9 +52,13 @@ test('missing local models download and start from step 3', async ({ page }) => 
   await page.getByRole('button', { name: 'Continue' }).click();
   await page.getByRole('button', { name: 'Continue' }).click();
 
-  // Japanese has no Windows recognizer on the mock PC, so local OCR is PP-OCR and needs a download.
+  // Japanese has no Windows recognizer on the mock PC, so the fast (Windows) tier is unavailable and
+  // the balanced PP-OCR tier is preselected; the accurate tier is chosen here and needs a download.
   await page.getByLabel('Game language').selectOption('ja');
-  await expect(page.getByText(/PP-OCR — a .* download from huggingface\.co/)).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Fast · Windows/ })).toBeDisabled();
+  await expect(page.getByRole('button', { name: /^Balanced · PP-OCRv6 small/ })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: /^Accurate · PP-OCRv6 medium/ }).click();
+  await expect(page.getByText(/PP-OCR — a 132\.3 MB download from huggingface\.co/)).toBeVisible();
   // The fast local translator is preselected when nothing is set up yet.
   await expect(page.getByRole('button', { name: /^Hy-MT2 1\.8B/ })).toHaveAttribute('aria-pressed', 'true');
 

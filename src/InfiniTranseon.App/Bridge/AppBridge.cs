@@ -286,7 +286,8 @@ public sealed class AppBridge : IStartupUpdateDialog
                     binding.Enabled,
                     binding.Scope,
                     [.. binding.EffectiveSpecificTargets.Select(target =>
-                        new HotkeyTargetRefDto(target.ProfileId.ToString(), target.ProfileTargetId.ToString()))]))]);
+                        new HotkeyTargetRefDto(target.ProfileId.ToString(), target.ProfileTargetId.ToString()))]))],
+            settings.OcrBackend);
     }
 
     private async Task<SettingsDto> UpdateSettingsAsync(SettingsPatch patch, CancellationToken cancellationToken)
@@ -335,13 +336,15 @@ public sealed class AppBridge : IStartupUpdateDialog
             HistoryRetention = patch.HistoryRetention ?? current.HistoryRetention,
             CheckUpdatesOnStartup = patch.CheckUpdatesOnStartup ?? current.CheckUpdatesOnStartup,
             Hotkeys = hotkeys,
+            OcrBackend = patch.OcrBackend ?? current.OcrBackend,
         };
         await _s.Settings.UpdateAsync(updated, cancellationToken).ConfigureAwait(true);
         if (patch.UiLanguage is not null && patch.UiLanguage != current.UiLanguage)
             _host.ApplyUiLanguage(patch.UiLanguage);
         if (patch.Hotkeys is not null)
             _host.ApplyHotkeys(hotkeys);
-        if (patch.StrictOffline is not null || patch.HistoryRetention is not null)
+        if (patch.StrictOffline is not null || patch.HistoryRetention is not null ||
+            (patch.OcrBackend is not null && patch.OcrBackend != current.OcrBackend))
             await _s.Runtime.ApplySettingsAsync(cancellationToken).ConfigureAwait(true);
         return await SettingsAsync(cancellationToken).ConfigureAwait(true);
     }
@@ -613,24 +616,39 @@ public sealed class AppBridge : IStartupUpdateDialog
     };
 
     /// <summary>
-    /// The local recognition the runtime will pick for a language (the same resolver the runtime
-    /// uses), and for PP-OCR the catalog packages it needs, so step 3 can show and download them.
+    /// The local recognition for a language at a tier — the saved choice unless the page asks about
+    /// another — with, for PP-OCR, the catalog packages it needs, so step 3 can show each tier's size
+    /// and download the chosen one. Fast is Windows; balanced and accurate are PP-OCRv6 small and
+    /// medium. "auto" always reads with Windows, as the runtime does.
     /// </summary>
     private async Task<OcrPlanDto> OcrPlanAsync(OcrPlanParams parameters, CancellationToken cancellationToken)
     {
         ApplicationSettings settings = await _s.Settings.GetSettingsAsync(cancellationToken).ConfigureAwait(true);
         string language = parameters.SourceLanguage;
-        if (OcrRuntimeBackendResolver.Resolve(
-                OcrRuntimeBackendResolver.ToPreference(settings.OcrBackend), _s.OcrLanguages, language) ==
-            RuntimeOcrBackend.Windows)
+        bool automaticLanguage = string.IsNullOrWhiteSpace(language) || language == LanguageCatalog.AutoDetectCode;
+        string tier = parameters.Tier ?? settings.OcrBackend switch
         {
-            string? tag = string.IsNullOrWhiteSpace(language) || language == LanguageCatalog.AutoDetectCode
-                ? null
-                : _s.OcrLanguages.StatusFor(language).RecognizerTag;
-            return new OcrPlanDto("windows", tag, []);
+            AppOcrBackend.Windows => "fast",
+            AppOcrBackend.Local => "balanced",
+            AppOcrBackend.LocalAccurate => "accurate",
+            _ => OcrRuntimeBackendResolver.Resolve(Core.Settings.OcrBackendPreference.Automatic, _s.OcrLanguages, language) ==
+                RuntimeOcrBackend.Windows ? "fast" : "balanced",
+        };
+        if (tier is not ("fast" or "balanced" or "accurate"))
+            throw new BridgeException("ocr.tier.unsupported", tier);
+        if (tier == "fast" || automaticLanguage)
+        {
+            if (automaticLanguage)
+                return new OcrPlanDto("windows", null, [], tier);
+            OcrLanguageStatus status = _s.OcrLanguages.StatusFor(language);
+            return status.Source == OcrLanguageSource.WindowsRecognizer
+                ? new OcrPlanDto("windows", status.RecognizerTag, [], tier)
+                : new OcrPlanDto("none", null, [], tier);
         }
+        if (ManagedPaddleOcrModelCatalog.PackageIdsFor(
+                tier == "accurate" ? PaddleOcrTier.Accurate : PaddleOcrTier.Balanced, language) is not { } needed)
+            return new OcrPlanDto("none", null, [], tier);
         IReadOnlyList<LocalModelPackageView> packages = _s.Models.GetSnapshot().Packages;
-        IReadOnlyList<string> needed = ManagedPaddleOcrModelCatalog.PackageIdsFor(language);
         LocalModelDto[] models =
         [
             .. needed
@@ -639,9 +657,8 @@ public sealed class AppBridge : IStartupUpdateDialog
                 .OfType<LocalModelPackageView>()
                 .Select(model => ToDto(model, settings.StrictOffline)),
         ];
-        return new OcrPlanDto(models.Length == needed.Count ? "ppocr" : "none", null, models);
+        return new OcrPlanDto(models.Length == needed.Count ? "ppocr" : "none", null, models, tier);
     }
-
     /// <summary>
     /// Downloads and verifies one package. The page asks first (size and licence); progress is sent
     /// as models.progress at most ten times a second; models.cancel stops it.

@@ -27,7 +27,8 @@ public sealed record SettingsDto(
     bool CloseToTray,
     bool StrictOffline,
     HistoryRetention HistoryRetention,
-    IReadOnlyList<HotkeyDto> Hotkeys);
+    IReadOnlyList<HotkeyDto> Hotkeys,
+    AppOcrBackend OcrBackend);
 
 public sealed record SettingsPatch(
     UiThemePreference? Theme,
@@ -36,7 +37,8 @@ public sealed record SettingsPatch(
     bool? CloseToTray,
     bool? StrictOffline,
     HistoryRetention? HistoryRetention,
-    IReadOnlyList<HotkeyDto>? Hotkeys);
+    IReadOnlyList<HotkeyDto>? Hotkeys,
+    AppOcrBackend? OcrBackend = null);
 
 public sealed record HelloDto(int ProtocolVersion, string AppVersion, SettingsDto Settings);
 
@@ -149,14 +151,16 @@ public sealed record OcrTestParams(string TargetId, RectDto Region, string Sourc
 
 public sealed record OcrTestDto(string Text, double LatencyMs, string? EngineLanguage);
 
-public sealed record OcrPlanParams(string SourceLanguage);
+/// <summary>Tier is "fast" (Windows), "balanced" or "accurate" (PP-OCR); null asks for the saved choice.</summary>
+public sealed record OcrPlanParams(string SourceLanguage, string? Tier = null);
 
 /// <summary>
-/// What local text recognition runs for one source language: Windows (with the recognizer tag it
-/// holds) or PP-OCR (with the catalog packages it needs); "none" when PP-OCR is needed and the
-/// catalog publishes no recognizer for the language.
+/// What local text recognition runs for one source language at one tier: Windows (with the
+/// recognizer tag it holds) or PP-OCR (with the catalog packages it needs); "none" when Windows has
+/// no recognizer for the language at the fast tier, or the catalog publishes no PP-OCR recognizer
+/// for it at the others.
 /// </summary>
-public sealed record OcrPlanDto(string Engine, string? RecognizerTag, IReadOnlyList<LocalModelDto> Models);
+public sealed record OcrPlanDto(string Engine, string? RecognizerTag, IReadOnlyList<LocalModelDto> Models, string Tier);
 
 public sealed record SetKeyParams(string ProviderId, string? ReferenceId, string Secret);
 

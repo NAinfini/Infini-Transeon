@@ -1,5 +1,6 @@
 using InfiniTranseon.Contracts.Probes;
 using InfiniTranseon.Contracts.Runtime;
+using InfiniTranseon.Core.Ocr;
 using InfiniTranseon.Core.Settings;
 
 namespace InfiniTranseon.App.Presentation.Services;
@@ -57,8 +58,13 @@ public static class OcrRuntimeBackendResolver
     {
         AppOcrBackend.Windows => OcrBackendPreference.Windows,
         AppOcrBackend.Local => OcrBackendPreference.Local,
+        AppOcrBackend.LocalAccurate => OcrBackendPreference.LocalAccurate,
         _ => OcrBackendPreference.Automatic,
     };
+
+    /// <summary>The PP-OCR tier the local recognizer runs at: accurate only when chosen, balanced otherwise.</summary>
+    public static PaddleOcrTier LocalTier(OcrBackendPreference preference) =>
+        preference == OcrBackendPreference.LocalAccurate ? PaddleOcrTier.Accurate : PaddleOcrTier.Balanced;
 
     public static RuntimeOcrBackend Resolve(
         OcrBackendPreference preference,
@@ -74,7 +80,7 @@ public static class OcrRuntimeBackendResolver
         return preference switch
         {
             OcrBackendPreference.Windows => RuntimeOcrBackend.Windows,
-            OcrBackendPreference.Local => RuntimeOcrBackend.Local,
+            OcrBackendPreference.Local or OcrBackendPreference.LocalAccurate => RuntimeOcrBackend.Local,
             _ => availability.StatusFor(languageTag).Source ==
                 OcrLanguageSource.WindowsRecognizer
                     ? RuntimeOcrBackend.Windows

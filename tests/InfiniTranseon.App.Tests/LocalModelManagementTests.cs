@@ -143,15 +143,15 @@ public sealed class LocalModelManagementTests
     public void OcrPackageIsExplicitlyInstallableButNeverExposedAsATranslator()
     {
         var package = new LocalModelPackageView(
-            "ppocr-v4-rec-ja",
-            "4.0.0",
-            "PP-OCRv4 Japanese recognition",
+            "ppocr-v5-rec-ko",
+            "5.0.0",
+            "PP-OCRv5 Korean text recognition",
             "Apache-2.0",
             LocalModelRuntimeAvailability.PpOcrOnnxRuntime,
-            ["ja"],
+            ["ko"],
             [],
-            9_753_335,
-            "models/ppocr-v4-rec-ja/4.0.0",
+            13_514_826,
+            "models/ppocr-v5-rec-ko/5.0.0",
             LocalModelInstallState.NotInstalled);
 
         using var temp = new TempDirectory();
@@ -162,7 +162,7 @@ public sealed class LocalModelManagementTests
         ProviderRow row = settings.ToLocalModelRow(package, strictOffline: false);
 
         Assert.Equal("OCR · local", row.Kind);
-        Assert.Equal("ocr.local.ppocr-v4-rec-ja", row.Id);
+        Assert.Equal("ocr.local.ppocr-v5-rec-ko", row.Id);
         Assert.False(row.IsTranslationProvider);
         Assert.True(row.IsOcrProvider);
         Assert.False(row.IsSelectable);

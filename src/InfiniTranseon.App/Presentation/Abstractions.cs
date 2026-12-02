@@ -31,6 +31,7 @@ public enum AppOcrBackend
     Automatic,
     Windows,
     Local,
+    LocalAccurate,
 }
 
 public sealed record ApplicationSettings(

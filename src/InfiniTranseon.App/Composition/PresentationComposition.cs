@@ -165,7 +165,10 @@ public static class PresentationComposition
                 provider.GetRequiredService<OcrBackendPreferenceSource>();
             return new SelectingOcrProbe(
                 new WindowsMediaOcrProbe(),
-                new PaddleOcrProbe(provider.GetRequiredService<IPaddleOcrModelCatalog>()),
+                new PaddleOcrProbe(
+                    provider.GetRequiredService<IPaddleOcrModelCatalog>(),
+                    () => OcrRuntimeBackendResolver.LocalTier(
+                        OcrRuntimeBackendResolver.ToPreference(preference.Current))),
                 provider.GetRequiredService<IOcrLanguageAvailability>(),
                 () => preference.Current);
         });

@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Diagnostics;
 using System.Text;
 using InfiniTranseon.Contracts.Security;
+using InfiniTranseon.Core.Ocr;
 using InfiniTranseon.Core.Translation.Local;
 using InfiniTranseon.Core.Updates;
 
@@ -250,21 +251,29 @@ public sealed class TrustManifestSchemaTests
                 file.Sha256 == "9f96256500f3fc1ab4d64336b58f52a949a95ad7516b0c229476eef782f9f77b");
             Assert.Equal("fast", Assert.Single(catalog.Models, entry => entry.ModelId == "hy-mt2-1.8b").Tier);
 
-            // OCR ships as a shared detector plus one recognizer per language, so a user who reads
-            // two languages downloads the 5 MB detector once rather than twice.
-            ModelCatalogEntry detector = Assert.Single(
+            // OCR ships as one upstream PaddlePaddle ONNX export per package, pinned to a revision:
+            // a detector and a recognizer per tier, plus PP-OCRv5 Korean, which PP-OCRv6 lacks. Every
+            // package id the resolver asks for is published.
+            ModelCatalogEntry recognizer = Assert.Single(
                 catalog.Models,
-                entry => entry.ModelId == "ppocr-v4-base");
-            Assert.Equal("ppocr-onnx-v4", detector.Runtime);
+                entry => entry.ModelId == "ppocr-v6-small-rec");
+            Assert.Equal(("ppocr-onnx-v6", "balanced"), (recognizer.Runtime, recognizer.Tier));
             Assert.Equal(
-                ["det/ch_PP-OCRv4_det_mobile.onnx", "cls/ch_ppocr_mobile_v2.0_cls_mobile.onnx"],
-                detector.Files.Select(file => file.RelativePath));
-            Assert.Equal(
-                ["ppocr-v4-rec-en", "ppocr-v4-rec-ja", "ppocr-v4-rec-zh-hans"],
-                catalog.Models
-                    .Where(entry => entry.Runtime == "ppocr-onnx-v4" && entry.ModelId != "ppocr-v4-base")
-                    .Select(entry => entry.ModelId)
-                    .Order(StringComparer.Ordinal));
+                "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/",
+                Assert.Single(recognizer.DownloadOrigins).AbsoluteUri);
+            Assert.Contains(recognizer.Files, file =>
+                file.RelativePath == "inference.onnx" &&
+                file.ByteSize == 21_159_378L &&
+                file.Sha256 == "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634");
+            foreach (PaddleOcrTier tier in Enum.GetValues<PaddleOcrTier>())
+            {
+                foreach (string language in recognizer.SourceLanguages.Append("ko"))
+                {
+                    Assert.All(
+                        ManagedPaddleOcrModelCatalog.PackageIdsFor(tier, language)!,
+                        id => Assert.Contains(catalog.Models, entry => entry.ModelId == id));
+                }
+            }
         }
         finally
         {

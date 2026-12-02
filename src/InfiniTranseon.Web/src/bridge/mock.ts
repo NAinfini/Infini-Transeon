@@ -12,6 +12,7 @@ import {
   type LocalModel,
   type Methods,
   type OcrPlan,
+  type OcrTier,
   type MethodName,
   type ProfileSettings,
   type ProfileSummary,
@@ -51,6 +52,7 @@ export function createMockTransport(): Transport {
     closeToTray: true,
     strictOffline: false,
     historyRetention: 'days30',
+    ocrBackend: 'automatic',
     hotkeys: (
       [
         ['ToggleOverlay', 'Ctrl+Alt+O', true],
@@ -128,28 +130,36 @@ export function createMockTransport(): Transport {
     }),
   ];
 
-  // Mirrors the signed catalog: Hy-MT2 translation, and PP-OCR as a shared base plus one recognizer per language.
-  const ocrModel = (modelId: string, name: string, downloadBytes: number, sourceLanguages: string[]): LocalModel => ({ modelId, version: '4.0.0', name, kind: 'ocr', state: 'notInstalled', downloadBytes, license: 'Apache-2.0', runtime: 'ppocr-onnx-v4', sourceLanguages, targetLanguages: [], canInstall: true, canRemove: false, tier: null, prefersGpu: false });
+  // Mirrors the signed catalog: Hy-MT2 translation; PP-OCR as a detector plus a recognizer per tier
+  // (PP-OCRv6 small = balanced, medium = accurate), and the PP-OCRv5 Korean recognizer for both.
+  const unified = ['de', 'en', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'tr', 'zh-Hans', 'zh-Hant'];
+  const ocrModel = (modelId: string, name: string, downloadBytes: number, sourceLanguages: string[], tier: LocalModel['tier']): LocalModel => ({ modelId, version: '6.0.0', name, kind: 'ocr', state: 'notInstalled', downloadBytes, license: 'Apache-2.0', runtime: 'ppocr-onnx-v6', sourceLanguages, targetLanguages: [], canInstall: true, canRemove: false, tier, prefersGpu: false });
   const models: LocalModel[] = [
     { modelId: 'hy-mt2-1.8b', version: '1.0.0', name: 'Hy-MT2 1.8B Q8_0', kind: 'translation', state: 'notInstalled', downloadBytes: 1_908_528_192, license: 'Apache-2.0', runtime: 'llama-cpp-hy-mt-v1', sourceLanguages: ['auto', 'en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], targetLanguages: ['en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], canInstall: true, canRemove: false, tier: 'fast', prefersGpu: false },
     { modelId: 'hy-mt2-7b', version: '1.0.0', name: 'Hy-MT2 7B Q4_K_M', kind: 'translation', state: 'notInstalled', downloadBytes: 4_624_648_896, license: 'Apache-2.0', runtime: 'llama-cpp-hy-mt-v1', sourceLanguages: ['auto', 'en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], targetLanguages: ['en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], canInstall: true, canRemove: false, tier: 'accurate', prefersGpu: true },
-    ocrModel('ppocr-v4-base', 'PP-OCRv4 detection', 4_900_000, []),
-    ocrModel('ppocr-v4-rec-ja', 'PP-OCRv4 Japanese', 9_100_000, ['ja']),
-    ocrModel('ppocr-v4-rec-zh-hans', 'PP-OCRv4 Chinese (Simplified)', 10_400_000, ['zh-Hans']),
-    ocrModel('ppocr-v4-rec-en', 'PP-OCRv4 English', 7_600_000, ['en']),
+    ocrModel('ppocr-v6-small-det', 'PP-OCRv6 small text detection', 9_881_397, [], 'balanced'),
+    ocrModel('ppocr-v6-small-rec', 'PP-OCRv6 small text recognition', 21_309_957, unified, 'balanced'),
+    ocrModel('ppocr-v6-medium-det', 'PP-OCRv6 medium text detection', 62_033_723, [], 'accurate'),
+    ocrModel('ppocr-v6-medium-rec', 'PP-OCRv6 medium text recognition', 76_705_559, unified, 'accurate'),
+    { ...ocrModel('ppocr-v5-rec-ko', 'PP-OCRv5 Korean text recognition', 13_514_826, ['ko'], null), version: '5.0.0' },
   ];
   // Windows recognizer packs on the pretend PC; other languages need the PP-OCR packages.
   const windowsOcr = ['en-US', 'zh-Hans-CN'];
-  const ocrPlan = (language: string): OcrPlan => {
+  const ocrPlan = (language: string, requested?: OcrTier): OcrPlan => {
     const [primary, script] = language.toLowerCase().split('-');
     const windows = windowsOcr.find((tag) => {
       const [p, s] = tag.toLowerCase().split('-');
       return p === primary && (!script || s === script);
     });
-    if (language === 'auto' || windows) return { engine: 'windows', recognizerTag: windows ?? null, models: [] };
-    const ids = ['ppocr-v4-base', `ppocr-v4-rec-${language.toLowerCase()}`];
-    const needed = models.filter((m) => ids.includes(m.modelId));
-    return { engine: needed.length === ids.length ? 'ppocr' : 'none', recognizerTag: null, models: needed };
+    const saved: Record<Settings['ocrBackend'], OcrTier> = { automatic: windows ? 'fast' : 'balanced', windows: 'fast', local: 'balanced', localAccurate: 'accurate' };
+    const tier = requested ?? saved[settings.ocrBackend];
+    if (language === 'auto') return { engine: 'windows', recognizerTag: null, models: [], tier };
+    if (tier === 'fast') return { engine: windows ? 'windows' : 'none', recognizerTag: windows ?? null, models: [], tier };
+    const size = tier === 'accurate' ? 'medium' : 'small';
+    const recognizer = primary === 'ko' ? 'ppocr-v5-rec-ko' : unified.some((l) => l.toLowerCase() === language.toLowerCase()) ? `ppocr-v6-${size}-rec` : null;
+    if (!recognizer) return { engine: 'none', recognizerTag: null, models: [], tier };
+    const needed = [`ppocr-v6-${size}-det`, recognizer].map((id) => models.find((m) => m.modelId === id)!);
+    return { engine: 'ppocr', recognizerTag: null, models: needed, tier };
   };
   let modelCancel: (() => void) | null = null;
 
@@ -330,7 +340,7 @@ export function createMockTransport(): Transport {
       await delay(300);
       return { text: 'ようこそ、怪盗団へ。', latencyMs: 84, engineLanguage: sourceLanguage === 'auto' ? 'en-US' : sourceLanguage };
     },
-    'ocr.plan': ({ sourceLanguage }) => ocrPlan(sourceLanguage),
+    'ocr.plan': ({ sourceLanguage, tier }) => ocrPlan(sourceLanguage, tier),
     'hotkeys.targets': () =>
       profiles.flatMap((p) =>
         p.targets.map((t) => ({ profileId: p.profileId, profileTargetId: t.targetId, profileName: p.name, targetName: t.name })),

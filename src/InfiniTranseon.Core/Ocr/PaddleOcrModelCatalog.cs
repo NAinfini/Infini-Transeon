@@ -3,32 +3,48 @@ using System.Diagnostics.CodeAnalysis;
 namespace InfiniTranseon.Core.Ocr;
 
 /// <summary>
-/// The three ONNX files one recognition language needs. Classification is optional: without it the
-/// pipeline simply never flips a crop by 180°.
+/// The local recognition tiers. Both use PP-OCRv6 detection and the unified PP-OCRv6 recognizer;
+/// the accurate one runs the larger "medium" models.
+/// </summary>
+public enum PaddleOcrTier
+{
+    /// <summary>PP-OCRv6 small: the default local tier.</summary>
+    Balanced,
+
+    /// <summary>PP-OCRv6 medium: more accurate, several times the download and per-crop time.</summary>
+    Accurate,
+}
+
+/// <summary>
+/// The two models one reading needs: each path is a package's <c>inference.onnx</c>, with the
+/// package's <c>inference.yml</c> (thresholds, input shape, character dictionary) beside it.
 /// </summary>
 public sealed record PaddleOcrModelSet(
     string LanguageTag,
     string DetectionModelPath,
-    string RecognitionModelPath,
-    string? ClassificationModelPath);
+    string RecognitionModelPath);
 
 public interface IPaddleOcrModelCatalog
 {
-    /// <summary>Normalized tags (<c>ja</c>, <c>zh-hans</c>, <c>en</c>) that are ready to run offline.</summary>
+    /// <summary>Normalized tags (<c>ja</c>, <c>zh-hans</c>, <c>ko</c>) some installed tier can read offline.</summary>
     IReadOnlyList<string> InstalledLanguageTags { get; }
 
-    bool TryResolve(string? languageTag, [NotNullWhen(true)] out PaddleOcrModelSet? modelSet);
+    bool TryResolve(
+        string? languageTag,
+        PaddleOcrTier tier,
+        [NotNullWhen(true)] out PaddleOcrModelSet? modelSet);
 }
 
 /// <summary>
 /// Finds installed PP-OCR packages inside the managed model root that
 /// <see cref="Translation.Local.ModelPackageService"/> owns, which lays packages out as
-/// <c>packages/{modelId}/{version}/{relativePath}</c>.
+/// <c>packages/{modelId}/{version}/{relativePath}</c>. Every package is one upstream ONNX export:
+/// <c>inference.onnx</c> and <c>inference.yml</c> in the package root.
 ///
-/// Detection and angle classification are language-independent, so they ship once as
-/// <c>ppocr-v4-base</c> and every language adds only its recognizer, <c>ppocr-v4-rec-{tag}</c>.
-/// Duplicating the 5 MB detector into each language package would be simpler to resolve and worse
-/// for every user who reads more than one language.
+/// A tier is a detector, <c>ppocr-v6-{size}-det</c>, plus a recognizer. PP-OCRv6 reads Chinese,
+/// English, Japanese and the Latin-script languages with one recognizer, <c>ppocr-v6-{size}-rec</c>;
+/// a language it does not cover uses its own recognizer from an earlier generation when the catalog
+/// has one (Korean: PP-OCRv5 <c>ppocr-v5-rec-ko</c>), with the tier's detector.
 ///
 /// When several explicitly installed versions of a package are present, the newest wins, so an
 /// approved update takes effect the moment its directory is published and never leaves the app
@@ -36,13 +52,20 @@ public interface IPaddleOcrModelCatalog
 /// </summary>
 public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
 {
-    public const string BaseModelId = "ppocr-v4-base";
-    public const string RecognitionModelIdPrefix = "ppocr-v4-rec-";
+    public const string ModelFileName = "inference.onnx";
+    public const string ConfigurationFileName = "inference.yml";
 
     private const string PackagesDirectory = "packages";
-    private const string DetectionDirectory = "det";
-    private const string ClassificationDirectory = "cls";
-    private const string RecognitionDirectory = "rec";
+
+    /// <summary>The normalized tags the unified PP-OCRv6 recognizer's dictionary covers.</summary>
+    private static readonly string[] UnifiedLanguages =
+        ["de", "en", "es", "fr", "it", "ja", "pl", "pt", "tr", "zh-hans", "zh-hant"];
+
+    /// <summary>Languages PP-OCRv6 does not read, by primary subtag, and the recognizer that does.</summary>
+    private static readonly IReadOnlyDictionary<string, string> LanguageRecognizers =
+        new Dictionary<string, string>(StringComparer.Ordinal) { ["ko"] = "ppocr-v5-rec-ko" };
+
+    private static readonly PaddleOcrTier[] Tiers = [PaddleOcrTier.Balanced, PaddleOcrTier.Accurate];
 
     private readonly string _packagesRoot;
 
@@ -56,74 +79,75 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
     {
         get
         {
-            if (!Directory.Exists(_packagesRoot) || ResolveNewestVersionDirectory(BaseModelId) is null)
+            var tags = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (PaddleOcrTier tier in Tiers)
             {
-                return [];
-            }
-
-            var tags = new List<string>();
-            foreach (string modelDirectory in Directory.EnumerateDirectories(_packagesRoot))
-            {
-                string modelId = Path.GetFileName(modelDirectory);
-                if (!modelId.StartsWith(RecognitionModelIdPrefix, StringComparison.Ordinal))
+                if (FindModel(DetectionModelId(tier)) is null)
                 {
                     continue;
                 }
 
-                string tag = modelId[RecognitionModelIdPrefix.Length..];
-                if (tag.Length != 0 &&
-                    ResolveNewestVersionDirectory(modelId) is { } version &&
-                    FindSingleModel(version, RecognitionDirectory) is not null)
+                if (FindModel(UnifiedRecognitionModelId(tier)) is not null)
                 {
-                    tags.Add(tag);
+                    tags.UnionWith(UnifiedLanguages);
+                }
+
+                foreach ((string language, string modelId) in LanguageRecognizers)
+                {
+                    if (FindModel(modelId) is not null)
+                    {
+                        tags.Add(language);
+                    }
                 }
             }
 
-            tags.Sort(StringComparer.Ordinal);
-            return tags;
+            return [.. tags];
         }
     }
 
-    public bool TryResolve(string? languageTag, [NotNullWhen(true)] out PaddleOcrModelSet? modelSet)
+    public bool TryResolve(
+        string? languageTag,
+        PaddleOcrTier tier,
+        [NotNullWhen(true)] out PaddleOcrModelSet? modelSet)
     {
         modelSet = null;
         if (string.IsNullOrWhiteSpace(languageTag) ||
-            string.Equals(languageTag, "auto", StringComparison.OrdinalIgnoreCase))
+            string.Equals(languageTag, "auto", StringComparison.OrdinalIgnoreCase) ||
+            PackageIdsFor(tier, languageTag) is not [string detectionId, string recognitionId] ||
+            FindModel(detectionId) is not { } detection ||
+            FindModel(recognitionId) is not { } recognition)
         {
             return false;
         }
 
-        if (ResolveNewestVersionDirectory(BaseModelId) is not { } baseDirectory ||
-            FindSingleModel(baseDirectory, DetectionDirectory) is not { } detection)
-        {
-            return false;
-        }
-
-        if (MatchInstalledTag(NormalizeLanguageTag(languageTag)) is not { } tag ||
-            ResolveNewestVersionDirectory(RecognitionModelIdPrefix + tag) is not { } recognitionDirectory ||
-            FindSingleModel(recognitionDirectory, RecognitionDirectory) is not { } recognition)
-        {
-            return false;
-        }
-
-        modelSet = new PaddleOcrModelSet(
-            tag,
-            detection,
-            recognition,
-            FindSingleModel(baseDirectory, ClassificationDirectory));
+        modelSet = new PaddleOcrModelSet(NormalizeLanguageTag(languageTag), detection, recognition);
         return true;
     }
 
     /// <summary>
-    /// The package ids reading <paramref name="languageTag"/> needs: the shared base and that
-    /// language's recognizer, in install order. Whether the catalog publishes the recognizer is the
-    /// caller's question.
+    /// The package ids reading <paramref name="languageTag"/> at <paramref name="tier"/> needs, in
+    /// install order (detector, recognizer), or null when no PP-OCR recognizer covers the language.
+    /// Whether the catalog publishes them is the caller's question.
     /// </summary>
-    public static IReadOnlyList<string> PackageIdsFor(string languageTag)
+    public static IReadOnlyList<string>? PackageIdsFor(PaddleOcrTier tier, string languageTag)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(languageTag);
-        return [BaseModelId, RecognitionModelIdPrefix + NormalizeLanguageTag(languageTag)];
+        string normalized = NormalizeLanguageTag(languageTag);
+        string primary = normalized.Split('-')[0];
+        string? recognizer = LanguageRecognizers.TryGetValue(primary, out string? own)
+            ? own
+            : UnifiedLanguages.Contains(normalized, StringComparer.Ordinal) ||
+                UnifiedLanguages.Contains(primary, StringComparer.Ordinal)
+                ? UnifiedRecognitionModelId(tier)
+                : null;
+        return recognizer is null ? null : [DetectionModelId(tier), recognizer];
     }
+
+    private static string Size(PaddleOcrTier tier) => tier == PaddleOcrTier.Accurate ? "medium" : "small";
+
+    private static string DetectionModelId(PaddleOcrTier tier) => $"ppocr-v6-{Size(tier)}-det";
+
+    private static string UnifiedRecognitionModelId(PaddleOcrTier tier) => $"ppocr-v6-{Size(tier)}-rec";
 
     /// <summary>
     /// Reduces a BCP-47 tag to the <c>language</c> or <c>language-script</c> form the packages are
@@ -156,29 +180,6 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
         }
 
         return script is null ? primary : $"{primary}-{script}";
-    }
-
-    /// <summary>
-    /// Exact tag first, then the bare primary language, then any installed variant of it. The last
-    /// leg lets a profile that says <c>ja</c> use a package that a future catalog names <c>ja-jpan</c>
-    /// without the user being told to reinstall anything.
-    /// </summary>
-    private string? MatchInstalledTag(string normalized)
-    {
-        IReadOnlyList<string> installed = InstalledLanguageTags;
-        if (installed.Contains(normalized, StringComparer.Ordinal))
-        {
-            return normalized;
-        }
-
-        string primary = normalized.Split('-')[0];
-        if (installed.Contains(primary, StringComparer.Ordinal))
-        {
-            return primary;
-        }
-
-        return installed.FirstOrDefault(
-            tag => tag.StartsWith(primary + "-", StringComparison.Ordinal));
     }
 
     private string? ResolveNewestVersionDirectory(string modelId)
@@ -229,26 +230,16 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
     }
 
     /// <summary>
-    /// A package directory holds exactly the files the signed catalog listed, so more than one model
-    /// in a slot means the directory was tampered with or a partial install was published. That is
-    /// reported rather than resolved by picking one.
+    /// The package's model file in its newest installed version, or null when it is not installed.
     /// </summary>
-    private static string? FindSingleModel(string versionDirectory, string slot)
+    private string? FindModel(string modelId)
     {
-        string directory = Path.Combine(versionDirectory, slot);
-        if (!Directory.Exists(directory))
+        if (ResolveNewestVersionDirectory(modelId) is not { } version)
         {
             return null;
         }
 
-        string[] models = Directory.GetFiles(directory, "*.onnx", SearchOption.TopDirectoryOnly);
-        return models.Length switch
-        {
-            0 => null,
-            1 => models[0],
-            _ => throw new InvalidDataException(
-                $"The OCR package directory '{directory}' holds {models.Length} models where the " +
-                "catalog declares one."),
-        };
+        string model = Path.Combine(version, ModelFileName);
+        return File.Exists(model) ? model : null;
     }
 }

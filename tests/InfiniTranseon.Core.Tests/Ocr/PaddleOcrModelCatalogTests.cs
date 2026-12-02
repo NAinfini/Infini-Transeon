@@ -37,46 +37,42 @@ public sealed class PaddleOcrModelCatalogTests : IDisposable
     {
         var catalog = new ManagedPaddleOcrModelCatalog(_root);
         Assert.Empty(catalog.InstalledLanguageTags);
-        Assert.False(catalog.TryResolve("ja", out _));
+        Assert.False(catalog.TryResolve("ja", PaddleOcrTier.Balanced, out _));
     }
 
     /// <summary>
-    /// Detection lives in its own package, so a language recognizer alone must not be reported as
-    /// usable: loading it would fail at the first frame instead of at the point the user chose it.
+    /// A tier is its detector plus a recognizer: the unified PP-OCRv6 one for the languages it
+    /// covers, the language's own one (Korean, PP-OCRv5) otherwise, and none for a language neither
+    /// covers. Detection lives in its own package, so a recognizer alone is not reported as usable,
+    /// and the other tier's packages do not stand in.
     /// </summary>
     [Fact]
-    public void IgnoresLanguagePackagesWhileTheSharedDetectorIsMissing()
+    public void ResolvesATierToItsDetectorAndTheLanguagesRecognizer()
     {
-        Install("ppocr-v4-rec-ja", "1.0.0", "rec");
+        Install("ppocr-v6-small-rec", "6.0.0");
+        Install("ppocr-v5-rec-ko", "5.0.0");
         var catalog = new ManagedPaddleOcrModelCatalog(_root);
         Assert.Empty(catalog.InstalledLanguageTags);
-        Assert.False(catalog.TryResolve("ja-JP", out _));
-    }
+        Assert.False(catalog.TryResolve("ja-JP", PaddleOcrTier.Balanced, out _));
 
-    [Fact]
-    public void ResolvesTheSharedDetectorAndClassifierAlongsideTheLanguage()
-    {
-        Install("ppocr-v4-base", "1.0.0", "det", "cls");
-        Install("ppocr-v4-rec-ja", "1.0.0", "rec");
+        Install("ppocr-v6-small-det", "6.0.0");
+        Assert.Contains("ko", catalog.InstalledLanguageTags);
+        Assert.Contains("zh-hant", catalog.InstalledLanguageTags);
 
-        var catalog = new ManagedPaddleOcrModelCatalog(_root);
-        Assert.Equal(["ja"], catalog.InstalledLanguageTags);
-        Assert.True(catalog.TryResolve("ja-JP", out PaddleOcrModelSet? resolved));
-        Assert.Equal("ja", resolved!.LanguageTag);
-        Assert.EndsWith(Path.Combine("det", "model.onnx"), resolved.DetectionModelPath);
-        Assert.EndsWith(Path.Combine("cls", "model.onnx"), resolved.ClassificationModelPath!);
-        Assert.EndsWith(Path.Combine("rec", "model.onnx"), resolved.RecognitionModelPath);
-    }
+        Assert.True(catalog.TryResolve("ja-JP", PaddleOcrTier.Balanced, out PaddleOcrModelSet? japanese));
+        Assert.Equal("ja", japanese!.LanguageTag);
+        Assert.Equal(Model("ppocr-v6-small-det", "6.0.0"), japanese.DetectionModelPath);
+        Assert.Equal(Model("ppocr-v6-small-rec", "6.0.0"), japanese.RecognitionModelPath);
 
-    /// <summary>Classification is optional; without it the pipeline just never flips a crop.</summary>
-    [Fact]
-    public void ResolvesWithoutAClassifier()
-    {
-        Install("ppocr-v4-base", "1.0.0", "det");
-        Install("ppocr-v4-rec-en", "1.0.0", "rec");
+        Assert.True(catalog.TryResolve("ko-KR", PaddleOcrTier.Balanced, out PaddleOcrModelSet? korean));
+        Assert.Equal(Model("ppocr-v5-rec-ko", "5.0.0"), korean!.RecognitionModelPath);
 
-        Assert.True(new ManagedPaddleOcrModelCatalog(_root).TryResolve("en", out PaddleOcrModelSet? resolved));
-        Assert.Null(resolved!.ClassificationModelPath);
+        Assert.False(catalog.TryResolve("th", PaddleOcrTier.Balanced, out _));
+        Assert.Null(ManagedPaddleOcrModelCatalog.PackageIdsFor(PaddleOcrTier.Balanced, "th"));
+        Assert.False(catalog.TryResolve("ja", PaddleOcrTier.Accurate, out _));
+        Assert.Equal(
+            ["ppocr-v6-medium-det", "ppocr-v5-rec-ko"],
+            ManagedPaddleOcrModelCatalog.PackageIdsFor(PaddleOcrTier.Accurate, "ko"));
     }
 
     /// <summary>
@@ -86,58 +82,63 @@ public sealed class PaddleOcrModelCatalogTests : IDisposable
     [Fact]
     public void PrefersTheNewestVersionWhileAnOldCopyIsStillPresent()
     {
-        Install("ppocr-v4-base", "1.0.0", "det");
-        Install("ppocr-v4-base", "1.10.0", "det");
-        Install("ppocr-v4-rec-en", "2.0.0", "rec");
+        Install("ppocr-v6-small-det", "6.0.0");
+        Install("ppocr-v6-small-det", "6.10.0");
+        Install("ppocr-v6-small-rec", "6.0.0");
 
-        Assert.True(new ManagedPaddleOcrModelCatalog(_root).TryResolve("en", out PaddleOcrModelSet? resolved));
-        Assert.Contains(Path.Combine("ppocr-v4-base", "1.10.0"), resolved!.DetectionModelPath);
-    }
-
-    /// <summary>A profile saying "zh-CN" must find the package the catalog names "zh-hans".</summary>
-    [Fact]
-    public void MapsAChineseRegionToTheInstalledScript()
-    {
-        Install("ppocr-v4-base", "1.0.0", "det");
-        Install("ppocr-v4-rec-zh-hans", "1.0.0", "rec");
-
-        Assert.True(new ManagedPaddleOcrModelCatalog(_root).TryResolve("zh-CN", out PaddleOcrModelSet? resolved));
-        Assert.Equal("zh-hans", resolved!.LanguageTag);
+        Assert.True(new ManagedPaddleOcrModelCatalog(_root)
+            .TryResolve("en", PaddleOcrTier.Balanced, out PaddleOcrModelSet? resolved));
+        Assert.Equal(Model("ppocr-v6-small-det", "6.10.0"), resolved!.DetectionModelPath);
     }
 
     /// <summary>
-    /// The local models are per-language, so "auto" has no answer here. Returning some arbitrary
-    /// installed language would read Japanese with an English model and produce confident nonsense.
+    /// "auto" has no answer here: the runtime reads it with Windows. Returning some installed
+    /// language would read Japanese with a Korean model and produce confident nonsense.
     /// </summary>
     [Fact]
     public void RefusesAutomaticLanguageSelection()
     {
-        Install("ppocr-v4-base", "1.0.0", "det");
-        Install("ppocr-v4-rec-ja", "1.0.0", "rec");
+        Install("ppocr-v6-small-det", "6.0.0");
+        Install("ppocr-v6-small-rec", "6.0.0");
 
         var catalog = new ManagedPaddleOcrModelCatalog(_root);
-        Assert.False(catalog.TryResolve("auto", out _));
-        Assert.False(catalog.TryResolve(null, out _));
+        Assert.False(catalog.TryResolve("auto", PaddleOcrTier.Balanced, out _));
+        Assert.False(catalog.TryResolve(null, PaddleOcrTier.Balanced, out _));
     }
 
+    /// <summary>
+    /// Everything that differs between PP-OCR generations comes from the package's inference.yml:
+    /// detection thresholds, recognition height, and the dictionary in YAML's quoting (a quote
+    /// character is written '''' and must come back as one ').
+    /// </summary>
     [Fact]
-    public void ReportsAPackageThatHoldsMoreModelsThanTheCatalogDeclared()
+    public void ReadsThePackagesOwnConfiguration()
     {
-        Install("ppocr-v4-base", "1.0.0", "det");
+        Install("det", "1");
         File.WriteAllText(
-            Path.Combine(_root, "packages", "ppocr-v4-base", "1.0.0", "det", "extra.onnx"), "x");
+            Path.ChangeExtension(Model("det", "1"), ".yml"),
+            "PostProcess:\n  box_thresh: 0.45\n  name: DBPostProcess\n  thresh: 0.2\n  unclip_ratio: 1.4\n");
+        Install("rec", "1");
+        File.WriteAllText(
+            Path.ChangeExtension(Model("rec", "1"), ".yml"),
+            "PreProcess:\n  transform_ops:\n  - DecodeImage:\n      img_mode: BGR\n  - RecResizeImg:\n" +
+            "      image_shape:\n      - 3\n      - 48\n      - 320\nPostProcess:\n  name: CTCLabelDecode\n" +
+            "  character_dict:\n  - '!'\n  - ''''\n  - ~\n  - あ\n");
 
-        Assert.Throws<InvalidDataException>(
-            () => new ManagedPaddleOcrModelCatalog(_root).TryResolve("en", out _));
+        Assert.Equal(
+            new DetectionSettings(0.2f, 0.45, 1.4),
+            PaddleOcrConfiguration.ReadDetection(Model("det", "1")));
+        RecognitionSettings recognition = PaddleOcrConfiguration.ReadRecognition(Model("rec", "1"));
+        Assert.Equal(48, recognition.InputHeight);
+        Assert.Equal(["!", "'", "~", "あ"], recognition.Characters);
     }
 
-    private void Install(string modelId, string version, params string[] slots)
+    private string Model(string modelId, string version) =>
+        Path.Combine(_root, "packages", modelId, version, ManagedPaddleOcrModelCatalog.ModelFileName);
+
+    private void Install(string modelId, string version)
     {
-        foreach (string slot in slots)
-        {
-            string directory = Path.Combine(_root, "packages", modelId, version, slot);
-            Directory.CreateDirectory(directory);
-            File.WriteAllText(Path.Combine(directory, "model.onnx"), "not a real model");
-        }
-    }
-}
+        string model = Model(modelId, version);
+        Directory.CreateDirectory(Path.GetDirectoryName(model)!);
+        File.WriteAllText(model, "not a real model");
+    }}

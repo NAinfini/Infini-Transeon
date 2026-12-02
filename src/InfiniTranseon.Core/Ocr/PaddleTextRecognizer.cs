@@ -6,98 +6,66 @@ namespace InfiniTranseon.Core.Ocr;
 internal readonly record struct RecognizedText(string Text, double Confidence);
 
 /// <summary>
-/// PP-OCR recognition: an optional 0°/180° orientation classifier followed by a CRNN whose CTC
-/// output is greedily decoded against the character set the model itself carries.
+/// PP-OCR recognition: a CRNN whose CTC output is greedily decoded against the character dictionary
+/// the package's <c>inference.yml</c> declares.
 ///
-/// The character set is read from the ONNX <c>character</c> metadata entry rather than from a
-/// side-car dictionary file. This was verified against the shipped models: the Japanese recognizer
-/// declares 4400 characters and 4401 output classes, and the English one 96 and 97. That one-class
-/// surplus is the CTC blank at index 0, so character <c>i</c> occupies class <c>i + 1</c>. A model
-/// whose arithmetic disagrees is rejected at construction instead of silently decoding to gibberish.
+/// The output has one class per dictionary entry plus the CTC blank at index 0, so entry <c>i</c>
+/// is class <c>i + 1</c>. A model exported with <c>use_space_char</c> has one class more, the space,
+/// after the dictionary. Any other count means the dictionary does not belong to the model, and the
+/// model is rejected at construction instead of silently decoding to gibberish.
 /// </summary>
 internal sealed class PaddleTextRecognizer : IDisposable
 {
-    /// <summary>Fixed input height of the PP-OCRv4 recognition network.</summary>
-    private const int InputHeight = 48;
-
     private const int MinimumWidth = 16;
-    private const int MaximumWidth = 1600;
 
-    /// <summary>Above this the classifier's 180° verdict is trusted; below it the crop is left alone.</summary>
-    private const float OrientationConfidence = 0.9f;
+    /// <summary>The widest input the PP-OCR exports declare (their dynamic-shape maximum).</summary>
+    private const int MaximumWidth = 3200;
 
     private readonly InferenceSession _recognizer;
-    private readonly InferenceSession? _orientation;
+    private readonly int _inputHeight;
     private readonly string[] _characters;
 
-    internal PaddleTextRecognizer(InferenceSession recognizer, InferenceSession? orientation)
+    internal PaddleTextRecognizer(InferenceSession recognizer, RecognitionSettings settings)
     {
         ArgumentNullException.ThrowIfNull(recognizer);
+        ArgumentNullException.ThrowIfNull(settings);
         _recognizer = recognizer;
-        _orientation = orientation;
+        _inputHeight = settings.InputHeight;
 
-        if (!recognizer.ModelMetadata.CustomMetadataMap.TryGetValue("character", out string? charset) ||
-            string.IsNullOrEmpty(charset))
-        {
-            throw new InvalidDataException(
-                "The recognition model carries no 'character' metadata, so its output classes cannot " +
-                "be mapped to text.");
-        }
-
-        // PaddleOCR appends the space character to the dictionary when a model is trained with
-        // use_space_char, and the export writes that entry as a bare newline, so the split yields an
-        // empty string where a space belongs. Decoding it literally silently deletes every space
-        // from the output — "Save your progress?" came back as "Saveyourprogress?" before this line.
-        // An empty entry is never a real character, so substituting a space is unambiguous.
-        _characters = [.. charset.Split('\n').Select(entry => entry.Length == 0 ? " " : entry)];
         int classes = recognizer.OutputMetadata.Values.First().Dimensions[^1];
-        if (classes != _characters.Length + 1)
+        _characters = (classes - settings.Characters.Count) switch
         {
-            throw new InvalidDataException(
-                $"The recognition model declares {_characters.Length} characters but emits {classes} " +
-                "classes; exactly one blank class was expected. Refusing to decode against a " +
-                "mismatched character set.");
-        }
+            1 => [.. settings.Characters],
+            2 => [.. settings.Characters, " "],
+            _ => throw new InvalidDataException(
+                $"The recognition dictionary declares {settings.Characters.Count} characters but the " +
+                $"model emits {classes} classes; one blank class (and optionally a space) was " +
+                "expected. Refusing to decode against a mismatched character set."),
+        };
     }
 
-    public void Dispose()
-    {
-        _recognizer.Dispose();
-        _orientation?.Dispose();
-    }
+    public void Dispose() => _recognizer.Dispose();
 
     internal RecognizedText Recognize(RgbImage crop)
     {
         ArgumentNullException.ThrowIfNull(crop);
-        RgbImage upright = _orientation is null || !IsUpsideDown(crop)
-            ? crop
-            : crop.RotateHalfTurn();
-
         int width = Math.Clamp(
-            (int)Math.Ceiling(InputHeight * (double)upright.Width / upright.Height),
+            (int)Math.Ceiling(_inputHeight * (double)crop.Width / crop.Height),
             MinimumWidth,
             MaximumWidth);
-        RgbImage resized = upright.Resize(width, InputHeight);
+        RgbImage resized = crop.Resize(width, _inputHeight);
 
-        var input = new DenseTensor<float>([1, 3, InputHeight, width]);
+        var input = new DenseTensor<float>([1, 3, _inputHeight, width]);
         Normalize(resized, input);
         using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> outputs = _recognizer.Run(
             [NamedOnnxValue.CreateFromTensor(_recognizer.InputMetadata.Keys.First(), input)]);
         return Decode(outputs.First().AsTensor<float>());
     }
 
-    private bool IsUpsideDown(RgbImage crop)
-    {
-        RgbImage resized = crop.Resize(192, InputHeight);
-        var input = new DenseTensor<float>([1, 3, InputHeight, 192]);
-        Normalize(resized, input);
-        using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> outputs = _orientation!.Run(
-            [NamedOnnxValue.CreateFromTensor(_orientation.InputMetadata.Keys.First(), input)]);
-        Tensor<float> scores = outputs.First().AsTensor<float>();
-        return scores[0, 1] > OrientationConfidence;
-    }
-
-    /// <summary>Scales to [-1, 1], which is what the recognition and classification heads expect.</summary>
+    /// <summary>
+    /// Scales to [-1, 1] in BGR plane order, which is what the recognition head was trained on
+    /// (PaddleOCR decodes with OpenCV).
+    /// </summary>
     private static void Normalize(RgbImage image, DenseTensor<float> destination)
     {
         for (int y = 0; y < image.Height; y++)
@@ -108,12 +76,11 @@ internal sealed class PaddleTextRecognizer : IDisposable
                 for (int channel = 0; channel < 3; channel++)
                 {
                     destination[0, channel, y, x] =
-                        ((image.Pixels[source + channel] / 255f) - 0.5f) / 0.5f;
+                        ((image.Pixels[source + 2 - channel] / 255f) - 0.5f) / 0.5f;
                 }
             }
         }
     }
-
     /// <summary>
     /// Greedy CTC: take the strongest class at each timestep, collapse runs of the same class, and
     /// drop the blank. Confidence is the mean probability of the timesteps that produced a character.

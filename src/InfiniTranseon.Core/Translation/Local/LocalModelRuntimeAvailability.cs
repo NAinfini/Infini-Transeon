@@ -6,7 +6,7 @@ public static class LocalModelRuntimeAvailability
 {
     public const string PhraseTableRuntime = "phrase-table-v1";
     public const string LlamaHyMtRuntime = "llama-cpp-hy-mt-v1";
-    public const string PpOcrOnnxRuntime = "ppocr-onnx-v4";
+    public const string PpOcrOnnxRuntime = "ppocr-onnx-v6";
     public const string WorkerExecutableName = "InfiniTranseon.ModelWorker.exe";
     public const string NativeLibraryName = "InfiniTranseon.ModelRuntime.Native.dll";
     public const string OnnxRuntimeLibraryName = "onnxruntime.dll";
