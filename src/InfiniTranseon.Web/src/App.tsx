@@ -6,6 +6,7 @@ import { AppContext, stoppedRuntime, type AppState } from './state';
 import { Flow } from './flow/Flow';
 import { Advanced } from './advanced/Advanced';
 import { Check, ErrorNotice, Modal, Spinner } from './ui';
+import logoUrl from '../../../assets/brand/logo-small.svg';
 
 type View = 'main' | 'advanced';
 
@@ -103,7 +104,7 @@ function TopBar({ view, onView, runtime }: { view: View; onView: (view: View) =>
   return (
     <header className="topbar">
       <div className="brand">
-        <span className="brand-mark" aria-hidden="true" />
+        <img className="brand-mark" src={logoUrl} alt="" />
         {t('appName')}
       </div>
       <span className={`pill ${tone}`} role="status" data-testid="runtime-status">

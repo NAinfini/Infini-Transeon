@@ -6,5 +6,6 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   build: { outDir: 'dist', emptyOutDir: true, sourcemap: false },
-  server: { port: 5179, strictPort: true },
+  // The dev server may also serve the shared brand assets at the repository root.
+  server: { port: 5179, strictPort: true, fs: { allow: ['.', '../../assets/brand'] } },
 });
