@@ -20,5 +20,13 @@
       { "id": "column", "width": 64, "height": 560, "unit": "px", "range": "1-8192", "description": "a column of vertical text" },
       { "id": "panel", "width": 380, "height": 300, "unit": "px", "range": "1-8192", "description": "a quest panel of several short lines" }
     ]
+  },
+  "keepWarm": {
+    "description": "While the worker runs and no request has come for one interval, it runs a burst of one-token decodes on its GPU model so the graphics card does not drop to its idle clocks between two lines. Measured on an RTX 4080 (2026-12): about 2 s after the last request the card drops to P3 and the next PaddleOCR-VL read takes 200-330 ms instead of about 70 ms; one small decode a second does not hold the clocks, a burst of about sixteen decodes every 500 ms does. The worker looks for a waiting request before each keep-warm request, so a real one waits for at most the one in flight (at most 11 ms measured). Holding the clocks costs power while the screen shows no new text: on the same card 25 W became 56 W with the models alone and 99 W with the whole app running. Off when no model runs on a GPU.",
+    "values": [
+      { "id": "interval", "value": 500, "unit": "ms", "range": "0-10000", "description": "Idle time after a request or the last burst before the next burst; 0 turns keep-warm off." },
+      { "id": "burst", "value": 8, "unit": "requests", "range": "1-64", "description": "One-token requests per burst, two decodes each; one takes about 15 ms at full clocks and 30 ms at idle clocks." },
+      { "id": "idleLimit", "value": 300, "unit": "s", "range": "0-86400", "description": "Keep-warm pauses after this long without a request (no new text on screen) and resumes with the next request; 0 never pauses." }
+    ]
   }
 }

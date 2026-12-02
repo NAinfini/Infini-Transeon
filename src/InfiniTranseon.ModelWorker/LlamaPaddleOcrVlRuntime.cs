@@ -39,6 +39,8 @@ public sealed class LlamaPaddleOcrVlRuntime : IDisposable
     /// <summary>Whether the model ended up on a GPU rather than the CPU.</summary>
     public bool UsesGpu => _model.UsesGpu;
 
+    internal LlamaModel Model => _model;
+
     public PhraseTableTranslationResult Recognize(int width, int height, byte[] rgb, int maximumOutputCharacters)
     {
         if (width < 1 || height < 1 || rgb is null || rgb.Length != (long)width * height * 3 ||

@@ -198,6 +198,8 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
             arguments["gpuMemoryUsedMiB"] = ready.GpuMemoryUsedBytes / (1024 * 1024);
             arguments["visionOcrLoaded"] = ready.RecognizerLoaded;
             arguments["warmUpMilliseconds"] = ready.WarmUpMilliseconds;
+            // Zero says keep-warm is off: no model runs on a GPU, so there are no clocks to hold.
+            arguments["keepWarmMilliseconds"] = ready.KeepWarmMilliseconds;
         }
         else
         {
