@@ -115,6 +115,17 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
     }
 
     /// <summary>
+    /// The package ids reading <paramref name="languageTag"/> needs: the shared base and that
+    /// language's recognizer, in install order. Whether the catalog publishes the recognizer is the
+    /// caller's question.
+    /// </summary>
+    public static IReadOnlyList<string> PackageIdsFor(string languageTag)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(languageTag);
+        return [BaseModelId, RecognitionModelIdPrefix + NormalizeLanguageTag(languageTag)];
+    }
+
+    /// <summary>
     /// Reduces a BCP-47 tag to the <c>language</c> or <c>language-script</c> form the packages are
     /// named with. Region is dropped except for Chinese, where it is the only thing that says which
     /// script is meant; the mapping is the usual one and anything unrecognised is left as simplified,

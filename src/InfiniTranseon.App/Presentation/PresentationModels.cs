@@ -117,7 +117,8 @@ public sealed record ProfileEditModel(
     string TranslationProviderId,
     IReadOnlyList<ProfileRegionDraft> Regions,
     OverlayPixelRect? DesktopRegion = null,
-    IReadOnlyList<ProfileCaptureTargetDraft>? CaptureTargets = null)
+    IReadOnlyList<ProfileCaptureTargetDraft>? CaptureTargets = null,
+    string? CloudOcrProviderId = null)
 {
     public IReadOnlyList<ProfileCaptureTargetDraft> EffectiveCaptureTargets =>
         CaptureTargets is { Count: > 0 }

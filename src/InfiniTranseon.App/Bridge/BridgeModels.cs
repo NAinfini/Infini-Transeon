@@ -79,7 +79,10 @@ public sealed record ProviderDto(
     string? DefaultModel,
     bool CanOverrideModel,
     ModelReasoningEffort? ReasoningEffort,
-    bool CanOverrideReasoningEffort);
+    bool CanOverrideReasoningEffort,
+    bool Ocr,
+    string? ModelId,
+    string? ModelVersion);
 
 /// <summary>
 /// Endpoint and model overrides of one provider; null restores the provider's default. ApiKey is
@@ -142,6 +145,15 @@ public sealed record OcrTestParams(string TargetId, RectDto Region, string Sourc
 
 public sealed record OcrTestDto(string Text, double LatencyMs, string? EngineLanguage);
 
+public sealed record OcrPlanParams(string SourceLanguage);
+
+/// <summary>
+/// What local text recognition runs for one source language: Windows (with the recognizer tag it
+/// holds) or PP-OCR (with the catalog packages it needs); "none" when PP-OCR is needed and the
+/// catalog publishes no recognizer for the language.
+/// </summary>
+public sealed record OcrPlanDto(string Engine, string? RecognizerTag, IReadOnlyList<LocalModelDto> Models);
+
 public sealed record SetKeyParams(string ProviderId, string? ReferenceId, string Secret);
 
 public sealed record ClearKeyParams(string ProviderId, string? ReferenceId);
@@ -160,7 +172,8 @@ public sealed record QuickProfileParams(
     string ProviderId,
     string SourceLanguage,
     string TargetLanguage,
-    string TriggerMode);
+    string TriggerMode,
+    string? OcrProviderId = null);
 
 public sealed record ProfileIdDto(string ProfileId);
 

@@ -11,6 +11,7 @@ import {
   type GlossaryView,
   type LocalModel,
   type Methods,
+  type OcrPlan,
   type MethodName,
   type ProfileSettings,
   type ProfileSummary,
@@ -89,6 +90,9 @@ export function createMockTransport(): Transport {
     canOverrideModel: false,
     reasoningEffort: null,
     canOverrideReasoningEffort: false,
+    ocr: false,
+    modelId: null,
+    modelVersion: null,
     ...p,
   });
   const llm = (id: string, name: string, endpoint: string, model: string, kind: Provider['kind'] = 'cloud') =>
@@ -109,18 +113,46 @@ export function createMockTransport(): Transport {
     service({ id: 'deepl', name: 'DeepL' }),
     llm('openai', 'OpenAI', 'https://api.openai.com/v1/', 'gpt-4o-mini'),
     service({ id: 'google', name: 'Google Translate' }),
-    service({ id: 'local.nllb', name: 'Offline model (NLLB)', kind: 'local', selectable: false, credentials: [] }),
+    service({ id: 'translation.local.madlad', name: 'MADLAD-400 3B (offline)', kind: 'local', selectable: false, credentials: [], modelId: 'madlad', modelVersion: '1.0.0' }),
+    service({ id: 'ocr.google-cloud-vision', name: 'Google Cloud Vision', translation: false, ocr: true }),
+    service({
+      id: 'ocr.baidu',
+      name: 'Baidu OCR',
+      translation: false,
+      ocr: true,
+      credentials: [
+        { referenceId: 'ocr.baidu.client-id', name: 'Client ID', present: false },
+        { referenceId: 'ocr.baidu.client-secret', name: 'Client secret', present: false },
+      ],
+    }),
   ];
 
+  // Mirrors the signed catalog: MADLAD translation, and PP-OCR as a shared base plus one recognizer per language.
+  const ocrModel = (modelId: string, name: string, downloadBytes: number, sourceLanguages: string[]): LocalModel => ({ modelId, version: '4.0.0', name, kind: 'ocr', state: 'notInstalled', downloadBytes, license: 'Apache-2.0', runtime: 'ppocr-onnx-v4', sourceLanguages, targetLanguages: [], canInstall: true, canRemove: false });
   const models: LocalModel[] = [
-    { modelId: 'nllb-200-distilled-600m', version: '1.0.0', name: 'NLLB-200 (600M)', kind: 'translation', state: 'notInstalled', downloadBytes: 1_284_000_000, license: 'CC-BY-NC-4.0', runtime: 'ctranslate2', sourceLanguages: ['ja', 'ko', 'en'], targetLanguages: ['zh-Hans', 'en'], canInstall: true, canRemove: false },
-    { modelId: 'ppocr-v4-japan', version: '4.0.1', name: 'PP-OCRv4 Japanese', kind: 'ocr', state: 'installed', downloadBytes: 15_700_000, license: 'Apache-2.0', runtime: 'ppocr-onnx-v4', sourceLanguages: ['ja'], targetLanguages: [], canInstall: false, canRemove: true },
-    { modelId: 'ppocr-v4-korean', version: '4.0.1', name: 'PP-OCRv4 Korean', kind: 'ocr', state: 'notInstalled', downloadBytes: 14_200_000, license: 'Apache-2.0', runtime: 'ppocr-onnx-v4', sourceLanguages: ['ko'], targetLanguages: [], canInstall: true, canRemove: false },
+    { modelId: 'madlad', version: '1.0.0', name: 'MADLAD-400 3B', kind: 'translation', state: 'notInstalled', downloadBytes: 2_950_000_000, license: 'Apache-2.0', runtime: 'ctranslate2-madlad-v1', sourceLanguages: ['auto', 'en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], targetLanguages: ['en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], canInstall: true, canRemove: false },
+    ocrModel('ppocr-v4-base', 'PP-OCRv4 detection', 4_900_000, []),
+    ocrModel('ppocr-v4-rec-ja', 'PP-OCRv4 Japanese', 9_100_000, ['ja']),
+    ocrModel('ppocr-v4-rec-zh-hans', 'PP-OCRv4 Chinese (Simplified)', 10_400_000, ['zh-Hans']),
+    ocrModel('ppocr-v4-rec-en', 'PP-OCRv4 English', 7_600_000, ['en']),
   ];
+  // Windows recognizer packs on the pretend PC; other languages need the PP-OCR packages.
+  const windowsOcr = ['en-US', 'zh-Hans-CN'];
+  const ocrPlan = (language: string): OcrPlan => {
+    const [primary, script] = language.toLowerCase().split('-');
+    const windows = windowsOcr.find((tag) => {
+      const [p, s] = tag.toLowerCase().split('-');
+      return p === primary && (!script || s === script);
+    });
+    if (language === 'auto' || windows) return { engine: 'windows', recognizerTag: windows ?? null, models: [] };
+    const ids = ['ppocr-v4-base', `ppocr-v4-rec-${language.toLowerCase()}`];
+    const needed = models.filter((m) => ids.includes(m.modelId));
+    return { engine: needed.length === ids.length ? 'ppocr' : 'none', recognizerTag: null, models: needed };
+  };
   let modelCancel: (() => void) | null = null;
 
   const defaultGroup = uuid();
-  const profiles: (ProfileSettings & { providerId: string; targetLiveId: string | null })[] = [];
+  const profiles: (ProfileSettings & { providerId: string; targetLiveId: string | null; ocrProviderId?: string | null })[] = [];
   if (query.has('profiles')) {
     profiles.push(makeProfile('Persona 5 Royal', targets[1].id, [{ x: 0.1, y: 0.7, width: 0.8, height: 0.22 }], 'deepl', 'ja', 'en', 'continuous'));
     profiles.push(makeProfile('Ys VIII', null, [{ x: 0, y: 0, width: 1, height: 1 }], 'deepl', 'ja', 'en', 'onHotkey'));
@@ -296,6 +328,7 @@ export function createMockTransport(): Transport {
       await delay(300);
       return { text: 'ようこそ、怪盗団へ。', latencyMs: 84, engineLanguage: sourceLanguage === 'auto' ? 'en-US' : sourceLanguage };
     },
+    'ocr.plan': ({ sourceLanguage }) => ocrPlan(sourceLanguage),
     'hotkeys.targets': () =>
       profiles.flatMap((p) =>
         p.targets.map((t) => ({ profileId: p.profileId, profileTargetId: t.targetId, profileName: p.name, targetName: t.name })),
@@ -394,6 +427,10 @@ export function createMockTransport(): Transport {
           });
         }
         Object.assign(m, { state: 'installed', canInstall: false, canRemove: true });
+        for (const p of providers.filter((x) => x.modelId === modelId)) {
+          p.selectable = true;
+          refreshReady(p);
+        }
       } finally {
         modelCancel = null;
       }
@@ -403,6 +440,7 @@ export function createMockTransport(): Transport {
       const m = models.find((x) => x.modelId === modelId && x.version === version);
       if (!m) throw new MockError('model.notFound');
       Object.assign(m, { state: 'notInstalled', canInstall: !settings.strictOffline, canRemove: false });
+      for (const p of providers.filter((x) => x.modelId === modelId)) Object.assign(p, { selectable: false, ready: false });
       return { catalogState: 'available', problem: null, strictOffline: settings.strictOffline, models };
     },
     'models.cancel': () => {
@@ -426,7 +464,8 @@ export function createMockTransport(): Transport {
       if (!target) throw new MockError('capture.target.notFound');
       findProvider(q.providerId);
       const existing = q.profileId ? findProfile(q.profileId) : profiles.find((p) => p.name === q.name);
-      const fresh = makeProfile(q.name, target.id, q.regions, q.providerId, q.sourceLanguage, q.targetLanguage, q.triggerMode);
+      if (q.ocrProviderId) findProvider(q.ocrProviderId);
+      const fresh = { ...makeProfile(q.name, target.id, q.regions, q.providerId, q.sourceLanguage, q.targetLanguage, q.triggerMode), ocrProviderId: q.ocrProviderId };
       if (existing) {
         Object.assign(existing, { ...fresh, profileId: existing.profileId });
         return { profileId: existing.profileId };
@@ -457,6 +496,8 @@ export function createMockTransport(): Transport {
     'runtime.start': async ({ profileId }) => {
       const p = findProfile(profileId);
       if (!findProvider(p.providerId).ready) throw new MockError('runtime.provider.notReady');
+      if (p.ocrProviderId ? !findProvider(p.ocrProviderId).ready : ocrPlan(p.sourceLanguage).models.some((m) => m.state !== 'installed'))
+        throw new MockError('runtime.ocr.notReady');
       setRuntime({ phase: 'starting', profileId, profileName: p.name, errorCode: null, paused: false });
       await delay(500);
       const startFail = query.get('startFail');

@@ -171,12 +171,7 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
                 settings.EffectiveProviderEndpoints,
                 _localModels,
                 _options,
-                settings.OcrBackend switch
-                {
-                    AppOcrBackend.Windows => OcrBackendPreference.Windows,
-                    AppOcrBackend.Local => OcrBackendPreference.Local,
-                    _ => OcrBackendPreference.Automatic,
-                },
+                OcrRuntimeBackendResolver.ToPreference(settings.OcrBackend),
                 settings.EffectiveProviderModels,
                 settings.EffectiveProviderReasoningEfforts,
                 _customRestAdapters?.LoadOpenAiCompatible()));

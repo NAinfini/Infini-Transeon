@@ -43,3 +43,27 @@ test('three-step main flow starts and stops translation', async ({ page }) => {
   // The profile just created is offered for one-click start next time.
   await expect(page.getByRole('button', { name: 'Start Persona 5 Royal' })).toBeEnabled();
 });
+
+// Out of the box: nothing installed, a local translator and local text recognition. One click
+// downloads what is missing, shows its progress, and starts translating when it is done.
+test('missing local models download and start from step 3', async ({ page }) => {
+  await page.goto('/?mock=1&lang=en-US');
+  await page.getByRole('listitem').filter({ hasText: 'Persona 5 Royal' }).click();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByRole('button', { name: 'Continue' }).click();
+
+  // Japanese has no Windows recognizer on the mock PC, so local OCR is PP-OCR and needs a download.
+  await page.getByLabel('Game language').selectOption('ja');
+  await expect(page.getByText(/PP-OCR — a .* download from huggingface\.co/)).toBeVisible();
+  await page.getByRole('button', { name: /^MADLAD-400 3B/ }).click();
+
+  const start = page.getByRole('button', { name: /^Download and start \(/ });
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(page.getByTestId('model-progress')).toBeVisible();
+  await expect(page.getByTestId('model-progress')).toContainText('Downloading');
+
+  const running = page.getByTestId('running-panel');
+  await expect(running).toContainText('Translating Persona 5 Royal', { timeout: 30_000 });
+  await expect(page.getByTestId('runtime-status')).toContainText('Translating');
+});

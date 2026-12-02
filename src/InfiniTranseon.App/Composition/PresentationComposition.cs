@@ -131,6 +131,7 @@ public static class PresentationComposition
             provider.GetRequiredService<IAppUpdateService>(),
             provider.GetRequiredService<CustomRestAdapterStore>(),
             provider.GetRequiredService<LocalModelManagementService>(),
+            provider.GetRequiredService<IOcrLanguageAvailability>(),
             provider.GetRequiredService<IProfileTargetDirectory>(),
             text));
         services.AddSingleton<IGlossaryService>(provider => new RealGlossaryService(

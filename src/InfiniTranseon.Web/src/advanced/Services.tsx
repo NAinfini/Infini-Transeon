@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { call, errorCode } from '../bridge/client';
-import type { Provider, ReasoningEffort } from '../bridge/protocol';
+import type { Provider } from '../bridge/protocol';
 import { useT } from '../i18n';
-import { AddCustomService, ReasoningSelect } from '../flow/AddCustomService';
-import { ServiceKey } from '../flow/ServiceKey';
-import { ErrorNotice, Field, Modal, Spinner } from '../ui';
+import { AddCustomService } from '../flow/AddCustomService';
+import { ProviderConnection, ServiceKey } from '../flow/ServiceKey';
+import { ErrorNotice, Modal, Spinner } from '../ui';
 
 export function ServicesSection() {
   const t = useT();
@@ -134,138 +134,5 @@ export function ServicesSection() {
         <p className="muted">{t('services.removeBody')}</p>
       </Modal>
     </section>
-  );
-}
-
-const hostOf = (url: string | null) => {
-  try {
-    return url ? new URL(url).host : null;
-  } catch {
-    return null;
-  }
-};
-
-/** Endpoint, model and reasoning overrides; an empty field means the provider's default. */
-function ProviderConnection({ provider, onProvider }: { provider: Provider; onProvider: (p: Provider) => void }) {
-  const t = useT();
-  const overridden = (value: string | null, fallback: string | null) => (value && value !== fallback ? value : '');
-  const [endpoint, setEndpoint] = useState(overridden(provider.endpoint, provider.defaultEndpoint));
-  const [model, setModel] = useState(overridden(provider.model, provider.defaultModel));
-  const [effort, setEffort] = useState<ReasoningEffort | null>(provider.reasoningEffort);
-  const [apiKey, setApiKey] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-
-  const nextHost = hostOf(endpoint.trim() || provider.defaultEndpoint);
-  const needsKey =
-    provider.credentials.some((c) => c.present) && nextHost !== null && nextHost !== hostOf(provider.endpoint);
-
-  const save = async (values: { endpoint: string; model: string; effort: ReasoningEffort | null }) => {
-    setBusy(true);
-    setError(null);
-    setSaved(false);
-    try {
-      const next = await call('providers.configure', {
-        providerId: provider.id,
-        endpoint: values.endpoint.trim() || null,
-        model: values.model.trim() || null,
-        reasoningEffort: values.effort,
-        apiKey: apiKey.trim() || null,
-      });
-      setApiKey('');
-      onProvider(next);
-      setSaved(true);
-    } catch (e) {
-      setError(errorCode(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <form
-      className="toggle-card"
-      style={{ display: 'grid', gap: 12 }}
-      aria-label={t('services.connection')}
-      onSubmit={(e) => {
-        e.preventDefault();
-        void save({ endpoint, model, effort });
-      }}
-    >
-      <strong>{t('services.connection')}</strong>
-      <div className="form-grid">
-        {(provider.canOverrideEndpoint || provider.requiresEndpoint) && (
-          <Field
-            label={t('services.endpoint')}
-            hint={provider.defaultEndpoint ? t('services.defaultValue', { value: provider.defaultEndpoint }) : t('services.endpointHint')}
-          >
-            {(id) => (
-              <input
-                id={id}
-                className="input"
-                inputMode="url"
-                spellCheck={false}
-                placeholder={provider.defaultEndpoint ?? 'https://'}
-                value={endpoint}
-                onChange={(e) => setEndpoint(e.target.value)}
-              />
-            )}
-          </Field>
-        )}
-        {provider.canOverrideModel && (
-          <Field label={t('services.model')} hint={provider.defaultModel ? t('services.defaultValue', { value: provider.defaultModel }) : undefined}>
-            {(id) => (
-              <input
-                id={id}
-                className="input"
-                spellCheck={false}
-                placeholder={provider.defaultModel ?? ''}
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-              />
-            )}
-          </Field>
-        )}
-        {provider.canOverrideReasoningEffort && (
-          <Field label={t('services.reasoning')}>{(id) => <ReasoningSelect id={id} value={effort} onChange={setEffort} />}</Field>
-        )}
-        {needsKey && (
-          <Field label={t('services.newKey')} hint={t('services.newKeyHint')}>
-            {(id) => (
-              <input
-                id={id}
-                className="input"
-                type="password"
-                autoComplete="off"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-              />
-            )}
-          </Field>
-        )}
-      </div>
-      <ErrorNotice code={error} />
-      <div className="row-actions" style={{ alignItems: 'center' }}>
-        <button className="btn btn-primary btn-small" type="submit" disabled={busy || (needsKey && !apiKey.trim())}>
-          {busy && <Spinner />}
-          {t('save')}
-        </button>
-        <button
-          className="btn btn-quiet btn-small"
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            setEndpoint('');
-            setModel('');
-            setEffort(null);
-            void save({ endpoint: '', model: '', effort: null });
-          }}
-        >
-          {t('services.useDefaults')}
-        </button>
-        {saved && <span className="pill ok">{t('saved')}</span>}
-      </div>
-    </form>
   );
 }

@@ -5,6 +5,7 @@ using InfiniTranseon.App.State;
 using InfiniTranseon.Contracts.Probes;
 using InfiniTranseon.Contracts.Runtime;
 using InfiniTranseon.Contracts.Translation;
+using InfiniTranseon.Core.Ocr;
 using InfiniTranseon.Core.Profiles;
 using InfiniTranseon.Core.Translation.Local;
 using Windows.Graphics.Imaging;
@@ -79,6 +80,7 @@ public sealed class AppBridge : IStartupUpdateDialog
         d.Register<TargetParams, SnapshotDto>("targets.snapshot", (p, ct) => SnapshotAsync(p.TargetId, SnapshotLongEdge, ct));
         d.Register<TargetParams, SnapshotDto>("targets.thumbnail", (p, ct) => SnapshotAsync(p.TargetId, ThumbnailLongEdge, ct));
         d.Register<OcrTestParams, OcrTestDto>("ocr.test", TestOcrAsync);
+        d.Register<OcrPlanParams, OcrPlanDto>("ocr.plan", OcrPlanAsync);
         d.Register("hotkeys.targets", HotkeyTargetsAsync);
         d.Register("providers.list", ProvidersAsync);
         d.Register<SetKeyParams, ProviderDto>("providers.setKey", SetKeyAsync);
@@ -445,7 +447,7 @@ public sealed class AppBridge : IStartupUpdateDialog
 
     private async Task<IReadOnlyList<ProviderDto>> ProvidersAsync(CancellationToken cancellationToken) =>
         [.. (await _s.Settings.GetProvidersAsync(cancellationToken).ConfigureAwait(true))
-            .Where(row => row.IsTranslationProvider || row.AcceptsImageInput)
+            .Where(row => row.IsTranslationProvider || row.AcceptsImageInput || (row.IsOcrProvider && !row.IsLocalModel))
             .Select(ToDto)];
 
     private async Task<ProviderDto> ProviderAsync(string providerId, CancellationToken cancellationToken) =>
@@ -507,7 +509,10 @@ public sealed class AppBridge : IStartupUpdateDialog
         row.DefaultModel,
         row.CanOverrideModel,
         row.ReasoningEffort,
-        row.CanOverrideReasoningEffort);
+        row.CanOverrideReasoningEffort,
+        row.IsOcrProvider,
+        row.ModelId,
+        row.ModelVersion);
 
     private async Task<ProviderDto> ConfigureProviderAsync(ProviderConfigureParams parameters, CancellationToken cancellationToken)
     {
@@ -586,19 +591,51 @@ public sealed class AppBridge : IStartupUpdateDialog
             catalog.State,
             catalog.Problem,
             strictOffline,
-            [.. catalog.Packages.Select(model => new LocalModelDto(
-                model.ModelId,
-                model.Version,
-                model.DisplayName,
-                model.Runtime == LocalModelRuntimeAvailability.PpOcrOnnxRuntime ? "ocr" : "translation",
-                model.State,
-                model.DownloadBytes,
-                model.LicenseSpdx,
-                model.Runtime,
-                model.SourceLanguages,
-                model.TargetLanguages,
-                model.State == LocalModelInstallState.NotInstalled && !strictOffline,
-                model.State != LocalModelInstallState.NotInstalled))]);
+            [.. catalog.Packages.Select(model => ToDto(model, strictOffline))]);
+    }
+
+    private static LocalModelDto ToDto(LocalModelPackageView model, bool strictOffline) => new(
+        model.ModelId,
+        model.Version,
+        model.DisplayName,
+        model.Runtime == LocalModelRuntimeAvailability.PpOcrOnnxRuntime ? "ocr" : "translation",
+        model.State,
+        model.DownloadBytes,
+        model.LicenseSpdx,
+        model.Runtime,
+        model.SourceLanguages,
+        model.TargetLanguages,
+        model.State == LocalModelInstallState.NotInstalled && !strictOffline,
+        model.State != LocalModelInstallState.NotInstalled);
+
+    /// <summary>
+    /// The local recognition the runtime will pick for a language (the same resolver the runtime
+    /// uses), and for PP-OCR the catalog packages it needs, so step 3 can show and download them.
+    /// </summary>
+    private async Task<OcrPlanDto> OcrPlanAsync(OcrPlanParams parameters, CancellationToken cancellationToken)
+    {
+        ApplicationSettings settings = await _s.Settings.GetSettingsAsync(cancellationToken).ConfigureAwait(true);
+        string language = parameters.SourceLanguage;
+        if (OcrRuntimeBackendResolver.Resolve(
+                OcrRuntimeBackendResolver.ToPreference(settings.OcrBackend), _s.OcrLanguages, language) ==
+            RuntimeOcrBackend.Windows)
+        {
+            string? tag = string.IsNullOrWhiteSpace(language) || language == LanguageCatalog.AutoDetectCode
+                ? null
+                : _s.OcrLanguages.StatusFor(language).RecognizerTag;
+            return new OcrPlanDto("windows", tag, []);
+        }
+        IReadOnlyList<LocalModelPackageView> packages = _s.Models.GetSnapshot().Packages;
+        IReadOnlyList<string> needed = ManagedPaddleOcrModelCatalog.PackageIdsFor(language);
+        LocalModelDto[] models =
+        [
+            .. needed
+                .Select(id => packages.FirstOrDefault(model =>
+                    model.ModelId == id && model.State != LocalModelInstallState.Uncatalogued))
+                .OfType<LocalModelPackageView>()
+                .Select(model => ToDto(model, settings.StrictOffline)),
+        ];
+        return new OcrPlanDto(models.Length == needed.Count ? "ppocr" : "none", null, models);
     }
 
     /// <summary>
@@ -626,12 +663,30 @@ public sealed class AppBridge : IStartupUpdateDialog
                     value.BytesReceived,
                     value.TotalBytes)));
             });
-            await _s.Models.InstallAsync(
-                parameters.ModelId, parameters.Version, userApproved: true, strictOffline, progress, token)
-                .ConfigureAwait(true);
+            try
+            {
+                await _s.Models.InstallAsync(
+                    parameters.ModelId, parameters.Version, userApproved: true, strictOffline, progress, token)
+                    .ConfigureAwait(true);
+            }
+            catch (Exception exception) when (IsUnreachable(exception, token))
+            {
+                // Packages come only from the origins the signed catalog names (Hugging Face); there is
+                // no mirror, so the page says which host could not be reached.
+                throw new BridgeException("model.download.unreachable", exception.Message);
+            }
         }, cancellationToken).ConfigureAwait(true);
         return await ModelsAsync(cancellationToken).ConfigureAwait(true);
     }
+
+    /// <summary>A connection, DNS, TLS, HTTP status or timeout failure, as opposed to a cancel or a local fault.</summary>
+    private static bool IsUnreachable(Exception exception, CancellationToken token) => exception switch
+    {
+        HttpRequestException => true,
+        OperationCanceledException => !token.IsCancellationRequested,
+        IOException { InnerException: System.Net.Sockets.SocketException or HttpIOException } => true,
+        _ => false,
+    };
 
     private async Task<LocalModelsDto> RemoveModelAsync(ModelParams parameters, CancellationToken cancellationToken)
     {
@@ -783,7 +838,8 @@ public sealed class AppBridge : IStartupUpdateDialog
             parameters.ProviderId,
             regions,
             null,
-            [captureTarget]), cancellationToken).ConfigureAwait(true);
+            [captureTarget],
+            string.IsNullOrWhiteSpace(parameters.OcrProviderId) ? null : parameters.OcrProviderId), cancellationToken).ConfigureAwait(true);
         return new ProfileIdDto(saved.ToString());
     }
 
@@ -1116,5 +1172,6 @@ public sealed record AppBridgeServices(
     IAppUpdateService Updates,
     CustomRestAdapterStore CustomAdapters,
     LocalModelManagementService Models,
+    IOcrLanguageAvailability OcrLanguages,
     IProfileTargetDirectory ProfileTargets,
     ResourceTextLookup Text);

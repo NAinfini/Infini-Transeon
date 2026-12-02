@@ -86,6 +86,28 @@ export function Field(props: { label: string; children: (id: string) => ReactNod
   );
 }
 
+export const formatBytes = (value: number) => {
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let n = value;
+  let unit = 0;
+  while (n >= 1024 && unit < units.length - 1) {
+    n /= 1024;
+    unit++;
+  }
+  return `${n.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
+};
+
+/** A model download's progress bar with its line of text. */
+export function DownloadProgress({ received, total, children }: { received: number; total: number; children: ReactNode }) {
+  const percent = total > 0 ? Math.round((received * 100) / total) : 0;
+  return (
+    <div style={{ display: 'grid', gap: 4 }} role="status" data-testid="model-progress">
+      <progress className="progress" max={100} value={percent} aria-valuetext={`${percent}%`} />
+      <span className="subtle">{children}</span>
+    </div>
+  );
+}
+
 export function Spinner() {
   return <span className="spinner" aria-hidden="true" />;
 }

@@ -2,18 +2,7 @@ import { useEffect, useState } from 'react';
 import { call, errorCode, on } from '../bridge/client';
 import type { LocalModel, LocalModels, ModelProgress } from '../bridge/protocol';
 import { useT, type MessageKey } from '../i18n';
-import { ErrorNotice, Modal, Spinner } from '../ui';
-
-const bytes = (value: number) => {
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let n = value;
-  let unit = 0;
-  while (n >= 1024 && unit < units.length - 1) {
-    n /= 1024;
-    unit++;
-  }
-  return `${n.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
-};
+import { DownloadProgress, ErrorNotice, formatBytes as bytes, Modal, Spinner } from '../ui';
 
 /** Local translation and OCR packages: download (after confirming size and licence), progress, cancel, remove. */
 export function ModelsSection() {
@@ -70,7 +59,6 @@ export function ModelsSection() {
               {list.map((m) => {
                 const running = busy?.modelId === m.modelId && busy.version === m.version;
                 const p = running && progress?.modelId === m.modelId ? progress : null;
-                const percent = p && p.totalBytes > 0 ? Math.round((p.bytesReceived * 100) / p.totalBytes) : 0;
                 return (
                   <li key={`${m.modelId}@${m.version}`} style={{ flexWrap: 'wrap' }}>
                     <div className="grow">
@@ -100,19 +88,18 @@ export function ModelsSection() {
                       </button>
                     ) : null}
                     {running && (
-                      <div style={{ flexBasis: '100%', display: 'grid', gap: 4 }} role="status" data-testid="model-progress">
-                        <progress className="progress" max={100} value={percent} />
-                        <span className="subtle">
+                      <div style={{ flexBasis: '100%' }}>
+                        <DownloadProgress received={p?.bytesReceived ?? 0} total={p?.totalBytes ?? 0}>
                           {p
                             ? `${t('models.progress', {
                                 done: bytes(p.bytesReceived),
                                 total: bytes(p.totalBytes),
-                                percent,
+                                percent: p.totalBytes > 0 ? Math.round((p.bytesReceived * 100) / p.totalBytes) : 0,
                                 files: p.completedFiles,
                                 totalFiles: p.totalFiles,
                               })} · ${p.file}`
                             : <Spinner />}
-                        </span>
+                        </DownloadProgress>
                       </div>
                     )}
                   </li>

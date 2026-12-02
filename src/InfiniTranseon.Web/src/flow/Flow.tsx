@@ -1,12 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { call, errorCode } from '../bridge/client';
-import type { CaptureTarget, NormalizedRect, ProfileSummary, Provider, Snapshot, TriggerMode } from '../bridge/protocol';
+import { call, errorCode, on } from '../bridge/client';
+import type {
+  CaptureTarget,
+  LocalModel,
+  ModelProgress,
+  NormalizedRect,
+  OcrPlan,
+  ProfileSummary,
+  Provider,
+  Snapshot,
+  TriggerMode,
+} from '../bridge/protocol';
 import { useT } from '../i18n';
 import { isActive, useApp } from '../state';
-import { Check, ErrorNotice, Field, Icon, Spinner } from '../ui';
+import { Check, DownloadProgress, ErrorNotice, Field, formatBytes, Icon, Spinner } from '../ui';
 import { AddCustomService } from './AddCustomService';
 import { AreaList, RegionEditor } from './RegionEditor';
-import { ServiceKey } from './ServiceKey';
+import { ProviderConnection, ServiceKey, type SaveKeys } from './ServiceKey';
 
 type Step = 1 | 2 | 3;
 const WHOLE: NormalizedRect = { x: 0, y: 0, width: 1, height: 1 };
@@ -471,6 +481,9 @@ const SERVICE_GROUPS = ['llm', 'mt', 'local'] as const;
 const serviceGroup = (p: Provider): (typeof SERVICE_GROUPS)[number] =>
   p.kind === 'local' ? 'local' : p.canOverrideModel ? 'llm' : 'mt';
 
+const readyFirst = (list: Provider[]) => [...list].sort((a, b) => Number(b.ready) - Number(a.ready));
+const notInstalled = (m: LocalModel | undefined): m is LocalModel => m?.state === 'notInstalled';
+
 function StepStart(props: {
   target: CaptureTarget;
   regions: NormalizedRect[];
@@ -490,32 +503,83 @@ function StepStart(props: {
   const [targetLanguage, setTargetLanguage] = useState(app.settings.uiLanguage === 'zh-CN' ? 'zh-Hans' : 'en');
   const [providers, setProviders] = useState<Provider[] | null>(null);
   const [providerId, setProviderId] = useState<string | null>(null);
+  // Text recognition: null reads on this PC (Windows or PP-OCR, as the runtime resolves it); otherwise a cloud OCR service.
+  const [ocrId, setOcrId] = useState<string | null>(null);
+  const [models, setModels] = useState<LocalModel[]>([]);
+  const [ocrPlan, setOcrPlan] = useState<OcrPlan | null>(null);
   const [choosing, setChoosing] = useState(false);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [download, setDownload] = useState<{ model: LocalModel; done: number; total: number } | null>(null);
+  const [progress, setProgress] = useState<ModelProgress | null>(null);
+  // Key fields typed but not saved yet; Start saves them first.
+  const [pending, setPending] = useState<{ translation: SaveKeys | null; ocr: SaveKeys | null }>({ translation: null, ocr: null });
+  const pendingTranslation = useCallback((save: SaveKeys | null) => setPending((p) => ({ ...p, translation: save })), []);
+  const pendingOcr = useCallback((save: SaveKeys | null) => setPending((p) => ({ ...p, ocr: save })), []);
+
+  useEffect(() => on('models.progress', setProgress), []);
+
+  /** Providers (translation and cloud OCR) and the catalog's local packages, as they are now. */
+  const loadLocal = useCallback(async () => {
+    const [list, catalog] = await Promise.all([call('providers.list', {}), call('models.list', {})]);
+    setProviders(readyFirst(list));
+    setModels(catalog.models);
+    return { list, catalog };
+  }, []);
 
   useEffect(() => {
     (async () => {
       try {
-        // Translation services only (OCR engines are managed under Advanced), ready ones first.
-        const list = (await call('providers.list', {}))
-          .filter((p) => p.translation)
-          .sort((a, b) => Number(b.ready) - Number(a.ready));
-        setProviders(list);
-        const ready = list.find((p) => p.ready);
-        setProviderId(ready?.id ?? list.find((p) => p.selectable)?.id ?? null);
+        const { list, catalog } = await loadLocal();
+        const translators = readyFirst(list.filter((p) => p.translation));
+        const ready = translators.find((p) => p.ready);
+        const installable = (p: Provider) =>
+          catalog.models.some((m) => m.modelId === p.modelId && m.version === p.modelVersion && m.canInstall);
+        setProviderId(ready?.id ?? translators.find((p) => p.selectable || installable(p))?.id ?? null);
         setChoosing(!ready);
       } catch (e) {
         setError(errorCode(e));
         setProviders([]);
       }
     })();
-  }, []);
+  }, [loadLocal]);
 
-  const provider = providers?.find((p) => p.id === providerId) ?? null;
+  useEffect(() => {
+    let alive = true;
+    setOcrPlan(null);
+    call('ocr.plan', { sourceLanguage }).then(
+      (plan) => alive && setOcrPlan(plan),
+      (e) => alive && setError(errorCode(e)),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [sourceLanguage, models]);
+
+  const translators = providers?.filter((p) => p.translation) ?? null;
+  const ocrServices = providers?.filter((p) => p.ocr) ?? [];
+  const provider = translators?.find((p) => p.id === providerId) ?? null;
+  const ocrProvider = ocrServices.find((p) => p.id === ocrId) ?? null;
+  const modelOf = (p: Provider) => models.find((m) => m.modelId === p.modelId && m.version === p.modelVersion);
   const replaceProvider = (next: Provider) =>
     setProviders((list) => list?.map((p) => (p.id === next.id ? next : p)) ?? null);
+
+  // What Start has to download first: the local translation model and the PP-OCR packages that are not on this PC.
+  const translationModel = provider?.kind === 'local' ? modelOf(provider) : undefined;
+  const translationMissing = notInstalled(translationModel) ? [translationModel] : [];
+  const ocrMissing = ocrId === null && ocrPlan?.engine === 'ppocr' ? ocrPlan.models.filter(notInstalled) : [];
+  const missing = [...ocrMissing, ...translationMissing];
+  const missingBytes = missing.reduce((sum, m) => sum + m.downloadBytes, 0);
+  const downloadBlocked = missing.some((m) => !m.canInstall);
+  const translationReady = !!provider && (provider.ready || pending.translation !== null || translationMissing.length > 0);
+  const ocrReady =
+    ocrId === null
+      ? ocrPlan !== null &&
+        ocrPlan.engine !== 'none' &&
+        ocrPlan.models.every((m) => m.state === 'installed' || m.state === 'notInstalled')
+      : !!ocrProvider && (ocrProvider.ready || pending.ocr !== null);
+  const canStart = translationReady && ocrReady && !downloadBlocked;
 
   const start = async () => {
     if (!provider) return;
@@ -523,6 +587,21 @@ function StepStart(props: {
     setError(null);
     props.onStartFailed(false);
     try {
+      for (const save of [pending.translation, pending.ocr]) if (save) await save();
+      if (missing.length > 0) {
+        let done = 0;
+        try {
+          for (const model of missing) {
+            setProgress(null);
+            setDownload({ model, done, total: missingBytes });
+            await call('models.install', { modelId: model.modelId, version: model.version });
+            done += model.downloadBytes;
+          }
+        } finally {
+          setDownload(null);
+          await loadLocal().catch((e) => console.info(`step 3 refresh after download skipped: ${errorCode(e)}`));
+        }
+      }
       const { profileId } = await call('profiles.saveQuick', {
         profileId: savedProfileId,
         name: props.target.name,
@@ -532,6 +611,7 @@ function StepStart(props: {
         sourceLanguage,
         targetLanguage,
         triggerMode: props.triggerMode,
+        ocrProviderId: ocrId,
       });
       setSavedProfileId(profileId);
       props.onStarted();
@@ -543,6 +623,19 @@ function StepStart(props: {
       setBusy(false);
     }
   };
+
+  const shown = download && progress?.modelId === download.model.modelId ? progress : null;
+  const received = (download?.done ?? 0) + (shown?.bytesReceived ?? 0);
+  const localOcrText =
+    ocrPlan === null
+      ? null
+      : ocrPlan.engine === 'windows'
+        ? t('step3.ocrWindows')
+        : ocrPlan.engine === 'none'
+          ? t('step3.ocrNone')
+          : ocrMissing.length > 0
+            ? t('step3.ocrPpocrDownload', { size: formatBytes(ocrMissing.reduce((sum, m) => sum + m.downloadBytes, 0)) })
+            : t('step3.ocrPpocrReady');
 
   return (
     <>
@@ -572,6 +665,61 @@ function StepStart(props: {
         </Field>
       </div>
 
+      <div className="service-box" aria-labelledby="ocr-title">
+        <h3 id="ocr-title">{t('step3.ocr')}</h3>
+        <div className="service-options" role="group" aria-labelledby="ocr-title">
+          <button className="service-option" aria-pressed={ocrId === null} onClick={() => setOcrId(null)}>
+            <span>{t('step3.ocrLocal')}</span>
+            {ocrPlan === null ? (
+              <Spinner />
+            ) : ocrMissing.length > 0 ? (
+              <span className="pill no-dot">{formatBytes(ocrMissing.reduce((sum, m) => sum + m.downloadBytes, 0))}</span>
+            ) : ocrPlan.engine !== 'none' ? (
+              <span className="pill ok">{t('services.ready')}</span>
+            ) : null}
+          </button>
+          {ocrServices.map((p) => (
+            <button
+              key={p.id}
+              className="service-option"
+              aria-pressed={p.id === ocrId}
+              disabled={!p.selectable}
+              onClick={() => setOcrId(p.id)}
+              title={p.selectable ? undefined : t('step3.unavailable')}
+            >
+              <span>{p.name}</span>
+              {p.ready && <span className="pill ok">{t('services.ready')}</span>}
+            </button>
+          ))}
+        </div>
+        {ocrId === null ? (
+          localOcrText && <p className="muted">{localOcrText}</p>
+        ) : (
+          ocrProvider && (
+            <>
+              <p className="muted">{t('step3.ocrCloudHint', { name: ocrProvider.name })}</p>
+              {ocrProvider.requiresEndpoint && !ocrProvider.ready && (
+                <ProviderConnection
+                  key={`${ocrProvider.endpoint}|${ocrProvider.model}`}
+                  provider={ocrProvider}
+                  onProvider={replaceProvider}
+                />
+              )}
+              {!ocrProvider.ready && (
+                <ServiceKey
+                  key={ocrProvider.id}
+                  provider={ocrProvider}
+                  sourceLanguage={sourceLanguage}
+                  targetLanguage={targetLanguage}
+                  onProvider={replaceProvider}
+                  onPending={pendingOcr}
+                />
+              )}
+            </>
+          )
+        )}
+      </div>
+
       <div className="service-box" aria-labelledby="service-title">
         <div className="service-ready">
           <h3 id="service-title">{t('step3.service')}</h3>
@@ -581,16 +729,14 @@ function StepStart(props: {
             </button>
           )}
         </div>
-        {providers === null ? (
+        {translators === null ? (
           <Spinner />
         ) : choosing ? (
           <>
-            {!providers.some((p) => p.ready) && <p className="muted">{t('step3.serviceSetupHint')}</p>}
+            {!translators.some((p) => p.ready) && <p className="muted">{t('step3.serviceSetupHint')}</p>}
             {SERVICE_GROUPS.map((group) => {
               // Ready first within the group, including services added or set up on this page.
-              const members = providers
-                .filter((p) => serviceGroup(p) === group)
-                .sort((a, b) => Number(b.ready) - Number(a.ready));
+              const members = readyFirst(translators.filter((p) => serviceGroup(p) === group));
               if (members.length === 0) return null;
               return (
                 <div key={group} className="service-group">
@@ -598,23 +744,29 @@ function StepStart(props: {
                     {t(`step3.group.${group}`)}
                   </div>
                   <div className="service-options" role="group" aria-labelledby={`service-group-${group}`}>
-                    {members.map((p) => (
-                      <button
-                        key={p.id}
-                        className="service-option"
-                        aria-pressed={p.id === providerId}
-                        disabled={!p.selectable}
-                        onClick={() => setProviderId(p.id)}
-                        title={p.selectable ? undefined : t('step3.unavailable')}
-                      >
-                        <span>{p.name}</span>
-                        {p.ready ? (
-                          <span className="pill ok">{t('services.ready')}</span>
-                        ) : !p.selectable ? (
-                          <span className="pill no-dot">{t('services.unavailable')}</span>
-                        ) : null}
-                      </button>
-                    ))}
+                    {members.map((p) => {
+                      const model = modelOf(p);
+                      const choosable = p.selectable || !!model?.canInstall;
+                      return (
+                        <button
+                          key={p.id}
+                          className="service-option"
+                          aria-pressed={p.id === providerId}
+                          disabled={!choosable}
+                          onClick={() => setProviderId(p.id)}
+                          title={choosable ? undefined : t('step3.unavailable')}
+                        >
+                          <span>{p.name}</span>
+                          {p.ready ? (
+                            <span className="pill ok">{t('services.ready')}</span>
+                          ) : notInstalled(model) && model.canInstall ? (
+                            <span className="pill no-dot">{formatBytes(model.downloadBytes)}</span>
+                          ) : !choosable ? (
+                            <span className="pill no-dot">{t('services.unavailable')}</span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               );
@@ -631,14 +783,20 @@ function StepStart(props: {
             <span className="pill ok">{t('step3.serviceReady')}</span>
           </div>
         ) : null}
-        {provider && (choosing || !provider.ready) && (
-          <ServiceKey
-            key={provider.id}
-            provider={provider}
-            sourceLanguage={sourceLanguage}
-            targetLanguage={targetLanguage}
-            onProvider={replaceProvider}
-          />
+        {translationMissing.length > 0 ? (
+          <p className="muted">{t('step3.localModelHint', { size: formatBytes(translationMissing[0].downloadBytes) })}</p>
+        ) : (
+          provider &&
+          (choosing || !provider.ready) && (
+            <ServiceKey
+              key={provider.id}
+              provider={provider}
+              sourceLanguage={sourceLanguage}
+              targetLanguage={targetLanguage}
+              onProvider={replaceProvider}
+              onPending={pendingTranslation}
+            />
+          )
         )}
       </div>
       {adding && (
@@ -652,18 +810,45 @@ function StepStart(props: {
         />
       )}
 
-      <div style={{ marginTop: 16 }}>
+      <div style={{ marginTop: 16, display: 'grid', gap: 12 }}>
+        {missing.length > 0 && downloadBlocked && <div className="notice warn">{t('models.offline')}</div>}
+        {download && (
+          <div className="row-actions" style={{ alignItems: 'center' }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <DownloadProgress received={received} total={download.total}>
+                {t('step3.downloading', {
+                  name: download.model.name,
+                  done: formatBytes(received),
+                  total: formatBytes(download.total),
+                  percent: download.total > 0 ? Math.round((received * 100) / download.total) : 0,
+                })}
+              </DownloadProgress>
+            </div>
+            <button className="btn btn-small" onClick={() => void call('models.cancel', {})}>
+              {t('models.cancel')}
+            </button>
+          </div>
+        )}
         <ErrorNotice code={error} />
       </div>
       <div className="panel-foot">
-        <button className="btn btn-quiet" onClick={props.onBack}>
+        <button className="btn btn-quiet" onClick={props.onBack} disabled={busy}>
           ← {t('back')}
         </button>
         <div className="row-actions" style={{ alignItems: 'center' }}>
-          {provider && !provider.ready && <span className="subtle">{t('step3.notReady')}</span>}
-          <button className="btn btn-primary btn-large" disabled={!provider?.ready || busy} onClick={start}>
+          {!busy && !translationReady && provider && <span className="subtle">{t('step3.notReady')}</span>}
+          {!busy && translationReady && !ocrReady && ocrPlan && <span className="subtle">{t('step3.ocrNotReady')}</span>}
+          <button className="btn btn-primary btn-large" disabled={!canStart || busy} onClick={start}>
             {busy ? <Spinner /> : Icon.play}
-            {busy ? t('step3.starting') : error ? t('retry') : t('step3.start')}
+            {busy
+              ? download
+                ? t('step3.downloadingShort')
+                : t('step3.starting')
+              : error
+                ? t('retry')
+                : missing.length > 0
+                  ? t('step3.downloadAndStart', { size: formatBytes(missingBytes) })
+                  : t('step3.start')}
           </button>
         </div>
       </div>

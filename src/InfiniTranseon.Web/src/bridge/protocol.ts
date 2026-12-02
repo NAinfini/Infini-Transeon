@@ -131,6 +131,11 @@ export interface Provider {
   canOverrideModel: boolean;
   reasoningEffort: ReasoningEffort | null;
   canOverrideReasoningEffort: boolean;
+  /** A cloud text recognition (OCR) service rather than a translator. */
+  ocr: boolean;
+  /** The catalog package a local translator runs; null for online services. */
+  modelId: string | null;
+  modelVersion: string | null;
 }
 
 export type ReasoningEffort = 'low' | 'medium' | 'high';
@@ -178,6 +183,17 @@ export interface OcrTestResult {
   engineLanguage: string | null;
 }
 
+/**
+ * The local text recognition the runtime picks for a source language: Windows (recognizerTag is the
+ * pack it holds) or PP-OCR (models are the packages it needs); 'none' when the catalog has no
+ * PP-OCR recognizer for the language.
+ */
+export interface OcrPlan {
+  engine: 'windows' | 'ppocr' | 'none';
+  recognizerTag: string | null;
+  models: LocalModel[];
+}
+
 export interface ProviderTestResult {
   ok: boolean;
   text: string | null;
@@ -202,6 +218,8 @@ export interface QuickProfile {
   sourceLanguage: string;
   targetLanguage: string;
   triggerMode: TriggerMode;
+  /** Cloud OCR service the areas read with; null reads on this PC. */
+  ocrProviderId: string | null;
 }
 
 export interface ProfileSummary {
@@ -388,6 +406,7 @@ export interface Methods {
   'targets.thumbnail': { params: { targetId: string }; result: Snapshot };
   /** Reads one area of a still frame taken now with the runtime's OCR. */
   'ocr.test': { params: { targetId: string; region: NormalizedRect; sourceLanguage: string }; result: OcrTestResult };
+  'ocr.plan': { params: { sourceLanguage: string }; result: OcrPlan };
   'hotkeys.targets': { params: Record<string, never>; result: HotkeyTarget[] };
   'providers.list': { params: Record<string, never>; result: Provider[] };
   'providers.setKey': { params: { providerId: string; referenceId: string | null; secret: string }; result: Provider };
@@ -472,6 +491,7 @@ export const METHOD_NAMES: readonly MethodName[] = [
   'targets.snapshot',
   'targets.thumbnail',
   'ocr.test',
+  'ocr.plan',
   'hotkeys.targets',
   'providers.list',
   'providers.setKey',

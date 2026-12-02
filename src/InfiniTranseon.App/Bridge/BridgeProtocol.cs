@@ -22,6 +22,7 @@ public static class BridgeProtocol
         "targets.snapshot",
         "targets.thumbnail",
         "ocr.test",
+        "ocr.plan",
         "hotkeys.targets",
         "providers.list",
         "providers.setKey",

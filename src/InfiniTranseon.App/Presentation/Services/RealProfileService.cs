@@ -161,6 +161,8 @@ public sealed class RealProfileService : IProfileService, IProfileTargetDirector
         return imported.ProfileId;
     }
 
+    private const long CloudOcrConsentRevision = 1;
+
     private static ProfileDocument Apply(ProfileDocument existing, ProfileEditModel edit)
     {
         // The wizard carries a provider display name or id; resolve it to the catalog's stable id.
@@ -230,6 +232,18 @@ public sealed class RealProfileService : IProfileService, IProfileTargetDirector
             return channels;
         }
 
+        // A new area reads with local recognition, or with the cloud OCR the player chose; choosing
+        // it (its crops are uploaded) is the consent the runtime requires.
+        ProfileOcrSettings NewOcr() => string.IsNullOrWhiteSpace(edit.CloudOcrProviderId)
+            ? new ProfileOcrSettings { RecognitionLanguage = edit.SourceLanguage }
+            : new ProfileOcrSettings
+            {
+                RecognitionLanguage = edit.SourceLanguage,
+                ProviderId = edit.CloudOcrProviderId,
+                UseCloudOcr = true,
+                CloudConsentPolicyRevision = CloudOcrConsentRevision,
+            };
+
         List<ProfileRegion> BuildPrimaryRegions(ProfileTarget? existingTarget)
         {
             var existingRegions = (existingTarget?.Regions ?? [])
@@ -251,10 +265,7 @@ public sealed class RealProfileService : IProfileService, IProfileTargetDirector
                     Priority = ProfilePresentationMapper.Priority(region.Priority),
                     ContextRole = ProfilePresentationMapper.ContextRole(region.ContextRole),
                     TriggerMode = region.TriggerMode,
-                    Ocr = preserved?.Ocr ?? new ProfileOcrSettings
-                    {
-                        RecognitionLanguage = edit.SourceLanguage,
-                    },
+                    Ocr = preserved?.Ocr ?? NewOcr(),
                     TranslationChannels = channels,
                 };
             }).ToList();
@@ -275,10 +286,7 @@ public sealed class RealProfileService : IProfileService, IProfileTargetDirector
                     Priority = ProfilePresentationMapper.Priority(region.Priority),
                     ContextRole = ProfilePresentationMapper.ContextRole(region.ContextRole),
                     TriggerMode = region.TriggerMode,
-                    Ocr = new ProfileOcrSettings
-                    {
-                        RecognitionLanguage = edit.SourceLanguage,
-                    },
+                    Ocr = NewOcr(),
                     TranslationChannels = channels,
                 };
             }).ToList();

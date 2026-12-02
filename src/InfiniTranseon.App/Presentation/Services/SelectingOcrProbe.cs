@@ -41,13 +41,8 @@ public sealed class SelectingOcrProbe(
 
     internal IOcrProbe Select(string? languageTag)
     {
-        OcrBackendPreference preference = _backend() switch
-        {
-            AppOcrBackend.Windows => OcrBackendPreference.Windows,
-            AppOcrBackend.Local => OcrBackendPreference.Local,
-            _ => OcrBackendPreference.Automatic,
-        };
-        return OcrRuntimeBackendResolver.Resolve(preference, _availability, languageTag) switch
+        return OcrRuntimeBackendResolver.Resolve(
+                OcrRuntimeBackendResolver.ToPreference(_backend()), _availability, languageTag) switch
         {
             RuntimeOcrBackend.Windows => _windows,
             RuntimeOcrBackend.Local => _local,
@@ -58,6 +53,13 @@ public sealed class SelectingOcrProbe(
 
 public static class OcrRuntimeBackendResolver
 {
+    public static OcrBackendPreference ToPreference(AppOcrBackend backend) => backend switch
+    {
+        AppOcrBackend.Windows => OcrBackendPreference.Windows,
+        AppOcrBackend.Local => OcrBackendPreference.Local,
+        _ => OcrBackendPreference.Automatic,
+    };
+
     public static RuntimeOcrBackend Resolve(
         OcrBackendPreference preference,
         IOcrLanguageAvailability availability,
