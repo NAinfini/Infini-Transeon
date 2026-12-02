@@ -6,6 +6,7 @@ public static class LocalModelRuntimeAvailability
 {
     public const string PhraseTableRuntime = "phrase-table-v1";
     public const string CTranslate2MadladRuntime = "ctranslate2-madlad-v1";
+    public const string LlamaHyMtRuntime = "llama-cpp-hy-mt-v1";
     public const string PpOcrOnnxRuntime = "ppocr-onnx-v4";
     public const string WorkerExecutableName = "InfiniTranseon.ModelWorker.exe";
     public const string NativeLibraryName = "InfiniTranseon.ModelRuntime.Native.dll";
@@ -27,7 +28,7 @@ public static class LocalModelRuntimeAvailability
         return model.Runtime switch
         {
             PhraseTableRuntime => true,
-            CTranslate2MadladRuntime => HasCompatibleNativeLibrary(root),
+            CTranslate2MadladRuntime or LlamaHyMtRuntime => HasCompatibleNativeLibrary(root),
             _ => false,
         };
     }

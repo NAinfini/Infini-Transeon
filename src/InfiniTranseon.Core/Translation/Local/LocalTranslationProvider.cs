@@ -47,6 +47,7 @@ public sealed class LocalTranslationProvider : ITranslationProvider
                 request.TargetLanguage,
                 request.SourceText,
                 request.MaximumOutputCharacters,
+                request.IndependentLines,
                 cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

@@ -606,7 +606,11 @@ public sealed class AppBridge : IStartupUpdateDialog
         model.SourceLanguages,
         model.TargetLanguages,
         model.State == LocalModelInstallState.NotInstalled && !strictOffline,
-        model.State != LocalModelInstallState.NotInstalled);
+        model.State != LocalModelInstallState.NotInstalled)
+    {
+        Tier = model.Tier,
+        PrefersGpu = model.PrefersGpu,
+    };
 
     /// <summary>
     /// The local recognition the runtime will pick for a language (the same resolver the runtime

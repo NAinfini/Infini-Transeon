@@ -85,6 +85,24 @@ cmake --build --preset windows-x64-release
 ctest --test-dir artifacts/cmake/windows-x64 -C Release --output-on-failure
 ```
 
+本地翻译运行时还需要 [Vulkan SDK](https://vulkan.lunarg.com/)（头文件、加载器库和
+`glslc`）来构建 llama.cpp 的 GPU 后端；没有它时，用 `-DINFINI_LLAMA_VULKAN=OFF`
+配置，GGUF 模型只在 CPU 上运行。
+
+### 原生翻译依赖
+
+原生翻译库从固定版本的上游源码构建推理引擎：CTranslate2 和 SentencePiece 运行
+MADLAD-400，llama.cpp（标签 `b12410`，MIT 许可）运行 GGUF 模型（Hy-MT2）。引入
+llama.cpp 是因为 Hy-MT2 只以 GGUF 格式的解码器大模型发布，CTranslate2 无法加载；
+而且它的 ggml 后端在运行时加载：CPU 后端针对每一级 x64 指令集各构建一份，Vulkan
+后端只在显卡驱动提供 `vulkan-1.dll` 时加载，因此同一个安装包在有 NVIDIA、AMD 或
+Intel 显卡时使用显卡，否则使用 CPU。选择 Vulkan 而不是 CUDA，是为了让 GPU 后端
+留在安装包里（几十 MB，而 CUDA 运行库要几百 MB）。原生库在
+`src/llama_runtime.cpp` 中直接调用 llama.cpp 的 C API；如需替换，换掉这个文件和
+`src/InfiniTranseon.ModelRuntime.Native/CMakeLists.txt` 中的 `llama_cpp`
+FetchContent 段，改用另一个能加载 GGUF 的运行时，并保留三个
+`infini_llama_runtime_*` 导出函数。
+
 ### 在源码构建中使用本地模型
 
 源码构建不包含本地模型。签名模型目录、模型工作进程和原生翻译库属于发布构件，

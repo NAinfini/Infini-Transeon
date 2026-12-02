@@ -33,6 +33,12 @@ try {
         'InfiniTranseon.EngineHost.exe',
         'InfiniTranseon.ModelWorker.exe',
         'InfiniTranseon.ModelRuntime.Native.dll',
+        # The native library loads llama.cpp and ggml at start, and ggml finds its GPU backend
+        # beside them; without ggml-vulkan.dll every GGUF model silently runs on the CPU.
+        'llama.dll',
+        'ggml.dll',
+        'ggml-base.dll',
+        'ggml-vulkan.dll',
         # Local OCR runs in-process on ONNX Runtime. Without this native library the PP-OCR
         # backend throws DllNotFoundException on the user's machine, and only for the languages
         # Windows OCR cannot read, so a dropped payload would ship unnoticed.

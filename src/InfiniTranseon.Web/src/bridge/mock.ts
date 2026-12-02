@@ -114,6 +114,8 @@ export function createMockTransport(): Transport {
     llm('openai', 'OpenAI', 'https://api.openai.com/v1/', 'gpt-4o-mini'),
     service({ id: 'google', name: 'Google Translate' }),
     service({ id: 'translation.local.madlad', name: 'MADLAD-400 3B (offline)', kind: 'local', selectable: false, credentials: [], modelId: 'madlad', modelVersion: '1.0.0' }),
+    service({ id: 'translation.local.hy-mt2-1.8b', name: 'Hy-MT2 1.8B Q8_0 (offline)', kind: 'local', selectable: false, credentials: [], modelId: 'hy-mt2-1.8b', modelVersion: '1.0.0' }),
+    service({ id: 'translation.local.hy-mt2-7b', name: 'Hy-MT2 7B Q4_K_M (offline)', kind: 'local', selectable: false, credentials: [], modelId: 'hy-mt2-7b', modelVersion: '1.0.0' }),
     service({ id: 'ocr.google-cloud-vision', name: 'Google Cloud Vision', translation: false, ocr: true }),
     service({
       id: 'ocr.baidu',
@@ -128,9 +130,11 @@ export function createMockTransport(): Transport {
   ];
 
   // Mirrors the signed catalog: MADLAD translation, and PP-OCR as a shared base plus one recognizer per language.
-  const ocrModel = (modelId: string, name: string, downloadBytes: number, sourceLanguages: string[]): LocalModel => ({ modelId, version: '4.0.0', name, kind: 'ocr', state: 'notInstalled', downloadBytes, license: 'Apache-2.0', runtime: 'ppocr-onnx-v4', sourceLanguages, targetLanguages: [], canInstall: true, canRemove: false });
+  const ocrModel = (modelId: string, name: string, downloadBytes: number, sourceLanguages: string[]): LocalModel => ({ modelId, version: '4.0.0', name, kind: 'ocr', state: 'notInstalled', downloadBytes, license: 'Apache-2.0', runtime: 'ppocr-onnx-v4', sourceLanguages, targetLanguages: [], canInstall: true, canRemove: false, tier: null, prefersGpu: false });
   const models: LocalModel[] = [
-    { modelId: 'madlad', version: '1.0.0', name: 'MADLAD-400 3B', kind: 'translation', state: 'notInstalled', downloadBytes: 2_950_000_000, license: 'Apache-2.0', runtime: 'ctranslate2-madlad-v1', sourceLanguages: ['auto', 'en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], targetLanguages: ['en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], canInstall: true, canRemove: false },
+    { modelId: 'madlad', version: '1.0.0', name: 'MADLAD-400 3B', kind: 'translation', state: 'notInstalled', downloadBytes: 2_950_000_000, license: 'Apache-2.0', runtime: 'ctranslate2-madlad-v1', sourceLanguages: ['auto', 'en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], targetLanguages: ['en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], canInstall: true, canRemove: false, tier: null, prefersGpu: false },
+    { modelId: 'hy-mt2-1.8b', version: '1.0.0', name: 'Hy-MT2 1.8B Q8_0', kind: 'translation', state: 'notInstalled', downloadBytes: 1_908_528_192, license: 'Apache-2.0', runtime: 'llama-cpp-hy-mt-v1', sourceLanguages: ['auto', 'en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], targetLanguages: ['en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], canInstall: true, canRemove: false, tier: 'fast', prefersGpu: false },
+    { modelId: 'hy-mt2-7b', version: '1.0.0', name: 'Hy-MT2 7B Q4_K_M', kind: 'translation', state: 'notInstalled', downloadBytes: 4_624_648_896, license: 'Apache-2.0', runtime: 'llama-cpp-hy-mt-v1', sourceLanguages: ['auto', 'en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], targetLanguages: ['en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'], canInstall: true, canRemove: false, tier: 'accurate', prefersGpu: true },
     ocrModel('ppocr-v4-base', 'PP-OCRv4 detection', 4_900_000, []),
     ocrModel('ppocr-v4-rec-ja', 'PP-OCRv4 Japanese', 9_100_000, ['ja']),
     ocrModel('ppocr-v4-rec-zh-hans', 'PP-OCRv4 Chinese (Simplified)', 10_400_000, ['zh-Hans']),

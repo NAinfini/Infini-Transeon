@@ -62,11 +62,12 @@ dotnet publish (Join-Path $repositoryRoot 'src/InfiniTranseon.ModelWorker/Infini
     -c $Configuration -r win-x64 --self-contained true -p:PublishSingleFile=true -o $workerPublishPath
 if ($LASTEXITCODE -ne 0) { throw 'Publishing InfiniTranseon.ModelWorker failed.' }
 
+# llama.dll, ggml*.dll and the ggml backends sit beside the native library and ship beside it.
 $copied = @(
     (Join-Path $workerPublishPath 'InfiniTranseon.ModelWorker.exe'),
-    $nativeLibraryPath,
     $CatalogPath
-)
+) + @(Get-ChildItem -LiteralPath (Split-Path -Parent $nativeLibraryPath) -Filter '*.dll' |
+    ForEach-Object FullName)
 foreach ($source in $copied) {
     Copy-Item -LiteralPath $source -Destination $outputPath -Force
 }

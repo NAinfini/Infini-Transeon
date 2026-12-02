@@ -156,6 +156,10 @@ export interface LocalModel {
   targetLanguages: string[];
   canInstall: boolean;
   canRemove: boolean;
+  /** Where the catalog offers a choice of translation models: the quick one or the careful one. */
+  tier: 'fast' | 'accurate' | null;
+  /** Practical with a graphics card; slow on the CPU alone. */
+  prefersGpu: boolean;
 }
 
 export interface LocalModels {

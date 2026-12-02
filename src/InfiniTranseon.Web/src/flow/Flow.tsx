@@ -757,6 +757,11 @@ function StepStart(props: {
                           title={choosable ? undefined : t('step3.unavailable')}
                         >
                           <span>{p.name}</span>
+                          {model?.tier && (
+                            <span className="pill no-dot" title={model.prefersGpu ? t('models.prefersGpu') : undefined}>
+                              {t(`models.tier.${model.tier}`)}
+                            </span>
+                          )}
                           {p.ready ? (
                             <span className="pill ok">{t('services.ready')}</span>
                           ) : notInstalled(model) && model.canInstall ? (
@@ -784,7 +789,11 @@ function StepStart(props: {
           </div>
         ) : null}
         {translationMissing.length > 0 ? (
-          <p className="muted">{t('step3.localModelHint', { size: formatBytes(translationMissing[0].downloadBytes) })}</p>
+          <p className="muted">
+            {t(translationMissing[0].prefersGpu ? 'step3.localModelHintGpu' : 'step3.localModelHint', {
+              size: formatBytes(translationMissing[0].downloadBytes),
+            })}
+          </p>
         ) : (
           provider &&
           (choosing || !provider.ready) && (

@@ -36,7 +36,11 @@ public sealed record LocalModelPackageView(
     IReadOnlyList<string> TargetLanguages,
     long DownloadBytes,
     string PackageDirectory,
-    LocalModelInstallState State);
+    LocalModelInstallState State)
+{
+    public string? Tier { get; init; }
+    public bool PrefersGpu { get; init; }
+}
 
 public sealed record LocalModelCatalogView(
     LocalModelCatalogState State,
@@ -356,7 +360,11 @@ public sealed class LocalModelManagementService : IManagedModelGateway
                 ModelPackageState.RuntimeUnavailable => LocalModelInstallState.RuntimeUnavailable,
                 ModelPackageState.Corrupt => LocalModelInstallState.Corrupt,
                 _ => LocalModelInstallState.NotInstalled,
-            });
+            })
+        {
+            Tier = model.Tier,
+            PrefersGpu = model.PrefersGpu,
+        };
 
     private static LocalModelPackageView ToUncataloguedView(ManagedModelPackage package) =>
         new(

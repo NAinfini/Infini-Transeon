@@ -49,6 +49,7 @@ public static class LocalModelRuntimeFactory
         {
             "phrase-table-v1" => new PhraseTableRuntime(root),
             "ctranslate2-madlad-v1" => new CTranslate2MadladRuntime(root, marker.ModelId),
+            LlamaHyMtRuntime.RuntimeId => new LlamaHyMtRuntime(root, marker.ModelId),
             _ => throw new InvalidDataException(
                 $"The local model runtime '{marker.Runtime}' is not supported."),
         };

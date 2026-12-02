@@ -44,6 +44,63 @@
       ]
     },
     {
+      "modelId": "hy-mt2-1.8b",
+      "version": "6c541cd9ceb0f6ae60efb2c29fb597a498203db1",
+      "displayName": "Hy-MT2 1.8B Q8_0",
+      "licenseSpdx": "Apache-2.0",
+      "runtime": "llama-cpp-hy-mt-v1",
+      "opset": 0,
+      "tier": "fast",
+      "architectures": ["win-x64"],
+      "sourceLanguages": [
+        "auto", "de", "en", "es", "fr", "it", "ja", "ko", "pl", "pt", "ru",
+        "th", "tr", "vi", "zh", "zh-Hans", "zh-Hant"
+      ],
+      "targetLanguages": [
+        "de", "en", "es", "fr", "it", "ja", "ko", "pl", "pt", "ru", "th",
+        "tr", "vi", "zh", "zh-Hans", "zh-Hant"
+      ],
+      "downloadOrigins": [
+        "https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/6c541cd9ceb0f6ae60efb2c29fb597a498203db1/"
+      ],
+      "files": [
+        {
+          "relativePath": "Hy-MT2-1.8B-Q8_0.gguf",
+          "byteSize": 1908528192,
+          "sha256": "5c3fe0b1408a5ceb0143184ef247b11b579c525f4b02b060e6c851bb76fef1a4"
+        }
+      ]
+    },
+    {
+      "modelId": "hy-mt2-7b",
+      "version": "0924f827befbb4f3db4cea8a07dc74fa94024662",
+      "displayName": "Hy-MT2 7B Q4_K_M",
+      "licenseSpdx": "Apache-2.0",
+      "runtime": "llama-cpp-hy-mt-v1",
+      "opset": 0,
+      "tier": "accurate",
+      "prefersGpu": true,
+      "architectures": ["win-x64"],
+      "sourceLanguages": [
+        "auto", "de", "en", "es", "fr", "it", "ja", "ko", "pl", "pt", "ru",
+        "th", "tr", "vi", "zh", "zh-Hans", "zh-Hant"
+      ],
+      "targetLanguages": [
+        "de", "en", "es", "fr", "it", "ja", "ko", "pl", "pt", "ru", "th",
+        "tr", "vi", "zh", "zh-Hans", "zh-Hant"
+      ],
+      "downloadOrigins": [
+        "https://huggingface.co/tencent/Hy-MT2-7B-GGUF/resolve/0924f827befbb4f3db4cea8a07dc74fa94024662/"
+      ],
+      "files": [
+        {
+          "relativePath": "Hy-MT2-7B-Q4_K_M.gguf",
+          "byteSize": 4624648896,
+          "sha256": "9f96256500f3fc1ab4d64336b58f52a949a95ad7516b0c229476eef782f9f77b"
+        }
+      ]
+    },
+    {
       "modelId": "ppocr-v4-base",
       "version": "4.0.0",
       "displayName": "PP-OCRv4 text detection",

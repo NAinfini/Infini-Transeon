@@ -153,7 +153,23 @@ public sealed class PackageManifestTests
             .OfType<string>()
             .ToArray();
         Assert.Equal(
-            ["InfiniTranseon.ModelRuntime.Native.dll", "onnxruntime.dll"],
+            [
+                "ggml-base.dll",
+                "ggml-cpu-alderlake.dll",
+                "ggml-cpu-cannonlake.dll",
+                "ggml-cpu-cascadelake.dll",
+                "ggml-cpu-haswell.dll",
+                "ggml-cpu-icelake.dll",
+                "ggml-cpu-sandybridge.dll",
+                "ggml-cpu-skylakex.dll",
+                "ggml-cpu-sse42.dll",
+                "ggml-cpu-x64.dll",
+                "ggml-vulkan.dll",
+                "ggml.dll",
+                "InfiniTranseon.ModelRuntime.Native.dll",
+                "llama.dll",
+                "onnxruntime.dll",
+            ],
             allowedLibraries);
         string verifier = File.ReadAllText(
             Path.Combine(root, "scripts", "verify-portable-layout.ps1"));

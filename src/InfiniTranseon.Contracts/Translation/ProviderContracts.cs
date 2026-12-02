@@ -63,6 +63,12 @@ public sealed record TranslationRequest(
     /// <summary>LLM batch response uses explicit source IDs instead of newline alignment.</summary>
     public bool ReturnLineIds { get; init; }
 
+    /// <summary>
+    /// The source lines are separate labels (a menu, a list) rather than one text wrapped over
+    /// several lines, so each line translates on its own and the answer keeps their count.
+    /// </summary>
+    public bool IndependentLines { get; init; }
+
     /// <summary>The image a <see cref="TranslationOperation.Transcribe"/> request reads.</summary>
     public TranslationImage? Image { get; init; }
 }

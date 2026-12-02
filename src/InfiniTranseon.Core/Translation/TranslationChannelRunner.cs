@@ -212,6 +212,11 @@ public sealed class TranslationChannelRunner
             descriptor?.Kind == ProviderKind.LargeLanguageModel;
         int sourceCount = sourceText.Split('\n').Length;
         if (lineIds) promptVersion += ":identified-lines-v1";
+        // A local runtime translates a wrapped block as joined sentences, so what it cached while it
+        // decoded each half line on its own must not answer for the block again.
+        else if (!independentLines && _providers.TryGetDescriptor(providerId, out var local) &&
+            local is { Kind: ProviderKind.Translation, RequiresNetwork: false })
+            promptVersion += ":joined-lines-v1";
         TranslationCacheKey? cacheKey = CreateCacheKey(
             sourceText, providerId, context, cachePolicy, promptVersion, options);
         if (cacheKey is not null)
@@ -250,7 +255,7 @@ public sealed class TranslationChannelRunner
             stage == TranslationStage.Refinement
                 ? TranslationOperation.Refine
                 : TranslationOperation.Translate,
-            options.StylePrompt) { ReturnLineIds = lineIds };
+            options.StylePrompt) { ReturnLineIds = lineIds, IndependentLines = independentLines };
         ProviderDispatchCoordinator.ProviderDispatchLease? lease = null;
         if (_providers.RetryAtUtc(providerId) is { } retryAt)
         {

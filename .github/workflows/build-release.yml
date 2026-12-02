@@ -78,6 +78,17 @@ jobs:
           dotnet restore src/InfiniTranseon.ModelWorker/InfiniTranseon.ModelWorker.csproj -r win-x64
           dotnet restore src/InfiniTranseon.Engine.Native/dependencies/InfiniTranseon.Engine.Native.Dependencies.csproj
 
+      # llama.cpp's Vulkan backend compiles its shaders with the SDK's glslc and links its loader.
+      - name: Install Vulkan SDK
+        env:
+          VULKAN_VERSION: 1.4.357.0
+        run: |
+          curl.exe -fsSL -o "$env:RUNNER_TEMP/VulkanSDK-Installer.exe" "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          & "$env:RUNNER_TEMP/VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          if ($LASTEXITCODE -ne 0) { throw 'Vulkan SDK installation failed.' }
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$env:VULKAN_VERSION\Bin"
+
       - name: Native release tests
         run: |
           cmake --preset windows-x64 -DINFINI_ENABLE_LOCAL_MODEL_RUNTIME=ON
@@ -97,7 +108,8 @@ jobs:
           dotnet publish src/InfiniTranseon.ModelWorker/InfiniTranseon.ModelWorker.csproj -c Release -r win-x64 --self-contained true --no-restore -p:Version=$version -p:PublishSingleFile=true -o artifacts/release/model-worker
           Copy-Item artifacts/release/model-worker/InfiniTranseon.ModelWorker.exe artifacts/release/publish/
           Copy-Item artifacts/cmake/windows-x64/src/InfiniTranseon.EngineHost/Release/InfiniTranseon.EngineHost.exe artifacts/release/publish/
-          Copy-Item artifacts/cmake/windows-x64/src/InfiniTranseon.ModelRuntime.Native/Release/InfiniTranseon.ModelRuntime.Native.dll artifacts/release/publish/
+          # The native translation library with llama.dll, ggml*.dll and every ggml backend beside it.
+          Copy-Item artifacts/cmake/windows-x64/src/InfiniTranseon.ModelRuntime.Native/Release/*.dll artifacts/release/publish/
           Copy-Item LICENSE,NOTICE artifacts/release/publish/
           Copy-Item packaging/portable-manifest.json artifacts/release/publish/
           $licenseRoot = 'artifacts/release/publish/licenses/native'
@@ -111,14 +123,19 @@ jobs:
           Copy-Item artifacts/cmake/windows-x64/_deps/sentencepiece-src/third_party/darts_clone/LICENSE "$licenseRoot/darts-clone-BSD-3-Clause.txt"
           Copy-Item artifacts/cmake/windows-x64/_deps/sentencepiece-src/third_party/esaxx/LICENSE "$licenseRoot/esaxx-MIT.txt"
           Copy-Item artifacts/cmake/windows-x64/_deps/sentencepiece-src/third_party/protobuf-lite/LICENSE "$licenseRoot/protobuf-lite-BSD-3-Clause.txt"
+          Copy-Item artifacts/cmake/windows-x64/_deps/llama_cpp-src/LICENSE "$licenseRoot/llama.cpp-MIT.txt"
           Get-ChildItem -LiteralPath artifacts/release/publish -Recurse -Filter *.pdb |
             Remove-Item -Force
           ./scripts/verify-native-runtime-dependencies.ps1 -BinaryPath @(
             'artifacts/release/publish/InfiniTranseon.App.exe',
             'artifacts/release/publish/InfiniTranseon.EngineHost.exe',
             'artifacts/release/publish/InfiniTranseon.ModelWorker.exe',
-            'artifacts/release/publish/InfiniTranseon.ModelRuntime.Native.dll'
-          )
+            'artifacts/release/publish/InfiniTranseon.ModelRuntime.Native.dll',
+            'artifacts/release/publish/llama.dll',
+            'artifacts/release/publish/ggml.dll',
+            'artifacts/release/publish/ggml-base.dll',
+            'artifacts/release/publish/ggml-vulkan.dll'
+          ) + @(Get-ChildItem artifacts/release/publish/ggml-cpu-*.dll | ForEach-Object FullName)
           ./scripts/verify-native-dpi-manifests.ps1 -BinaryPath @(
             'artifacts/release/publish/InfiniTranseon.EngineHost.exe'
           )

@@ -243,16 +243,25 @@ public sealed class LocalModelTests
     }
 
     [Fact]
-    public void PhraseTableCatalogEntryMustInstallAtWorkerOwnedCanonicalPath()
+    public void WorkerRuntimeCatalogEntriesMustUseTheLayoutTheirRuntimeLoads()
     {
         var invalid = new ModelCatalogEntry(
             "ja-en-basic", "1", "Apache-2.0", "phrase-table-v1", 0,
             ["win-x64"], [new Uri("https://models.example.test/")],
             [new ModelCatalogFile("arbitrary.json", 10, new string('A', 64))]);
-        var document = new ModelCatalogDocument(
-            1, 1, DateTimeOffset.UtcNow, [invalid], []);
+        Assert.Throws<InvalidDataException>(() => ModelCatalogService.Validate(
+            new ModelCatalogDocument(1, 1, DateTimeOffset.UtcNow, [invalid], [])));
 
-        Assert.Throws<InvalidDataException>(() => ModelCatalogService.Validate(document));
+        // The GGUF runtime loads the single .gguf file in the package root.
+        var twoModels = new ModelCatalogEntry(
+            "hy-mt2", "1", "Apache-2.0", "llama-cpp-hy-mt-v1", 0,
+            ["win-x64"], [new Uri("https://models.example.test/")],
+            [
+                new ModelCatalogFile("a.gguf", 10, new string('a', 64)),
+                new ModelCatalogFile("b.gguf", 10, new string('b', 64)),
+            ]);
+        Assert.Throws<InvalidDataException>(() => ModelCatalogService.Validate(
+            new ModelCatalogDocument(1, 1, DateTimeOffset.UtcNow, [twoModels], [])));
     }
 
     [Fact]
@@ -967,7 +976,7 @@ public sealed class LocalModelTests
         Assert.Equal(1, launches);
 
         await manager.TranslateAsync(
-            "model", "en", "zh-Hans", "hello", 100, TestContext.Current.CancellationToken);
+            "model", "en", "zh-Hans", "hello", 100, true, TestContext.Current.CancellationToken);
         Assert.Equal(1, launches);
     }
 
@@ -986,13 +995,13 @@ public sealed class LocalModelTests
             new LocalWorkerSessionManagerOptions(TimeSpan.FromMinutes(1), PinWarm: true));
 
         Task<LocalTranslationOutcome> first = manager.TranslateAsync(
-            "model", "en", "zh-Hans", "one", 100, TestContext.Current.CancellationToken).AsTask();
+            "model", "en", "zh-Hans", "one", 100, true, TestContext.Current.CancellationToken).AsTask();
         await client.FirstCallStarted.WaitAsync(
             TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
         Task<LocalTranslationOutcome> second = manager.TranslateAsync(
-            "model", "en", "zh-Hans", "two", 100, TestContext.Current.CancellationToken).AsTask();
+            "model", "en", "zh-Hans", "two", 100, true, TestContext.Current.CancellationToken).AsTask();
         Task<LocalTranslationOutcome> third = manager.TranslateAsync(
-            "model", "en", "zh-Hans", "three", 100, TestContext.Current.CancellationToken).AsTask();
+            "model", "en", "zh-Hans", "three", 100, true, TestContext.Current.CancellationToken).AsTask();
         client.ReleaseFirstCall();
 
         Assert.Equal("zh:one", (await first).Text);
@@ -1010,11 +1019,11 @@ public sealed class LocalModelTests
             new LocalWorkerSessionManagerOptions(TimeSpan.FromMinutes(1), PinWarm: true));
 
         LocalTranslationOutcome first = await manager.TranslateAsync(
-            "model", "en", "zh-Hans", "alpha\nbeta", 100, TestContext.Current.CancellationToken);
+            "model", "en", "zh-Hans", "alpha\nbeta", 100, true, TestContext.Current.CancellationToken);
         LocalTranslationOutcome second = await manager.TranslateAsync(
-            "model", "en", "zh-Hans", "beta\ngamma", 100, TestContext.Current.CancellationToken);
+            "model", "en", "zh-Hans", "beta\ngamma", 100, true, TestContext.Current.CancellationToken);
         LocalTranslationOutcome third = await manager.TranslateAsync(
-            "model", "en", "zh-Hans", "gamma\nalpha", 100, TestContext.Current.CancellationToken);
+            "model", "en", "zh-Hans", "gamma\nalpha", 100, true, TestContext.Current.CancellationToken);
 
         Assert.Equal("zh:alpha\nzh:beta", first.Text);
         Assert.Equal("zh:beta\nzh:gamma", second.Text);
@@ -1035,10 +1044,39 @@ public sealed class LocalModelTests
             new LocalWorkerSessionManagerOptions(TimeSpan.FromMinutes(1), PinWarm: true));
 
         LocalTranslationOutcome outcome = await manager.TranslateAsync(
-            "model", "en", "zh-Hans", "alpha\n\nbeta", 100, TestContext.Current.CancellationToken);
+            "model", "en", "zh-Hans", "alpha\n\nbeta", 100, true, TestContext.Current.CancellationToken);
 
         Assert.Equal("zh:alpha\n\nzh:beta", outcome.Text);
         Assert.Equal(["alpha\nbeta"], client.Requests);
+    }
+
+    /// <summary>
+    /// A dialog box wraps one sentence over two lines. Unless its lines are independent labels, a
+    /// block reaches the worker as one joined segment per paragraph (a space at a Latin wrap, none
+    /// in CJK text), its answer comes back as one line per paragraph for the overlay to wrap, and
+    /// the whole block is what the ledger remembers.
+    /// </summary>
+    [Fact]
+    public async Task LocalWorkerManagerTranslatesAWrappedBlockAsJoinedSentences()
+    {
+        var client = new LineEchoLocalClient();
+        await using var manager = new LocalWorkerSessionManager(
+            _ => ValueTask.FromResult<ILocalWorkerSession>(new StubLocalSession(client)),
+            new LocalWorkerSessionManagerOptions(TimeSpan.FromMinutes(1), PinWarm: true));
+        const string block = "A warm meal costs\nthree silver coins, and a bed is five.\n\n昨日の帰り道に\n落ちていたんだ。";
+
+        LocalTranslationOutcome first = await manager.TranslateAsync(
+            "model", "en", "zh-Hans", block, 200, false, TestContext.Current.CancellationToken);
+        LocalTranslationOutcome again = await manager.TranslateAsync(
+            "model", "en", "zh-Hans", block, 200, false, TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            "zh:A warm meal costs three silver coins, and a bed is five.\n\nzh:昨日の帰り道に落ちていたんだ。",
+            first.Text);
+        Assert.Equal(first.Text, again.Text);
+        Assert.Equal(
+            ["A warm meal costs three silver coins, and a bed is five.\n昨日の帰り道に落ちていたんだ。"],
+            client.Requests);
     }
 
     [Fact]
@@ -1062,7 +1100,7 @@ public sealed class LocalModelTests
             new LocalWorkerSessionManagerOptions(TimeSpan.FromSeconds(30), PinWarm: false),
             () => now);
 
-        await manager.TranslateAsync("model", "en", "zh-Hans", "hello", 100, CancellationToken.None);
+        await manager.TranslateAsync("model", "en", "zh-Hans", "hello", 100, true, CancellationToken.None);
         Assert.False(await manager.StopIfIdleAsync(now.AddSeconds(29), CancellationToken.None));
         Assert.True(await manager.StopIfIdleAsync(now.AddSeconds(30), CancellationToken.None));
         Assert.Equal(1, session.DisposeCount);
@@ -1093,7 +1131,7 @@ public sealed class LocalModelTests
             });
 
         await manager.TranslateAsync(
-            "model", "en", "zh-Hans", "hello", 100, TestContext.Current.CancellationToken);
+            "model", "en", "zh-Hans", "hello", 100, true, TestContext.Current.CancellationToken);
         Assert.Equal(TimeSpan.FromSeconds(30), await delayStarted.Task.WaitAsync(
             TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken));
         now = now.AddSeconds(30);
@@ -1115,7 +1153,7 @@ public sealed class LocalModelTests
             new LocalWorkerSessionManagerOptions(TimeSpan.FromMinutes(1), PinWarm: true));
 
         Task<LocalTranslationOutcome> translation = manager.TranslateAsync(
-            "model", "en", "zh-Hans", "hello", 100,
+            "model", "en", "zh-Hans", "hello", 100, true,
             TestContext.Current.CancellationToken).AsTask();
         await started.Task.WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
 
@@ -1147,10 +1185,10 @@ public sealed class LocalModelTests
             new LocalWorkerSessionManagerOptions(TimeSpan.FromMinutes(1), PinWarm: true));
 
         await Assert.ThrowsAsync<IOException>(() => manager.TranslateAsync(
-            "model", "en", "zh-Hans", "hello", 100,
+            "model", "en", "zh-Hans", "hello", 100, true,
             TestContext.Current.CancellationToken).AsTask());
         LocalTranslationOutcome response = await manager.TranslateAsync(
-            "model", "en", "zh-Hans", "hello", 100,
+            "model", "en", "zh-Hans", "hello", 100, true,
             TestContext.Current.CancellationToken);
 
         Assert.True(response.Success);
@@ -1173,7 +1211,7 @@ public sealed class LocalModelTests
             new LocalWorkerSessionManagerOptions(TimeSpan.FromMinutes(1), PinWarm: true));
         using var cancellation = new CancellationTokenSource();
         Task<LocalTranslationOutcome> superseded = manager.TranslateAsync(
-            "model", "en", "zh-Hans", "hello", 100, cancellation.Token).AsTask();
+            "model", "en", "zh-Hans", "hello", 100, true, cancellation.Token).AsTask();
         await stream.ReadStarted.WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
 
         cancellation.Cancel();

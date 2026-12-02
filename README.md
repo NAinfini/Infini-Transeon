@@ -99,6 +99,27 @@ cmake --build --preset windows-x64-release
 ctest --test-dir artifacts/cmake/windows-x64 -C Release --output-on-failure
 ```
 
+The local translation runtime also needs the
+[Vulkan SDK](https://vulkan.lunarg.com/) (its headers, loader library and
+`glslc`) for llama.cpp's GPU backend; without it, configure with
+`-DINFINI_LLAMA_VULKAN=OFF` and GGUF models run on the CPU only.
+
+### Native translation dependencies
+
+The native translation library builds its engines from pinned upstream sources:
+CTranslate2 and SentencePiece run MADLAD-400, and llama.cpp (tag `b12410`, MIT)
+runs the GGUF models (Hy-MT2). llama.cpp is there because Hy-MT2 ships only as
+a decoder LLM in GGUF form, which CTranslate2 does not load, and because its
+ggml backends load at run time: the CPU backend is built for every x64
+instruction-set level, and the Vulkan backend loads only where a GPU driver
+provides `vulkan-1.dll`, so one installer uses an NVIDIA, AMD or Intel GPU when
+present and the CPU otherwise. Vulkan rather than CUDA keeps the GPU backend
+inside the installer (tens of MB instead of several hundred MB of CUDA runtime).
+The library calls llama.cpp's C API directly in `src/llama_runtime.cpp`; to
+replace it, swap that file and the `llama_cpp` FetchContent block in
+`src/InfiniTranseon.ModelRuntime.Native/CMakeLists.txt` for another runtime that
+loads GGUF and keep the three `infini_llama_runtime_*` exports.
+
 ### Local models in a source build
 
 A source build has no local models: the signed catalog, the model worker, and

@@ -7,9 +7,9 @@ namespace InfiniTranseon.ModelWorker;
 public sealed partial class CTranslate2MadladRuntime : ILocalModelRuntime
 {
     public const string RuntimeId = "ctranslate2-madlad-v1";
-    private const string NativeLibraryName = "InfiniTranseon.ModelRuntime.Native";
+    internal const string NativeLibraryName = "InfiniTranseon.ModelRuntime.Native";
     private const uint ExpectedAbiVersion = 1;
-    private const int ErrorBufferBytes = 256;
+    internal const int ErrorBufferBytes = 256;
     private readonly string _modelId;
     private readonly NativeRuntimeHandle _runtime;
 
@@ -127,7 +127,7 @@ public sealed partial class CTranslate2MadladRuntime : ILocalModelRuntime
 
     public void Dispose() => _runtime.Dispose();
 
-    private static string ResolveDataFile(string root, string relativePath)
+    internal static string ResolveDataFile(string root, string relativePath)
     {
         string prefix = root.TrimEnd(Path.DirectorySeparatorChar) +
             Path.DirectorySeparatorChar;
@@ -142,7 +142,7 @@ public sealed partial class CTranslate2MadladRuntime : ILocalModelRuntime
         return path;
     }
 
-    private static string ReadUtf8(byte[] buffer)
+    internal static string ReadUtf8(byte[] buffer)
     {
         int length = Array.IndexOf(buffer, (byte)0);
         if (length < 0)

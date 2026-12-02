@@ -95,6 +95,7 @@ public sealed class LocalWorkerSessionManager : IAsyncDisposable
         string targetLanguage,
         string text,
         int maximumOutputCharacters,
+        bool independentLines,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
@@ -103,7 +104,9 @@ public sealed class LocalWorkerSessionManager : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
         ArgumentOutOfRangeException.ThrowIfLessThan(maximumOutputCharacters, 1);
 
-        string[] lines = LocalTranslationLineLedger.SplitLines(text);
+        string[] lines = independentLines
+            ? LocalTranslationLineLedger.SplitLines(text)
+            : LocalTranslationLineLedger.JoinWrappedLines(text);
         var resolved = new string?[lines.Length];
         bool needsWorker = false;
         for (int index = 0; index < lines.Length; index++)

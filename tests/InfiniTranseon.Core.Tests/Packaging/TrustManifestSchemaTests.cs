@@ -250,6 +250,17 @@ public sealed class TrustManifestSchemaTests
                 file.ByteSize == 2_950_208_290L &&
                 file.Sha256 == "890ed3b7e4654dcf1b9e7f2ce6ce641447462e782881e81aac443568eb1ca702");
 
+            // Hy-MT2 offers the fast/accurate choice as one GGUF file each, from Tencent's own repos.
+            ModelCatalogEntry accurate = Assert.Single(
+                catalog.Models,
+                entry => entry.ModelId == "hy-mt2-7b");
+            Assert.Equal(("llama-cpp-hy-mt-v1", "accurate", true), (accurate.Runtime, accurate.Tier, accurate.PrefersGpu));
+            Assert.Contains(accurate.Files, file =>
+                file.RelativePath == "Hy-MT2-7B-Q4_K_M.gguf" &&
+                file.ByteSize == 4_624_648_896L &&
+                file.Sha256 == "9f96256500f3fc1ab4d64336b58f52a949a95ad7516b0c229476eef782f9f77b");
+            Assert.Equal("fast", Assert.Single(catalog.Models, entry => entry.ModelId == "hy-mt2-1.8b").Tier);
+
             // OCR ships as a shared detector plus one recognizer per language, so a user who reads
             // two languages downloads the 5 MB detector once rather than twice.
             ModelCatalogEntry detector = Assert.Single(

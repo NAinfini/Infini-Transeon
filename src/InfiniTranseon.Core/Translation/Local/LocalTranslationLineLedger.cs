@@ -51,6 +51,39 @@ public sealed class LocalTranslationLineLedger
     }
 
     /// <summary>
+    /// Turns a text block into the segments the runtime decodes when its lines are not independent
+    /// labels: a dialog box wraps one sentence over two lines, and a model given each half alone
+    /// invents the rest. Each paragraph becomes one segment with its wrapped lines joined as
+    /// <see cref="Ocr.LineLayoutProcessor" /> joins them; blank lines still separate paragraphs and
+    /// keep their place, so the result joins back into a block exactly like split lines do.
+    /// </summary>
+    public static string[] JoinWrappedLines(string text)
+    {
+        var segments = new List<string>();
+        System.Text.StringBuilder? paragraph = null;
+        foreach (string line in SplitLines(text))
+        {
+            if (!HasContent(line))
+            {
+                if (paragraph is not null) segments.Add(paragraph.ToString());
+                paragraph = null;
+                segments.Add(line);
+                continue;
+            }
+            string trimmed = line.Trim();
+            if (paragraph is null)
+            {
+                paragraph = new System.Text.StringBuilder(trimmed);
+                continue;
+            }
+            if (Ocr.LineLayoutProcessor.NeedsSpace(paragraph.ToString(), trimmed)) paragraph.Append(' ');
+            paragraph.Append(trimmed);
+        }
+        if (paragraph is not null) segments.Add(paragraph.ToString());
+        return [.. segments];
+    }
+
+    /// <summary>
     /// Whether the runtime would decode this line. Lines the runtime considers empty keep their
     /// place in the result so the translated block stays aligned with the region it covers.
     /// </summary>

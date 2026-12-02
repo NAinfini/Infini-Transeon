@@ -66,7 +66,9 @@ export function ModelsSection() {
                         {m.name} <span className="subtle">{m.version}</span>
                       </div>
                       <div className="subtle">
+                        {m.tier && `${t(`models.tier.${m.tier}`)} · `}
                         {bytes(m.downloadBytes)} · {m.license}
+                        {m.prefersGpu && ` · ${t('models.prefersGpu')}`}
                         {m.sourceLanguages.length > 0 &&
                           ` · ${m.sourceLanguages.join(', ')}${m.targetLanguages.length > 0 ? ` → ${m.targetLanguages.join(', ')}` : ''}`}
                       </div>

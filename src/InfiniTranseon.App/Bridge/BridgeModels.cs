@@ -118,7 +118,11 @@ public sealed record LocalModelDto(
     IReadOnlyList<string> SourceLanguages,
     IReadOnlyList<string> TargetLanguages,
     bool CanInstall,
-    bool CanRemove);
+    bool CanRemove)
+{
+    public string? Tier { get; init; }
+    public bool PrefersGpu { get; init; }
+}
 
 public sealed record LocalModelsDto(
     LocalModelCatalogState CatalogState,

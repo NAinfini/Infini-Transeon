@@ -54,6 +54,12 @@
       "version": "SentencePiece-0.2.1",
       "licenses": ["BSD-3-Clause"],
       "licenseFile": "licenses/native/protobuf-lite-BSD-3-Clause.txt"
+    },
+    {
+      "name": "llama.cpp (with ggml)",
+      "version": "b12410",
+      "licenses": ["MIT"],
+      "licenseFile": "licenses/native/llama.cpp-MIT.txt"
     }
   ]
 }

@@ -148,10 +148,15 @@ public sealed class LineLayoutProcessor
         return result.ToString();
     }
 
-    private static bool NeedsSpace(string left, string right) =>
+    /// <summary>
+    /// Whether two wrapped lines of one sentence join with a space. Scripts written with spaces
+    /// between words need one at every wrap, after punctuation too ("coins," + "and"); CJK text
+    /// (from U+2E80 on, its punctuation included) is written without them.
+    /// </summary>
+    internal static bool NeedsSpace(string left, string right) =>
         left.Length > 0 && right.Length > 0 &&
-        left[^1] <= 0x7f && right[0] <= 0x7f &&
-        char.IsLetterOrDigit(left[^1]) && char.IsLetterOrDigit(right[0]);
+        left[^1] < 0x2E80 && right[0] < 0x2E80 &&
+        !char.IsWhiteSpace(left[^1]) && !char.IsWhiteSpace(right[0]);
 
     private static bool TrySeparateSpeaker(string text, out string speaker, out string dialogue)
     {

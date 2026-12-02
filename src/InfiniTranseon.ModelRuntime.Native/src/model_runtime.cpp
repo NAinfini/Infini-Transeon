@@ -1,4 +1,5 @@
 #include "infini_model_runtime.h"
+#include "runtime_common.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -6,7 +7,6 @@
 #include <memory>
 #include <new>
 #include <string>
-#include <thread>
 #include <vector>
 
 #if defined(_MSC_VER)
@@ -21,22 +21,13 @@
 
 namespace {
 
+using infini_model_runtime::decoding_threads;
+using infini_model_runtime::write_error;
+
 constexpr uint32_t kAbiVersion = 1;
 constexpr size_t kMaximumInputBytes = 256 * 1024;
 constexpr size_t kMaximumTargetTokenBytes = 32;
 constexpr size_t kMaximumDecodingTokens = 512;
-
-// CTranslate2 falls back to four computation threads whatever the machine offers, so a desktop CPU
-// decodes a caption on a sixth of its cores while the rest idle and the pipeline's attempt deadline
-// runs out. Half the logical processors leaves the concurrent capture, OCR and interface stages the
-// other half; the upper bound reflects that one short sentence stops scaling well before that.
-[[nodiscard]] size_t decoding_threads() noexcept {
-    const size_t logical = std::thread::hardware_concurrency();
-    if (logical == 0) {
-        return 4;
-    }
-    return std::clamp<size_t>(logical / 2, 2, 16);
-}
 
 struct model_runtime {
     std::unique_ptr<sentencepiece::SentencePieceProcessor> tokenizer;
@@ -83,15 +74,6 @@ bool has_content(const std::string& line) noexcept {
     return std::any_of(line.begin(), line.end(), [](const char character) noexcept {
         return static_cast<unsigned char>(character) > 0x20U;
     });
-}
-
-void write_error(char* destination, size_t capacity, const char* message) noexcept {
-    if (destination == nullptr || capacity == 0) {
-        return;
-    }
-    const size_t length = std::min(std::strlen(message), capacity - 1);
-    std::memcpy(destination, message, length);
-    destination[length] = '\0';
 }
 
 bool is_valid_target_token(const char* token) noexcept {

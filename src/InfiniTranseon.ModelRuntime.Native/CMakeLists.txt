@@ -48,8 +48,38 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(sentencepiece)
 
+# llama.cpp runs the GGUF translation models (Hy-MT2). ggml must be shared libraries for its
+# backends to load at run time: the CPU backend is built for every x64 instruction-set level and
+# the best one the machine supports is picked, and the Vulkan backend loads only where a GPU driver
+# provides vulkan-1.dll, so a machine without one still translates on the CPU. OpenMP stays off:
+# MSVC's runtime for it is a redistributable DLL a clean Windows installation does not have.
+option(INFINI_LLAMA_VULKAN
+    "Build the llama.cpp Vulkan GPU backend (needs the Vulkan SDK's headers, loader and glslc)" ON)
+set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
+set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
+set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+set(GGML_CCACHE OFF CACHE BOOL "" FORCE)
+set(GGML_VULKAN ${INFINI_LLAMA_VULKAN} CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
+set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    llama_cpp
+    URL https://github.com/ggml-org/llama.cpp/archive/refs/tags/b12410.tar.gz
+    URL_HASH SHA256=4C46531F0541EA0ECF04C3AEA7FF229678F957C3C80E596261591EBD269F85EF
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    EXCLUDE_FROM_ALL
+)
+# Shared only inside llama.cpp's scope. llama.cpp is C++17: its u8 literals are char8_t in C++20.
+set(BUILD_SHARED_LIBS ON)
+set(CMAKE_CXX_STANDARD 17)
+FetchContent_MakeAvailable(llama_cpp)
+unset(CMAKE_CXX_STANDARD)
+unset(BUILD_SHARED_LIBS)
+
 add_library(InfiniTranseon.ModelRuntime.Native SHARED
     src/model_runtime.cpp
+    src/llama_runtime.cpp
 )
 
 target_include_directories(InfiniTranseon.ModelRuntime.Native
@@ -60,6 +90,15 @@ target_compile_features(InfiniTranseon.ModelRuntime.Native PRIVATE cxx_std_20)
 target_link_libraries(InfiniTranseon.ModelRuntime.Native PRIVATE
     ctranslate2
     sentencepiece-static
+    llama
+)
+# llama.cpp writes llama.dll, ggml*.dll and every backend to <build>/bin/<config>; the worker
+# loads them from beside this library, where the release layout puts them too.
+add_custom_command(TARGET InfiniTranseon.ModelRuntime.Native POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
+        "${CMAKE_BINARY_DIR}/bin/$<CONFIG>"
+        "$<TARGET_FILE_DIR:InfiniTranseon.ModelRuntime.Native>"
+    VERBATIM
 )
 set_target_properties(InfiniTranseon.ModelRuntime.Native PROPERTIES
     OUTPUT_NAME "InfiniTranseon.ModelRuntime.Native"

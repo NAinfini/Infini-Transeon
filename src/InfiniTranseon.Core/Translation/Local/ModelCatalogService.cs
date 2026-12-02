@@ -19,6 +19,12 @@ public sealed record ModelCatalogEntry(
     public string? DisplayName { get; init; }
     public IReadOnlyList<string> SourceLanguages { get; init; } = [];
     public IReadOnlyList<string> TargetLanguages { get; init; } = [];
+
+    /// <summary>"fast" or "accurate" where the catalog offers a choice of translation models.</summary>
+    public string? Tier { get; init; }
+
+    /// <summary>The model is practical on a GPU and slow on a CPU alone.</summary>
+    public bool PrefersGpu { get; init; }
 }
 
 public sealed record ModelCatalogDocument(
@@ -152,6 +158,8 @@ public sealed class ModelCatalogService
                     language.Any(character => !(char.IsAsciiLetterOrDigit(character) ||
                         character is '-' or '_'))))
                 throw new InvalidDataException($"Model '{model.ModelId}' has invalid display metadata.");
+            if (model.Tier is not (null or "fast" or "accurate"))
+                throw new InvalidDataException($"Model '{model.ModelId}' has an unknown tier.");
             if (model.Files.Select(file => file.RelativePath).Distinct(StringComparer.Ordinal).Count() !=
                 model.Files.Count)
                 throw new InvalidDataException($"Model '{model.ModelId}' contains duplicate file paths.");
@@ -178,6 +186,15 @@ public sealed class ModelCatalogService
                             StringComparison.Ordinal)))))
                 throw new InvalidDataException(
                     $"CTranslate2 model '{model.ModelId}' is missing a required data file.");
+            if (string.Equals(
+                    model.Runtime,
+                    LocalModelRuntimeAvailability.LlamaHyMtRuntime,
+                    StringComparison.Ordinal) &&
+                (model.Opset != 0 || model.Files.Count != 1 ||
+                    !model.Files[0].RelativePath.EndsWith(".gguf", StringComparison.Ordinal) ||
+                    model.Files[0].RelativePath.Contains('/')))
+                throw new InvalidDataException(
+                    $"GGUF model '{model.ModelId}' must be exactly one .gguf file in the package root.");
             if (string.Equals(
                     model.Runtime,
                     LocalModelRuntimeAvailability.PpOcrOnnxRuntime,
