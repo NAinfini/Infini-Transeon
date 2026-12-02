@@ -9,16 +9,20 @@ public sealed record LocalWorkerSandboxOptions(
     string SandboxScratchDirectory,
     long MaximumCommittedBytes,
     TimeSpan HandshakeTimeout,
-    string AppContainerName = "InfiniTranseon.ModelWorker")
+    string AppContainerName = "InfiniTranseon.ModelWorker",
+    string OcrModelDirectory = "")
 {
+    /// <summary>The package directories the worker reads models from: translator, OCR, or both.</summary>
+    public IEnumerable<string> ModelDirectories =>
+        new[] { ManagedModelDirectory, OcrModelDirectory }.Where(path => path.Length > 0);
+
     public void Validate()
     {
-        foreach (string path in new[]
-        {
-            HostExecutablePath,
-            ManagedModelDirectory,
-            SandboxScratchDirectory,
-        })
+        ArgumentNullException.ThrowIfNull(ManagedModelDirectory);
+        ArgumentNullException.ThrowIfNull(OcrModelDirectory);
+        if (!ModelDirectories.Any())
+            throw new ArgumentException("A local worker needs a translation or an OCR model directory.");
+        foreach (string path in ModelDirectories.Prepend(HostExecutablePath).Append(SandboxScratchDirectory))
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(path);
             if (!Path.IsPathFullyQualified(path))
@@ -35,13 +39,16 @@ public sealed record LocalWorkerSandboxOptions(
             MaximumCommittedBytes, LocalWorkerProtocol.DefaultMaximumCommittedBytes);
         ArgumentOutOfRangeException.ThrowIfLessThan(HandshakeTimeout, TimeSpan.FromSeconds(1));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(HandshakeTimeout, TimeSpan.FromMinutes(1));
-        string modelRoot = Path.GetFullPath(ManagedModelDirectory);
         string scratch = Path.GetFullPath(SandboxScratchDirectory);
-        string modelPrefix = modelRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         string scratchPrefix = scratch.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        if (scratch.Equals(modelRoot, StringComparison.OrdinalIgnoreCase) ||
-            scratch.StartsWith(modelPrefix, StringComparison.OrdinalIgnoreCase) ||
-            modelRoot.StartsWith(scratchPrefix, StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("Sandbox scratch and model directories must not contain each other.");
+        foreach (string directory in ModelDirectories)
+        {
+            string modelRoot = Path.GetFullPath(directory);
+            string modelPrefix = modelRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (scratch.Equals(modelRoot, StringComparison.OrdinalIgnoreCase) ||
+                scratch.StartsWith(modelPrefix, StringComparison.OrdinalIgnoreCase) ||
+                modelRoot.StartsWith(scratchPrefix, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Sandbox scratch and model directories must not contain each other.");
+        }
     }
 }

@@ -1,6 +1,8 @@
 #include "infini_model_runtime.h"
 #include "runtime_common.hpp"
 
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -17,6 +19,8 @@
 #endif
 #include <ggml-backend.h>
 #include <llama.h>
+#include <mtmd-helper.h>
+#include <mtmd.h>
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
@@ -28,12 +32,71 @@ using infini_model_runtime::write_error;
 
 constexpr size_t kMaximumPromptBytes = 64 * 1024;
 constexpr uint32_t kContextTokens = 4096;
-// The model card's repetition penalty. Sampling is otherwise greedy: the same caption must
-// translate to the same text every time it appears, or the overlay flickers between wordings.
-constexpr float kRepetitionPenalty = 1.05F;
-constexpr int32_t kRepetitionWindow = 64;
+// The longest side of an image the runtime accepts; PaddleOCR-VL itself scales anything larger
+// down to about a megapixel, so a bigger image only costs the copy.
+constexpr uint32_t kMaximumImageSide = 8192;
+constexpr size_t kMebibyte = 1024 * 1024;
 
 void ignore_log(ggml_log_level, const char*, void*) {}
+
+struct device_choice {
+    ggml_backend_dev_t device = nullptr;
+    std::string reason;
+};
+
+device_choice& chosen_device() {
+    static device_choice choice;
+    return choice;
+}
+
+std::string describe(ggml_backend_dev_t device) {
+    size_t free = 0;
+    size_t total = 0;
+    ggml_backend_dev_memory(device, &free, &total);
+    char text[512];
+    std::snprintf(text, sizeof(text), "%s (%s, %s, %zu MiB free of %zu MiB)",
+        ggml_backend_dev_name(device), ggml_backend_dev_description(device),
+        ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_GPU ? "discrete" : "integrated",
+        free / kMebibyte, total / kMebibyte);
+    return text;
+}
+
+// Every runtime in the process loads onto one device, so the OCR model and the translator share
+// one GPU context. A machine with an integrated and a discrete GPU shows both to Vulkan, and the
+// integrated one shares system memory and is several times slower, so the discrete GPU with the
+// most memory wins; an integrated GPU is used only when it is the only one; no GPU means the CPU.
+void choose_device() {
+    device_choice& choice = chosen_device();
+    ggml_backend_dev_t best = nullptr;
+    size_t best_total = 0;
+    size_t gpus = 0;
+    for (const auto wanted : {GGML_BACKEND_DEVICE_TYPE_GPU, GGML_BACKEND_DEVICE_TYPE_IGPU}) {
+        for (size_t index = 0; index < ggml_backend_dev_count(); ++index) {
+            ggml_backend_dev_t device = ggml_backend_dev_get(index);
+            if (ggml_backend_dev_type(device) != wanted) {
+                continue;
+            }
+            ++gpus;
+            size_t free = 0;
+            size_t total = 0;
+            ggml_backend_dev_memory(device, &free, &total);
+            if (best == nullptr || (ggml_backend_dev_type(best) == wanted && total > best_total)) {
+                best = device;
+                best_total = total;
+            }
+        }
+    }
+    choice.device = best;
+    if (best == nullptr) {
+        choice.reason = "CPU: no GPU backend found a usable device (no Vulkan driver, or no GPU)";
+        return;
+    }
+    char reason[160];
+    std::snprintf(reason, sizeof(reason), ": the %s GPU with the most memory of %zu GPU%s",
+        ggml_backend_dev_type(best) == GGML_BACKEND_DEVICE_TYPE_GPU ? "discrete" : "integrated (no discrete one)",
+        gpus, gpus == 1 ? "" : "s");
+    choice.reason = reason;
+}
 
 // The backends are separate libraries beside this one: the CPU backend built for each x64 level,
 // and the GPU backend that loads only where its driver is present.
@@ -41,6 +104,7 @@ void load_backends_once() {
     static std::once_flag once;
     std::call_once(once, [] {
         llama_log_set(ignore_log, nullptr);
+        mtmd_helper_log_set(ignore_log, nullptr);
         HMODULE module = nullptr;
         std::wstring path(MAX_PATH, L'\0');
         if (GetModuleHandleExW(
@@ -66,6 +130,7 @@ void load_backends_once() {
                 directory.data(), bytes, nullptr, nullptr);
         }
         ggml_backend_load_all_from_path(directory.empty() ? nullptr : directory.c_str());
+        choose_device();
     });
 }
 
@@ -73,28 +138,24 @@ struct llama_runtime {
     llama_model* model = nullptr;
     llama_context* context = nullptr;
     llama_sampler* sampler = nullptr;
+    mtmd_context* vision = nullptr;
+    llama_batch_ext* batch = nullptr;
     bool gpu = false;
 
     ~llama_runtime() {
+        if (batch != nullptr) llama_batch_ext_free(batch);
+        if (vision != nullptr) mtmd_free(vision);
         if (sampler != nullptr) llama_sampler_free(sampler);
         if (context != nullptr) llama_free(context);
         if (model != nullptr) llama_model_free(model);
     }
 };
 
-bool has_gpu_device() {
-    for (size_t index = 0; index < ggml_backend_dev_count(); ++index) {
-        const auto type = ggml_backend_dev_type(ggml_backend_dev_get(index));
-        if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool open_model(llama_runtime& runtime, const char* path, int32_t gpu_layers) {
+bool open_model(llama_runtime& runtime, const char* path, bool gpu) {
+    ggml_backend_dev_t devices[2] = {gpu ? chosen_device().device : nullptr, nullptr};
     llama_model_params model_params = llama_model_default_params();
-    model_params.n_gpu_layers = gpu_layers;
+    model_params.n_gpu_layers = gpu ? -1 : 0;
+    model_params.devices = devices;
     runtime.model = llama_model_load_from_file(path, model_params);
     if (runtime.model == nullptr) {
         return false;
@@ -113,18 +174,137 @@ bool open_model(llama_runtime& runtime, const char* path, int32_t gpu_layers) {
         runtime.model = nullptr;
         return false;
     }
-    runtime.gpu = gpu_layers != 0 && has_gpu_device();
+    runtime.gpu = gpu;
     return true;
+}
+
+bool open_projector(llama_runtime& runtime, const char* path) {
+    mtmd_context_params params = mtmd_context_params_default();
+    params.use_gpu = runtime.gpu;
+    params.device = runtime.gpu ? chosen_device().device : nullptr;
+    params.print_timings = false;
+    params.n_threads = static_cast<int>(decoding_threads());
+    params.warmup = true;
+    runtime.vision = mtmd_init_from_file(path, runtime.model, params);
+    return runtime.vision != nullptr && mtmd_support_vision(runtime.vision);
+}
+
+// Decodes `count` text tokens at positions n_past.. and leaves logits for the last one.
+bool decode_tokens(llama_runtime& state, const llama_token* tokens, size_t count, llama_pos& n_past) {
+    const size_t limit = llama_n_batch(state.context);
+    for (size_t start = 0; start < count; start += limit) {
+        llama_batch_ext_clear(state.batch);
+        const size_t end = std::min(count, start + limit);
+        int32_t index = -1;
+        for (size_t token = start; token < end; ++token) {
+            index = llama_batch_ext_add_token(state.batch, 0, tokens[token]);
+            if (index < 0) {
+                return false;
+            }
+            const llama_pos position = n_past++;
+            llama_batch_ext_set_pos(state.batch, index, &position);
+        }
+        if (end == count) {
+            llama_batch_ext_set_output_logits(state.batch, index, true);
+        }
+        if (llama_process(state.context, LLAMA_PROCESS_TYPE_DECODE, state.batch) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Samples greedily from the logits the prompt left, continuing at n_past.
+int32_t generate_from(
+    llama_runtime& state,
+    llama_pos n_past,
+    size_t maximum_output_tokens,
+    char* output_utf8,
+    size_t output_capacity,
+    size_t* output_bytes,
+    char* error_utf8,
+    size_t error_capacity) {
+    const llama_vocab* vocab = llama_model_get_vocab(state.model);
+    std::string generated;
+    char piece[256];
+    for (size_t produced = 0; produced < maximum_output_tokens; ++produced) {
+        llama_token token = llama_sampler_sample(state.sampler, state.context, -1);
+        if (llama_vocab_is_eog(vocab, token)) {
+            break;
+        }
+        const int32_t length = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
+        if (length < 0) {
+            write_error(error_utf8, error_capacity, "result detokenization failed");
+            return INFINI_MODEL_TRANSLATION_FAILED;
+        }
+        generated.append(piece, static_cast<size_t>(length));
+        if (!decode_tokens(state, &token, 1, n_past)) {
+            write_error(error_utf8, error_capacity, "local model generation failed");
+            return INFINI_MODEL_TRANSLATION_FAILED;
+        }
+    }
+    if (generated.size() + 1 > output_capacity) {
+        write_error(error_utf8, error_capacity, "output buffer is too small");
+        return INFINI_MODEL_OUTPUT_TOO_LARGE;
+    }
+    std::memcpy(output_utf8, generated.data(), generated.size());
+    output_utf8[generated.size()] = '\0';
+    *output_bytes = generated.size();
+    return INFINI_MODEL_OK;
+}
+
+bool valid_output(const char* prompt_utf8, size_t maximum_output_tokens, char* output_utf8,
+    size_t output_capacity, size_t* output_bytes) {
+    return prompt_utf8 != nullptr && prompt_utf8[0] != '\0' && maximum_output_tokens != 0 &&
+        output_utf8 != nullptr && output_capacity != 0 && output_bytes != nullptr &&
+        std::strlen(prompt_utf8) <= kMaximumPromptBytes;
 }
 
 }  // namespace
 
 uint32_t INFINI_MODEL_CALL infini_model_runtime_abi_version(void) {
-    return 2;
+    return 3;
+}
+
+int32_t INFINI_MODEL_CALL infini_llama_runtime_device(
+    char* description_utf8,
+    size_t description_capacity,
+    uint64_t* free_bytes,
+    uint64_t* total_bytes) {
+    if (free_bytes != nullptr) {
+        *free_bytes = 0;
+    }
+    if (total_bytes != nullptr) {
+        *total_bytes = 0;
+    }
+    try {
+        load_backends_once();
+        const device_choice& choice = chosen_device();
+        if (choice.device == nullptr) {
+            write_error(description_utf8, description_capacity, choice.reason.c_str());
+            return 0;
+        }
+        // Free memory changes as models load, so the line is rebuilt on every call.
+        size_t free = 0;
+        size_t total = 0;
+        ggml_backend_dev_memory(choice.device, &free, &total);
+        if (free_bytes != nullptr) {
+            *free_bytes = free;
+        }
+        if (total_bytes != nullptr) {
+            *total_bytes = total;
+        }
+        write_error(description_utf8, description_capacity, (describe(choice.device) + choice.reason).c_str());
+        return 1;
+    } catch (const std::exception&) {
+        write_error(description_utf8, description_capacity, "device query failed");
+        return 0;
+    }
 }
 
 int32_t INFINI_MODEL_CALL infini_llama_runtime_create(
     const char* model_path_utf8,
+    const char* projector_path_utf8,
     int32_t gpu_layers,
     void** runtime,
     int32_t* uses_gpu,
@@ -137,26 +317,35 @@ int32_t INFINI_MODEL_CALL infini_llama_runtime_create(
         *uses_gpu = 0;
     }
     if (model_path_utf8 == nullptr || model_path_utf8[0] == '\0' || runtime == nullptr ||
-        uses_gpu == nullptr) {
+        uses_gpu == nullptr || (projector_path_utf8 != nullptr && projector_path_utf8[0] == '\0')) {
         write_error(error_utf8, error_capacity, "invalid runtime paths");
         return INFINI_MODEL_INVALID_ARGUMENT;
     }
     try {
         load_backends_once();
         auto created = std::make_unique<llama_runtime>();
+        const bool gpu = gpu_layers != 0 && chosen_device().device != nullptr;
         // A GPU without room for the whole model fails the load; the CPU always has a way.
-        if (!open_model(*created, model_path_utf8, gpu_layers) &&
-            (gpu_layers == 0 || !open_model(*created, model_path_utf8, 0))) {
+        if (!open_model(*created, model_path_utf8, gpu) &&
+            (!gpu || !open_model(*created, model_path_utf8, false))) {
             write_error(error_utf8, error_capacity, "local model could not be loaded");
             return INFINI_MODEL_LOAD_FAILED;
         }
-        const llama_vocab* vocab = llama_model_get_vocab(created->model);
+        if (projector_path_utf8 != nullptr && !open_projector(*created, projector_path_utf8)) {
+            write_error(error_utf8, error_capacity, "local model image projector could not be loaded");
+            return INFINI_MODEL_LOAD_FAILED;
+        }
+        created->batch = llama_batch_ext_init(created->context);
         llama_sampler_chain_params chain_params = llama_sampler_chain_default_params();
         chain_params.no_perf = true;
         created->sampler = llama_sampler_chain_init(chain_params);
-        llama_sampler_chain_add(created->sampler, llama_sampler_init_penalties(
-            llama_vocab_n_tokens(vocab), kRepetitionWindow, kRepetitionPenalty, 0.0F, 0.0F));
+        // Greedy, as measured: the same caption must read and translate to the same text every
+        // time it appears, or the overlay flickers between wordings.
         llama_sampler_chain_add(created->sampler, llama_sampler_init_greedy());
+        if (created->batch == nullptr) {
+            write_error(error_utf8, error_capacity, "local model could not be loaded");
+            return INFINI_MODEL_LOAD_FAILED;
+        }
         *uses_gpu = created->gpu ? 1 : 0;
         *runtime = created.release();
         return INFINI_MODEL_OK;
@@ -181,9 +370,8 @@ int32_t INFINI_MODEL_CALL infini_llama_runtime_generate(
     if (output_bytes != nullptr) {
         *output_bytes = 0;
     }
-    if (runtime == nullptr || prompt_utf8 == nullptr || prompt_utf8[0] == '\0' ||
-        maximum_output_tokens == 0 || output_utf8 == nullptr || output_capacity == 0 ||
-        output_bytes == nullptr || std::strlen(prompt_utf8) > kMaximumPromptBytes) {
+    if (runtime == nullptr ||
+        !valid_output(prompt_utf8, maximum_output_tokens, output_utf8, output_capacity, output_bytes)) {
         write_error(error_utf8, error_capacity, "invalid translation request");
         return INFINI_MODEL_INVALID_ARGUMENT;
     }
@@ -205,36 +393,13 @@ int32_t INFINI_MODEL_CALL infini_llama_runtime_generate(
 
         llama_memory_clear(llama_get_memory(state->context), true);
         llama_sampler_reset(state->sampler);
-        if (llama_decode(state->context, llama_batch_get_one(tokens.data(), needed)) != 0) {
+        llama_pos n_past = 0;
+        if (!decode_tokens(*state, tokens.data(), tokens.size(), n_past)) {
             write_error(error_utf8, error_capacity, "local model translation failed");
             return INFINI_MODEL_TRANSLATION_FAILED;
         }
-        std::string generated;
-        char piece[256];
-        for (size_t produced = 0; produced < maximum_output_tokens; ++produced) {
-            llama_token token = llama_sampler_sample(state->sampler, state->context, -1);
-            if (llama_vocab_is_eog(vocab, token)) {
-                break;
-            }
-            const int32_t length = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
-            if (length < 0) {
-                write_error(error_utf8, error_capacity, "result detokenization failed");
-                return INFINI_MODEL_TRANSLATION_FAILED;
-            }
-            generated.append(piece, static_cast<size_t>(length));
-            if (llama_decode(state->context, llama_batch_get_one(&token, 1)) != 0) {
-                write_error(error_utf8, error_capacity, "local model translation failed");
-                return INFINI_MODEL_TRANSLATION_FAILED;
-            }
-        }
-        if (generated.size() + 1 > output_capacity) {
-            write_error(error_utf8, error_capacity, "translation output buffer is too small");
-            return INFINI_MODEL_OUTPUT_TOO_LARGE;
-        }
-        std::memcpy(output_utf8, generated.data(), generated.size());
-        output_utf8[generated.size()] = '\0';
-        *output_bytes = generated.size();
-        return INFINI_MODEL_OK;
+        return generate_from(*state, n_past, maximum_output_tokens, output_utf8, output_capacity,
+            output_bytes, error_utf8, error_capacity);
     } catch (const std::bad_alloc&) {
         write_error(error_utf8, error_capacity, "local model memory limit exceeded");
         return INFINI_MODEL_OUT_OF_MEMORY;
@@ -242,6 +407,67 @@ int32_t INFINI_MODEL_CALL infini_llama_runtime_generate(
         write_error(error_utf8, error_capacity, "local model translation failed");
         return INFINI_MODEL_TRANSLATION_FAILED;
     }
+}
+
+int32_t INFINI_MODEL_CALL infini_llama_runtime_generate_with_image(
+    void* runtime,
+    const char* prompt_utf8,
+    uint32_t width,
+    uint32_t height,
+    const uint8_t* rgb,
+    size_t maximum_output_tokens,
+    char* output_utf8,
+    size_t output_capacity,
+    size_t* output_bytes,
+    char* error_utf8,
+    size_t error_capacity) {
+    if (output_bytes != nullptr) {
+        *output_bytes = 0;
+    }
+    auto* state = static_cast<llama_runtime*>(runtime);
+    if (state == nullptr || state->vision == nullptr || rgb == nullptr || width == 0 || height == 0 ||
+        width > kMaximumImageSide || height > kMaximumImageSide ||
+        !valid_output(prompt_utf8, maximum_output_tokens, output_utf8, output_capacity, output_bytes)) {
+        write_error(error_utf8, error_capacity, "invalid image request");
+        return INFINI_MODEL_INVALID_ARGUMENT;
+    }
+    try {
+        std::unique_ptr<mtmd_bitmap, decltype(&mtmd_bitmap_free)> bitmap(
+            mtmd_bitmap_init(width, height, rgb), &mtmd_bitmap_free);
+        std::unique_ptr<mtmd_input_chunks, decltype(&mtmd_input_chunks_free)> chunks(
+            mtmd_input_chunks_init(), &mtmd_input_chunks_free);
+        if (bitmap == nullptr || chunks == nullptr) {
+            write_error(error_utf8, error_capacity, "local model memory limit exceeded");
+            return INFINI_MODEL_OUT_OF_MEMORY;
+        }
+        const mtmd_input_text text{prompt_utf8, std::strlen(prompt_utf8), false, true};
+        const mtmd_bitmap* bitmaps[] = {bitmap.get()};
+        if (mtmd_tokenize(state->vision, chunks.get(), &text, bitmaps, 1) != 0 ||
+            mtmd_helper_get_n_tokens(chunks.get()) + maximum_output_tokens > llama_n_ctx(state->context)) {
+            write_error(error_utf8, error_capacity, "image request could not be prepared");
+            return INFINI_MODEL_INVALID_ARGUMENT;
+        }
+        llama_memory_clear(llama_get_memory(state->context), true);
+        llama_sampler_reset(state->sampler);
+        llama_pos n_past = 0;
+        if (mtmd_helper_eval_chunks(state->vision, state->context, chunks.get(), 0, 0,
+                static_cast<int32_t>(llama_n_batch(state->context)), true, &n_past) != 0) {
+            write_error(error_utf8, error_capacity, "local model image reading failed");
+            return INFINI_MODEL_TRANSLATION_FAILED;
+        }
+        return generate_from(*state, n_past, maximum_output_tokens, output_utf8, output_capacity,
+            output_bytes, error_utf8, error_capacity);
+    } catch (const std::bad_alloc&) {
+        write_error(error_utf8, error_capacity, "local model memory limit exceeded");
+        return INFINI_MODEL_OUT_OF_MEMORY;
+    } catch (const std::exception&) {
+        write_error(error_utf8, error_capacity, "local model image reading failed");
+        return INFINI_MODEL_TRANSLATION_FAILED;
+    }
+}
+
+const char* INFINI_MODEL_CALL infini_llama_runtime_media_marker(void) {
+    return mtmd_default_marker();
 }
 
 const char* INFINI_MODEL_CALL infini_llama_runtime_chat_template(void* runtime) {

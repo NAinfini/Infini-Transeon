@@ -33,9 +33,11 @@ try {
         'InfiniTranseon.EngineHost.exe',
         'InfiniTranseon.ModelWorker.exe',
         'InfiniTranseon.ModelRuntime.Native.dll',
-        # The native library loads llama.cpp and ggml at start, and ggml finds its GPU backend
-        # beside them; without ggml-vulkan.dll every GGUF model silently runs on the CPU.
+        # The native library loads llama.cpp, its mtmd vision library (PaddleOCR-VL) and ggml at
+        # start, and ggml finds its GPU backend beside them; without ggml-vulkan.dll every GGUF
+        # model silently runs on the CPU.
         'llama.dll',
+        'mtmd.dll',
         'ggml.dll',
         'ggml-base.dll',
         'ggml-vulkan.dll',

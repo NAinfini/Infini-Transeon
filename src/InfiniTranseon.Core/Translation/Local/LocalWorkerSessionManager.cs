@@ -89,6 +89,53 @@ public sealed class LocalWorkerSessionManager : IAsyncDisposable
         }
     }
 
+    /// <summary>What the running worker reported when its models loaded, or null before it runs.</summary>
+    public LocalWorkerReady? Ready => Volatile.Read(ref _session)?.Ready;
+
+    /// <summary>
+    /// Reads the text in an RGB image with the worker's vision OCR model. Recognition is not batched:
+    /// each block is its own image, and the worker takes requests one at a time in arrival order.
+    /// </summary>
+    public async ValueTask<LocalTranslationOutcome> RecognizeAsync(
+        int width,
+        int height,
+        byte[] rgb,
+        int maximumOutputCharacters,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(rgb);
+        ILocalWorkerSession session;
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            CancelIdleStopUnsafe();
+            session = await AcquireSessionUnsafeAsync(cancellationToken).ConfigureAwait(false);
+            if (_activeRequests == 0)
+                _requestsDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _activeRequests++;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+        try
+        {
+            LocalTranslationResponse response = await session.Client.RecognizeAsync(
+                width, height, rgb, maximumOutputCharacters, cancellationToken).ConfigureAwait(false);
+            return new LocalTranslationOutcome(response.Success, response.Text, response.ErrorCode);
+        }
+        catch (Exception exception) when (IsFatalSessionFailure(exception))
+        {
+            await RetireFailedSessionAsync(session).ConfigureAwait(false);
+            throw;
+        }
+        finally
+        {
+            await ReleaseRequestsAsync(1).ConfigureAwait(false);
+        }
+    }
+
     public async ValueTask<LocalTranslationOutcome> TranslateAsync(
         string modelId,
         string sourceLanguage,

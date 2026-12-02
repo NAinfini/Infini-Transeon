@@ -13,6 +13,14 @@ public interface ILocalTranslationClient : IAsyncDisposable
         string text,
         int maximumOutputCharacters,
         CancellationToken cancellationToken);
+
+    /// <summary>Reads the text in an RGB image with the worker's vision OCR model.</summary>
+    ValueTask<LocalTranslationResponse> RecognizeAsync(
+        int width,
+        int height,
+        byte[] rgb,
+        int maximumOutputCharacters,
+        CancellationToken cancellationToken);
 }
 
 public sealed class LocalWorkerClient : ILocalTranslationClient
@@ -53,15 +61,53 @@ public sealed class LocalWorkerClient : ILocalTranslationClient
             throw new ArgumentOutOfRangeException(nameof(text));
         ArgumentOutOfRangeException.ThrowIfLessThan(maximumOutputCharacters, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumOutputCharacters, LocalWorkerProtocol.MaximumTextCharacters);
-        var request = new LocalTranslationRequest(
-            LocalWorkerProtocol.Version,
-            _sessionEpoch,
-            Guid.NewGuid(),
-            modelId,
-            sourceLanguage,
-            targetLanguage,
-            text,
-            maximumOutputCharacters);
+        return await SendAsync(
+            new LocalTranslationRequest(
+                LocalWorkerProtocol.Version,
+                _sessionEpoch,
+                Guid.NewGuid(),
+                modelId,
+                sourceLanguage,
+                targetLanguage,
+                text,
+                maximumOutputCharacters),
+            maximumOutputCharacters,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    public async ValueTask<LocalTranslationResponse> RecognizeAsync(
+        int width,
+        int height,
+        byte[] rgb,
+        int maximumOutputCharacters,
+        CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeStarted) != 0, this);
+        ArgumentNullException.ThrowIfNull(rgb);
+        ArgumentOutOfRangeException.ThrowIfLessThan(width, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(height, 1);
+        if ((long)width * height > LocalWorkerProtocol.MaximumImagePixels || rgb.Length != width * height * 3)
+            throw new ArgumentOutOfRangeException(nameof(rgb));
+        ArgumentOutOfRangeException.ThrowIfLessThan(maximumOutputCharacters, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumOutputCharacters, LocalWorkerProtocol.MaximumTextCharacters);
+        return await SendAsync(
+            new LocalRecognitionRequest(
+                LocalWorkerProtocol.Version,
+                _sessionEpoch,
+                Guid.NewGuid(),
+                width,
+                height,
+                rgb,
+                maximumOutputCharacters),
+            maximumOutputCharacters,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<LocalTranslationResponse> SendAsync(
+        LocalWorkerRequest request,
+        int maximumOutputCharacters,
+        CancellationToken cancellationToken)
+    {
         await _singleRequest.WaitAsync(cancellationToken).ConfigureAwait(false);
         bool frameStarted = false;
         bool requestSent = false;
@@ -71,7 +117,8 @@ public sealed class LocalWorkerClient : ILocalTranslationClient
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeStarted) != 0, this);
             if (_faulted) throw new IOException("Local worker protocol session is no longer usable.");
             frameStarted = true;
-            await LocalWorkerFrameCodec.WriteAsync(_stream, request, cancellationToken).ConfigureAwait(false);
+            await LocalWorkerFrameCodec.WriteAsync<LocalWorkerRequest>(_stream, request, cancellationToken)
+                .ConfigureAwait(false);
             requestSent = true;
             LocalTranslationResponse response = await LocalWorkerFrameCodec.ReadAsync<LocalTranslationResponse>(
                 _stream, cancellationToken).ConfigureAwait(false);

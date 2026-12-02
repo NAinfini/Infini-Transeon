@@ -6,11 +6,18 @@ public static class LocalModelRuntimeAvailability
 {
     public const string PhraseTableRuntime = "phrase-table-v1";
     public const string LlamaHyMtRuntime = "llama-cpp-hy-mt-v1";
+
+    /// <summary>PaddleOCR-VL, run by the model worker on the native llama.cpp runtime.</summary>
+    public const string LlamaPaddleOcrVlRuntime = "llama-cpp-paddleocr-vl-v1";
     public const string PpOcrOnnxRuntime = "ppocr-onnx-v6";
     public const string WorkerExecutableName = "InfiniTranseon.ModelWorker.exe";
     public const string NativeLibraryName = "InfiniTranseon.ModelRuntime.Native.dll";
     public const string OnnxRuntimeLibraryName = "onnxruntime.dll";
-    private const uint NativeAbiVersion = 2;
+    private const uint NativeAbiVersion = 3;
+
+    /// <summary>Whether a package with this runtime reads text rather than translating it.</summary>
+    public static bool IsOcr(string runtime) =>
+        runtime is PpOcrOnnxRuntime or LlamaPaddleOcrVlRuntime;
 
     public static bool IsReady(ModelCatalogEntry model, string applicationDirectory)
     {
@@ -27,7 +34,7 @@ public static class LocalModelRuntimeAvailability
         return model.Runtime switch
         {
             PhraseTableRuntime => true,
-            LlamaHyMtRuntime => HasCompatibleNativeLibrary(root),
+            LlamaHyMtRuntime or LlamaPaddleOcrVlRuntime => HasCompatibleNativeLibrary(root),
             _ => false,
         };
     }

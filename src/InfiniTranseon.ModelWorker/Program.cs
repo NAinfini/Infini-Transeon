@@ -21,8 +21,10 @@ internal static partial class WorkerMain
             if (bootstrap.ProtocolVersion != LocalWorkerProtocol.Version ||
                 bootstrap.WorkerSessionEpoch == Guid.Empty || bootstrap.ExpectedParentProcessId <= 0 ||
                 string.IsNullOrWhiteSpace(bootstrap.PipeName) ||
-                string.IsNullOrWhiteSpace(bootstrap.ManagedModelDirectory) ||
-                !Path.IsPathFullyQualified(bootstrap.ManagedModelDirectory)) return 10;
+                (string.IsNullOrEmpty(bootstrap.ManagedModelDirectory) &&
+                    string.IsNullOrEmpty(bootstrap.OcrModelDirectory)) ||
+                !IsAbsentOrAbsolute(bootstrap.ManagedModelDirectory) ||
+                !IsAbsentOrAbsolute(bootstrap.OcrModelDirectory)) return 10;
             secret = Convert.FromBase64String(bootstrap.BootstrapSecretBase64);
             if (secret.Length != 32) return 11;
             using var pipe = new NamedPipeClientStream(
@@ -34,16 +36,32 @@ internal static partial class WorkerMain
             await WriteHandshakeAsync(pipe, bootstrap.WorkerSessionEpoch, secret, CancellationToken.None);
             CryptographicOperations.ZeroMemory(secret);
             secret = null;
-            using ILocalModelRuntime runtime =
-                LocalModelRuntimeFactory.Create(bootstrap.ManagedModelDirectory);
-            while (pipe.IsConnected)
+            ModelHost host;
+            LocalWorkerReady ready;
+            try
             {
-                LocalTranslationRequest request;
-                try { request = await ReadFrameAsync<LocalTranslationRequest>(pipe, CancellationToken.None); }
-                catch (EndOfStreamException) { break; }
-                LocalTranslationResponse response = Translate(
-                    request, bootstrap.WorkerSessionEpoch, runtime);
-                await WriteFrameAsync(pipe, response, CancellationToken.None);
+                (host, ready) = ModelHost.Load(bootstrap);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+                JsonException or InvalidDataException or DllNotFoundException or
+                EntryPointNotFoundException or BadImageFormatException)
+            {
+                await WriteFrameAsync(pipe, new LocalWorkerReady(
+                    LocalWorkerProtocol.Version, bootstrap.WorkerSessionEpoch, false, string.Empty, 0, false, 0,
+                    "local.modelLoadFailed"), CancellationToken.None);
+                throw;
+            }
+            using (host)
+            {
+                await WriteFrameAsync(pipe, ready, CancellationToken.None);
+                while (pipe.IsConnected)
+                {
+                    LocalWorkerRequest request;
+                    try { request = await ReadFrameAsync<LocalWorkerRequest>(pipe, CancellationToken.None); }
+                    catch (EndOfStreamException) { break; }
+                    LocalTranslationResponse response = Answer(request, bootstrap.WorkerSessionEpoch, host);
+                    await WriteFrameAsync(pipe, response, CancellationToken.None);
+                }
             }
             return 0;
         }
@@ -69,28 +87,53 @@ internal static partial class WorkerMain
         return new FileStream(handle, FileAccess.Read, 4096, isAsync: false);
     }
 
-    private static LocalTranslationResponse Translate(
-        LocalTranslationRequest request,
+    private static bool IsAbsentOrAbsolute(string path) =>
+        string.IsNullOrEmpty(path) || Path.IsPathFullyQualified(path);
+
+    private static LocalTranslationResponse Answer(
+        LocalWorkerRequest request,
         Guid epoch,
-        ILocalModelRuntime runtime)
+        ModelHost host)
     {
         string? validationError = request.ProtocolVersion != LocalWorkerProtocol.Version ||
             request.WorkerSessionEpoch != epoch || request.RequestId == Guid.Empty
             ? "local.staleSession"
-            : string.IsNullOrWhiteSpace(request.ModelId) || string.IsNullOrWhiteSpace(request.Text) ||
-              request.Text.Length > LocalWorkerProtocol.MaximumTextCharacters ||
-              request.MaximumOutputCharacters is < 1 or > LocalWorkerProtocol.MaximumTextCharacters
-                ? "local.invalidRequest"
-                : null;
+            : request switch
+            {
+                LocalTranslationRequest translation when
+                    string.IsNullOrWhiteSpace(translation.ModelId) ||
+                    string.IsNullOrWhiteSpace(translation.Text) ||
+                    translation.Text.Length > LocalWorkerProtocol.MaximumTextCharacters ||
+                    translation.MaximumOutputCharacters is < 1 or > LocalWorkerProtocol.MaximumTextCharacters =>
+                    "local.invalidRequest",
+                LocalTranslationRequest when host.Translator is null => "local.notHosted",
+                LocalRecognitionRequest recognition when
+                    recognition.Width < 1 || recognition.Height < 1 ||
+                    (long)recognition.Width * recognition.Height > LocalWorkerProtocol.MaximumImagePixels ||
+                    recognition.MaximumOutputCharacters is < 1 or > LocalWorkerProtocol.MaximumTextCharacters =>
+                    "local.invalidRequest",
+                LocalRecognitionRequest when host.Recognizer is null => "local.ocrNotLoaded",
+                LocalTranslationRequest or LocalRecognitionRequest => null,
+                _ => "local.invalidRequest",
+            };
         if (validationError is not null)
             return new LocalTranslationResponse(
                 LocalWorkerProtocol.Version, epoch, request.RequestId, false, null, validationError);
-        PhraseTableTranslationResult result = runtime.Translate(
-            request.ModelId,
-            request.SourceLanguage,
-            request.TargetLanguage,
-            request.Text,
-            request.MaximumOutputCharacters);
+        PhraseTableTranslationResult result = request switch
+        {
+            LocalTranslationRequest translation => host.Translator!.Translate(
+                translation.ModelId,
+                translation.SourceLanguage,
+                translation.TargetLanguage,
+                translation.Text,
+                translation.MaximumOutputCharacters),
+            LocalRecognitionRequest recognition => host.Recognizer!.Recognize(
+                recognition.Width,
+                recognition.Height,
+                recognition.Rgb,
+                recognition.MaximumOutputCharacters),
+            _ => throw new InvalidDataException(),
+        };
         return new LocalTranslationResponse(
             LocalWorkerProtocol.Version,
             epoch,

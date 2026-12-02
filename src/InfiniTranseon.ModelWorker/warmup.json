@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "description": "Requests the worker runs once after loading its models and before it reports ready. The Vulkan backend compiles the kernels a request shape needs the first time it meets that shape, which stalled the first request of each new shape by 1.6 to 6 s in the 2026-12 model evaluation; running representative shapes here moves that cost out of the player's first line.",
+  "translation": {
+    "description": "Lines of the lengths a game shows, translated in turn. Only the prompt length matters; the text is original.",
+    "sourceLanguage": "ja",
+    "targetLanguage": "zh-Hans",
+    "lines": [
+      { "id": "name", "text": "ミナ", "description": "a name plate: the shortest prompt" },
+      { "id": "line", "text": "おはよう、今日はいい天気だね。", "description": "one dialogue line" },
+      { "id": "sentence", "text": "The old map shows a path through the mountains, but nobody has walked it in years.", "description": "a long subtitle sentence" }
+    ]
+  },
+  "recognition": {
+    "description": "Text blocks of the shapes a game shows, in pixels; each is read once as a plain grey image. The image size sets the number of image tokens, which is the shape that matters.",
+    "images": [
+      { "id": "name", "width": 160, "height": 48, "unit": "px", "range": "1-8192", "description": "a name plate or HUD label" },
+      { "id": "line", "width": 720, "height": 56, "unit": "px", "range": "1-8192", "description": "one line of dialogue" },
+      { "id": "dialog", "width": 1100, "height": 130, "unit": "px", "range": "1-8192", "description": "a two-line dialogue body" },
+      { "id": "column", "width": 64, "height": 560, "unit": "px", "range": "1-8192", "description": "a column of vertical text" },
+      { "id": "panel", "width": 380, "height": 300, "unit": "px", "range": "1-8192", "description": "a quest panel of several short lines" }
+    ]
+  }
+}

@@ -4,6 +4,10 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <!-- The warm-up requests run after the models load: data, read at run time. -->
+    <EmbeddedResource Include="warmup.json" LogicalName="InfiniTranseon.ModelWorker.warmup.json" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\InfiniTranseon.Contracts\InfiniTranseon.Contracts.csproj" />
   </ItemGroup>
 </Project>

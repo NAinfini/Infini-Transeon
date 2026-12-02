@@ -168,6 +168,7 @@ public sealed class PackageManifestTests
                 "ggml.dll",
                 "InfiniTranseon.ModelRuntime.Native.dll",
                 "llama.dll",
+                "mtmd.dll",
                 "onnxruntime.dll",
             ],
             allowedLibraries);

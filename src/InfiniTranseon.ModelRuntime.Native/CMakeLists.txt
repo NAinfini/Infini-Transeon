@@ -3,7 +3,8 @@ include(FetchContent)
 # Dependencies are built from immutable upstream commits or fixed-hash release archives.
 # They are implementation details of this DLL and are never accepted from a model package.
 
-# llama.cpp runs the GGUF translation models (Hy-MT2). ggml must be shared libraries for its
+# llama.cpp runs the GGUF models: the Hy-MT3 translators and, through its mtmd library, the
+# PaddleOCR-VL recognizer. ggml must be shared libraries for its
 # backends to load at run time: the CPU backend is built for every x64 instruction-set level and
 # the best one the machine supports is picked, and the Vulkan backend loads only where a GPU driver
 # provides vulkan-1.dll, so a machine without one still translates on the CPU. OpenMP stays off:
@@ -18,10 +19,13 @@ set(GGML_CCACHE OFF CACHE BOOL "" FORCE)
 set(GGML_VULKAN ${INFINI_LLAMA_VULKAN} CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
 set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)
+# mtmd feeds an image to a vision model; its video path runs an ffmpeg subprocess we never use.
+set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
+set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     llama_cpp
-    URL https://github.com/ggml-org/llama.cpp/archive/refs/tags/b12410.tar.gz
-    URL_HASH SHA256=4C46531F0541EA0ECF04C3AEA7FF229678F957C3C80E596261591EBD269F85EF
+    URL https://github.com/ggml-org/llama.cpp/archive/refs/tags/b12925.tar.gz
+    URL_HASH SHA256=6CA1AC2770B7413EE196F534E92D1EF4CEC3FA37878A0C10D3FF4D6AF3B499CA
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     EXCLUDE_FROM_ALL
 )
@@ -57,6 +61,7 @@ target_include_directories(InfiniTranseon.ModelRuntime.Native
 target_compile_features(InfiniTranseon.ModelRuntime.Native PRIVATE cxx_std_20)
 target_link_libraries(InfiniTranseon.ModelRuntime.Native PRIVATE
     llama
+    mtmd
 )
 # llama.cpp writes llama.dll, ggml*.dll and every backend to <build>/bin/<config>; the worker
 # loads them from beside this library, where the release layout puts them too.

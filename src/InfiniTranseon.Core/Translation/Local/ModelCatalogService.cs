@@ -179,6 +179,16 @@ public sealed class ModelCatalogService
                     $"GGUF model '{model.ModelId}' must be exactly one .gguf file in the package root.");
             if (string.Equals(
                     model.Runtime,
+                    LocalModelRuntimeAvailability.LlamaPaddleOcrVlRuntime,
+                    StringComparison.Ordinal) &&
+                (model.Opset != 0 || model.Files.Count != 2 ||
+                    model.Files.Any(file => !file.RelativePath.EndsWith(".gguf", StringComparison.Ordinal) ||
+                        file.RelativePath.Contains('/')) ||
+                    model.Files.Count(file => file.RelativePath.Contains("mmproj", StringComparison.OrdinalIgnoreCase)) != 1))
+                throw new InvalidDataException(
+                    $"Vision OCR model '{model.ModelId}' must be one .gguf model and one mmproj .gguf in the package root.");
+            if (string.Equals(
+                    model.Runtime,
                     LocalModelRuntimeAvailability.PpOcrOnnxRuntime,
                     StringComparison.Ordinal))
                 ValidatePpOcrPackage(model);

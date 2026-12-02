@@ -12,6 +12,9 @@ namespace InfiniTranseon.Core.Translation.Local;
 public interface ILocalWorkerSession : IAsyncDisposable
 {
     ILocalTranslationClient Client { get; }
+
+    /// <summary>What the worker reported once its models were loaded, when it reports at all.</summary>
+    LocalWorkerReady? Ready => null;
 }
 
 public sealed class LocalWorkerSandboxSession : ILocalWorkerSession
@@ -24,12 +27,14 @@ public sealed class LocalWorkerSandboxSession : ILocalWorkerSession
         int processId,
         Guid workerSessionEpoch,
         LocalWorkerClient client,
+        LocalWorkerReady ready,
         SafeProcessHandle process,
         SafeFileHandle job)
     {
         ProcessId = processId;
         WorkerSessionEpoch = workerSessionEpoch;
         Client = client;
+        Ready = ready;
         _process = process;
         _job = job;
     }
@@ -37,7 +42,9 @@ public sealed class LocalWorkerSandboxSession : ILocalWorkerSession
     public int ProcessId { get; }
     public Guid WorkerSessionEpoch { get; }
     public LocalWorkerClient Client { get; }
+    public LocalWorkerReady Ready { get; }
     ILocalTranslationClient ILocalWorkerSession.Client => Client;
+    LocalWorkerReady? ILocalWorkerSession.Ready => Ready;
 
     public async ValueTask DisposeAsync()
     {
@@ -56,6 +63,13 @@ public static class LocalWorkerSandboxLauncher
 {
     private const int ErrorAlreadyExists = unchecked((int)0x800700B7);
     private const uint ProtectedDaclSecurityInformation = 0x80000004U;
+
+    /// <summary>
+    /// How long the worker may take to load and warm up its models after the handshake. A cold GPU
+    /// shader cache made the first vision request take 20 s on an RTX 4080, and a slow disk adds the
+    /// read of several gigabytes; a worker that takes longer than this is reported as failed.
+    /// </summary>
+    private static readonly TimeSpan ModelLoadTimeout = TimeSpan.FromMinutes(3);
 
     public static async ValueTask<LocalWorkerSandboxSession> LaunchAsync(
         LocalWorkerSandboxOptions options,
@@ -83,9 +97,12 @@ public static class LocalWorkerSandboxLauncher
         {
             appContainerSid = GetOrCreateAppContainerSid(options.AppContainerName);
             string sid = SidToString(appContainerSid);
-            Directory.CreateDirectory(options.ManagedModelDirectory);
+            foreach (string directory in options.ModelDirectories)
+            {
+                Directory.CreateDirectory(directory);
+                ApplyDirectoryAcl(directory, sid, "GRGX");
+            }
             Directory.CreateDirectory(options.SandboxScratchDirectory);
-            ApplyDirectoryAcl(options.ManagedModelDirectory, sid, "GRGX");
             ApplyDirectoryAcl(options.SandboxScratchDirectory, sid, "GA");
             GrantDirectoryReadExecute(Path.GetDirectoryName(assembly ?? host)!, appContainerSid);
 
@@ -134,7 +151,8 @@ public static class LocalWorkerSandboxLauncher
                 Environment.ProcessId,
                 epoch,
                 Convert.ToBase64String(secret),
-                Path.GetFullPath(options.ManagedModelDirectory));
+                options.ManagedModelDirectory.Length == 0 ? "" : Path.GetFullPath(options.ManagedModelDirectory),
+                options.OcrModelDirectory.Length == 0 ? "" : Path.GetFullPath(options.OcrModelDirectory));
             await using (var stream = new FileStream(
                 bootstrapWrite, FileAccess.Write, 4096, isAsync: false))
             {
@@ -173,9 +191,17 @@ public static class LocalWorkerSandboxLauncher
                 CryptographicOperations.ZeroMemory(actualProof);
             }
 
+            using var loading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            loading.CancelAfter(ModelLoadTimeout);
+            LocalWorkerReady ready = await LocalWorkerFrameCodec.ReadAsync<LocalWorkerReady>(
+                pipe, loading.Token).ConfigureAwait(false);
+            if (ready.ProtocolVersion != LocalWorkerProtocol.Version || ready.WorkerSessionEpoch != epoch)
+                throw new InvalidDataException("Local worker ready report does not match the session.");
+            if (ready.ErrorCode is not null)
+                throw new InvalidDataException($"Local worker could not load its models: {ready.ErrorCode}.");
             var client = new LocalWorkerClient(pipe, epoch);
             var session = new LocalWorkerSandboxSession(
-                workerProcessId, epoch, client, process, job);
+                workerProcessId, epoch, client, ready, process, job);
             pipe = null;
             process = null;
             job = null;

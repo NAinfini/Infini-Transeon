@@ -18,6 +18,32 @@ public static class LocalModelRuntimeFactory
 
     public static ILocalModelRuntime Create(string packageDirectory)
     {
+        (string root, InstallationMarker marker) = ReadMarker(packageDirectory);
+        return marker.Runtime switch
+        {
+            "phrase-table-v1" => new PhraseTableRuntime(root),
+            LlamaHyMtRuntime.RuntimeId => new LlamaHyMtRuntime(root, marker.ModelId),
+            _ => throw new InvalidDataException(
+                $"The local model runtime '{marker.Runtime}' is not supported."),
+        };
+    }
+
+    /// <summary>Whether the package's runtime is the native llama.cpp library.</summary>
+    public static bool UsesNativeRuntime(string packageDirectory) =>
+        ReadMarker(packageDirectory).Marker.Runtime == LlamaHyMtRuntime.RuntimeId;
+
+    /// <summary>The vision OCR model installed in <paramref name="packageDirectory"/>.</summary>
+    public static LlamaPaddleOcrVlRuntime CreateRecognizer(string packageDirectory)
+    {
+        (string root, InstallationMarker marker) = ReadMarker(packageDirectory);
+        return marker.Runtime == LlamaPaddleOcrVlRuntime.RuntimeId
+            ? new LlamaPaddleOcrVlRuntime(root)
+            : throw new InvalidDataException(
+                $"The local OCR runtime '{marker.Runtime}' is not supported.");
+    }
+
+    private static (string Root, InstallationMarker Marker) ReadMarker(string packageDirectory)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(packageDirectory);
         string root = Path.GetFullPath(packageDirectory);
         var markerFile = new FileInfo(Path.Combine(root, MarkerFileName));
@@ -44,14 +70,7 @@ public static class LocalModelRuntimeFactory
             !IsIdentifier(marker.ModelId) ||
             string.IsNullOrWhiteSpace(marker.Runtime))
             throw new InvalidDataException("The local model installation marker is unsupported.");
-
-        return marker.Runtime switch
-        {
-            "phrase-table-v1" => new PhraseTableRuntime(root),
-            LlamaHyMtRuntime.RuntimeId => new LlamaHyMtRuntime(root, marker.ModelId),
-            _ => throw new InvalidDataException(
-                $"The local model runtime '{marker.Runtime}' is not supported."),
-        };
+        return (root, marker);
     }
 
     private static bool IsIdentifier(string value) => value.Length is > 0 and <= 64 &&

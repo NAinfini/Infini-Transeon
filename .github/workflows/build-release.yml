@@ -110,7 +110,7 @@ jobs:
           dotnet publish src/InfiniTranseon.ModelWorker/InfiniTranseon.ModelWorker.csproj -c Release -r win-x64 --self-contained true --no-restore -p:Version=$version -p:PublishSingleFile=true -o artifacts/release/model-worker
           Copy-Item artifacts/release/model-worker/InfiniTranseon.ModelWorker.exe artifacts/release/publish/
           Copy-Item artifacts/cmake/windows-x64/src/InfiniTranseon.EngineHost/Release/InfiniTranseon.EngineHost.exe artifacts/release/publish/
-          # The native translation library with llama.dll, ggml*.dll and every ggml backend beside it.
+          # The native model library with llama.dll, mtmd.dll, ggml*.dll and every ggml backend beside it.
           Copy-Item artifacts/cmake/windows-x64/src/InfiniTranseon.ModelRuntime.Native/Release/*.dll artifacts/release/publish/
           Copy-Item LICENSE,NOTICE artifacts/release/publish/
           Copy-Item packaging/portable-manifest.json artifacts/release/publish/
@@ -125,6 +125,7 @@ jobs:
             'artifacts/release/publish/InfiniTranseon.ModelWorker.exe',
             'artifacts/release/publish/InfiniTranseon.ModelRuntime.Native.dll',
             'artifacts/release/publish/llama.dll',
+            'artifacts/release/publish/mtmd.dll',
             'artifacts/release/publish/ggml.dll',
             'artifacts/release/publish/ggml-base.dll',
             'artifacts/release/publish/ggml-vulkan.dll'

@@ -10,6 +10,7 @@
     "InfiniTranseon.ModelWorker.exe",
     "InfiniTranseon.ModelRuntime.Native.dll",
     "llama.dll",
+    "mtmd.dll",
     "ggml.dll",
     "ggml-base.dll",
     "ggml-vulkan.dll",
@@ -36,6 +37,7 @@
     "ggml.dll",
     "InfiniTranseon.ModelRuntime.Native.dll",
     "llama.dll",
+    "mtmd.dll",
     "onnxruntime.dll"
   ],
   "excludedPatterns": [

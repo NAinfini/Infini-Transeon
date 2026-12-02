@@ -107,7 +107,9 @@ The local translation runtime also needs the
 ### Native translation dependencies
 
 The native translation library builds its engines from pinned upstream sources:
-llama.cpp (tag `b12410`, MIT) runs the GGUF models (Hy-MT2). Its
+llama.cpp (tag `b12925`, MIT) runs the GGUF models: the Hy-MT3 translators and, through
+its `mtmd` vision library, the PaddleOCR-VL text recognizer, both in one worker process
+that holds a single GPU context. Its
 ggml backends load at run time: the CPU backend is built for every x64
 instruction-set level, and the Vulkan backend loads only where a GPU driver
 provides `vulkan-1.dll`, so one installer uses an NVIDIA, AMD or Intel GPU when
@@ -116,7 +118,7 @@ inside the installer (tens of MB instead of several hundred MB of CUDA runtime).
 The library calls llama.cpp's C API directly in `src/llama_runtime.cpp`; to
 replace it, swap that file and the `llama_cpp` FetchContent block in
 `src/InfiniTranseon.ModelRuntime.Native/CMakeLists.txt` for another runtime that
-loads GGUF and keep the three `infini_llama_runtime_*` exports.
+loads GGUF and images and keep the `infini_llama_runtime_*` exports.
 
 ### Local models in a source build
 

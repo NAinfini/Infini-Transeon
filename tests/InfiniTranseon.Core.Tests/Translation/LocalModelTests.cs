@@ -154,8 +154,8 @@ public sealed class LocalModelTests
 
         Task<LocalTranslationResponse> abandoned = worker
             .TranslateAsync("model", "en", "zh", "first", 64, superseded.Token).AsTask();
-        LocalTranslationRequest first = await LocalWorkerFrameCodec
-            .ReadAsync<LocalTranslationRequest>(server, ct).AsTask().WaitAsync(FrameWait, ct);
+        LocalWorkerRequest first = await LocalWorkerFrameCodec
+            .ReadAsync<LocalWorkerRequest>(server, ct).AsTask().WaitAsync(FrameWait, ct);
         await superseded.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned.WaitAsync(FrameWait, ct));
 
@@ -168,8 +168,8 @@ public sealed class LocalModelTests
 
         Task<LocalTranslationResponse> reused = worker
             .TranslateAsync("model", "en", "zh", "second", 64, ct).AsTask();
-        LocalTranslationRequest second = await LocalWorkerFrameCodec
-            .ReadAsync<LocalTranslationRequest>(server, ct).AsTask().WaitAsync(FrameWait, ct);
+        LocalWorkerRequest second = await LocalWorkerFrameCodec
+            .ReadAsync<LocalWorkerRequest>(server, ct).AsTask().WaitAsync(FrameWait, ct);
         await LocalWorkerFrameCodec.WriteAsync(
             server,
             new LocalTranslationResponse(
@@ -254,7 +254,7 @@ public sealed class LocalModelTests
 
         // The GGUF runtime loads the single .gguf file in the package root.
         var twoModels = new ModelCatalogEntry(
-            "hy-mt2", "1", "Apache-2.0", "llama-cpp-hy-mt-v1", 0,
+            "hy-mt3", "1", "Apache-2.0", "llama-cpp-hy-mt-v1", 0,
             ["win-x64"], [new Uri("https://models.example.test/")],
             [
                 new ModelCatalogFile("a.gguf", 10, new string('a', 64)),
@@ -1329,6 +1329,10 @@ public sealed class LocalModelTests
     private sealed class StubLocalClient(
         Func<LocalTranslationRequest, LocalTranslationResponse> callback) : ILocalTranslationClient
     {
+        public ValueTask<LocalTranslationResponse> RecognizeAsync(
+            int width, int height, byte[] rgb, int maximumOutputCharacters, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         public int CallCount { get; private set; }
 
         public ValueTask<LocalTranslationResponse> TranslateAsync(
@@ -1360,6 +1364,10 @@ public sealed class LocalModelTests
         TaskCompletionSource started,
         TaskCompletionSource release) : ILocalTranslationClient
     {
+        public ValueTask<LocalTranslationResponse> RecognizeAsync(
+            int width, int height, byte[] rgb, int maximumOutputCharacters, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         public async ValueTask<LocalTranslationResponse> TranslateAsync(
             string modelId,
             string sourceLanguage,
@@ -1383,6 +1391,10 @@ public sealed class LocalModelTests
     /// </summary>
     private sealed class LineEchoLocalClient : ILocalTranslationClient
     {
+        public ValueTask<LocalTranslationResponse> RecognizeAsync(
+            int width, int height, byte[] rgb, int maximumOutputCharacters, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         private readonly TaskCompletionSource _firstCallStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _firstCallReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly List<string> _requests = [];
@@ -1430,6 +1442,10 @@ public sealed class LocalModelTests
 
     private sealed class ThrowingLocalClient(Exception exception) : ILocalTranslationClient
     {
+        public ValueTask<LocalTranslationResponse> RecognizeAsync(
+            int width, int height, byte[] rgb, int maximumOutputCharacters, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         public ValueTask<LocalTranslationResponse> TranslateAsync(
             string modelId,
             string sourceLanguage,

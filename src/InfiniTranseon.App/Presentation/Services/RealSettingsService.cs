@@ -623,10 +623,7 @@ public sealed class RealSettingsService : ISettingsService
     {
         ArgumentNullException.ThrowIfNull(model);
         bool installed = model.State != LocalModelInstallState.NotInstalled;
-        bool isOcr = string.Equals(
-            model.Runtime,
-            LocalModelRuntimeAvailability.PpOcrOnnxRuntime,
-            StringComparison.Ordinal);
+        bool isOcr = LocalModelRuntimeAvailability.IsOcr(model.Runtime);
         return new ProviderRow(
                 model.DisplayName,
                 _text(isOcr ? "ProviderKindOcrLocal" : "ProviderKindNmtLocal"),

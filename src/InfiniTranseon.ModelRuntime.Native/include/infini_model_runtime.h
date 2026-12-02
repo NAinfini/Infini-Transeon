@@ -26,11 +26,24 @@ enum infini_model_status {
 
 INFINI_MODEL_API uint32_t INFINI_MODEL_CALL infini_model_runtime_abi_version(void);
 
-/* GGUF models on llama.cpp. gpu_layers < 0 offloads every layer to the best GPU backend that
- * loaded (none loads without a GPU driver), 0 keeps the model on the CPU. A model that does not
- * fit the GPU is loaded on the CPU instead; uses_gpu reports where it ended up. */
+/* The device every runtime in this process loads onto, chosen once when the first runtime is
+ * created: the discrete GPU with the most memory, else the integrated GPU with the most memory,
+ * else the CPU. Writes a one-line description of the choice and why (UTF-8) and the GPU's free and
+ * total memory at the time of the call (both 0 for the CPU), and returns 1 when the device is a
+ * GPU, 0 for the CPU. */
+INFINI_MODEL_API int32_t INFINI_MODEL_CALL infini_llama_runtime_device(
+    char* description_utf8,
+    size_t description_capacity,
+    uint64_t* free_bytes,
+    uint64_t* total_bytes);
+
+/* GGUF models on llama.cpp. projector_path_utf8 is the mmproj file of a vision model, or NULL for a
+ * text model. gpu_layers < 0 offloads every layer to the chosen device (see above), 0 keeps the
+ * model on the CPU. A model that does not fit the GPU is loaded on the CPU instead; uses_gpu
+ * reports where it ended up. */
 INFINI_MODEL_API int32_t INFINI_MODEL_CALL infini_llama_runtime_create(
     const char* model_path_utf8,
+    const char* projector_path_utf8,
     int32_t gpu_layers,
     void** runtime,
     int32_t* uses_gpu,
@@ -48,6 +61,25 @@ INFINI_MODEL_API int32_t INFINI_MODEL_CALL infini_llama_runtime_generate(
     size_t* output_bytes,
     char* error_utf8,
     size_t error_capacity);
+
+/* As infini_llama_runtime_generate, for a runtime created with a projector: prompt_utf8 holds the
+ * media marker (infini_llama_runtime_media_marker) once, where the image goes. rgb is width x height
+ * pixels, three bytes each, red first, rows top to bottom with no padding. */
+INFINI_MODEL_API int32_t INFINI_MODEL_CALL infini_llama_runtime_generate_with_image(
+    void* runtime,
+    const char* prompt_utf8,
+    uint32_t width,
+    uint32_t height,
+    const uint8_t* rgb,
+    size_t maximum_output_tokens,
+    char* output_utf8,
+    size_t output_capacity,
+    size_t* output_bytes,
+    char* error_utf8,
+    size_t error_capacity);
+
+/* The text that stands for the image in a prompt (static storage). */
+INFINI_MODEL_API const char* INFINI_MODEL_CALL infini_llama_runtime_media_marker(void);
 
 /* The chat template the GGUF file carries (owned by the runtime), or NULL when it has none. */
 INFINI_MODEL_API const char* INFINI_MODEL_CALL infini_llama_runtime_chat_template(void* runtime);

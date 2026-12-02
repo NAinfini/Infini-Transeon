@@ -91,14 +91,14 @@ ctest --test-dir artifacts/cmake/windows-x64 -C Release --output-on-failure
 
 ### 原生翻译依赖
 
-原生翻译库从固定版本的上游源码构建推理引擎：llama.cpp（标签 `b12410`，MIT 许可）运行 GGUF 模型（Hy-MT2）。
+原生翻译库从固定版本的上游源码构建推理引擎：llama.cpp（标签 `b12925`，MIT 许可）运行 GGUF 模型：Hy-MT3 翻译模型，以及通过其 `mtmd` 视觉库运行的 PaddleOCR-VL 文字识别模型，两者在同一个工作进程里共用一个 GPU 上下文。
 它的 ggml 后端在运行时加载：CPU 后端针对每一级 x64 指令集各构建一份，Vulkan
 后端只在显卡驱动提供 `vulkan-1.dll` 时加载，因此同一个安装包在有 NVIDIA、AMD 或
 Intel 显卡时使用显卡，否则使用 CPU。选择 Vulkan 而不是 CUDA，是为了让 GPU 后端
 留在安装包里（几十 MB，而 CUDA 运行库要几百 MB）。原生库在
 `src/llama_runtime.cpp` 中直接调用 llama.cpp 的 C API；如需替换，换掉这个文件和
 `src/InfiniTranseon.ModelRuntime.Native/CMakeLists.txt` 中的 `llama_cpp`
-FetchContent 段，改用另一个能加载 GGUF 的运行时，并保留三个
+FetchContent 段，改用另一个能加载 GGUF 和图像的运行时，并保留
 `infini_llama_runtime_*` 导出函数。
 
 ### 在源码构建中使用本地模型
