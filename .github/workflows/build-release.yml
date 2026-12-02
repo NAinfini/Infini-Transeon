@@ -119,7 +119,8 @@ jobs:
           Copy-Item artifacts/cmake/windows-x64/_deps/llama_cpp-src/LICENSE "$licenseRoot/llama.cpp-MIT.txt"
           Get-ChildItem -LiteralPath artifacts/release/publish -Recurse -Filter *.pdb |
             Remove-Item -Force
-          ./scripts/verify-native-runtime-dependencies.ps1 -BinaryPath @(
+          # In argument mode a bare `+` is a separate argument: the joined list is one parenthesised value.
+          ./scripts/verify-native-runtime-dependencies.ps1 -BinaryPath (@(
             'artifacts/release/publish/InfiniTranseon.App.exe',
             'artifacts/release/publish/InfiniTranseon.EngineHost.exe',
             'artifacts/release/publish/InfiniTranseon.ModelWorker.exe',
@@ -129,7 +130,7 @@ jobs:
             'artifacts/release/publish/ggml.dll',
             'artifacts/release/publish/ggml-base.dll',
             'artifacts/release/publish/ggml-vulkan.dll'
-          ) + @(Get-ChildItem artifacts/release/publish/ggml-cpu-*.dll | ForEach-Object FullName)
+          ) + @(Get-ChildItem artifacts/release/publish/ggml-cpu-*.dll | ForEach-Object FullName))
           ./scripts/verify-native-dpi-manifests.ps1 -BinaryPath @(
             'artifacts/release/publish/InfiniTranseon.EngineHost.exe'
           )

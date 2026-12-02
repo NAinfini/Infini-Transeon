@@ -3,7 +3,7 @@
 Each release section below is also the release note on GitHub.
 以下每个版本小节同时作为 GitHub Release 的发布说明。
 
-## 0.3.4
+## 0.3.5
 
 ### English
 
