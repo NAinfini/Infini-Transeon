@@ -26,6 +26,20 @@ enum infini_model_status {
 
 INFINI_MODEL_API uint32_t INFINI_MODEL_CALL infini_model_runtime_abi_version(void);
 
+/* The GPU a worker should use, chosen from DXGI before any Vulkan code runs: among the hardware
+ * adapters whose display driver registers a Vulkan driver, the one with the most dedicated video
+ * memory. Writes a one-line description of it (UTF-8), the file name of its Vulkan driver manifest
+ * (a value for VK_LOADER_DRIVERS_SELECT) and the manifest file names of the other adapters,
+ * comma-separated. Returns 1 when there is such an adapter, 0 (all three outputs empty) when there
+ * is none. Loads no Vulkan driver. */
+INFINI_MODEL_API int32_t INFINI_MODEL_CALL infini_model_runtime_preferred_adapter(
+    char* adapter_utf8,
+    size_t adapter_capacity,
+    char* vulkan_driver_utf8,
+    size_t vulkan_driver_capacity,
+    char* other_drivers_utf8,
+    size_t other_drivers_capacity);
+
 /* The device every runtime in this process loads onto, chosen once when the first runtime is
  * created: the discrete GPU with the most memory, else the integrated GPU with the most memory,
  * else the CPU. Writes a one-line description of the choice and why (UTF-8) and the GPU's free and

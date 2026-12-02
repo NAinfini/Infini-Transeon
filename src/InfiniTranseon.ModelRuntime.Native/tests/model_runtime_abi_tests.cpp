@@ -3,7 +3,7 @@
 #include <array>
 #include <cstring>
 int main() {
-    if (infini_model_runtime_abi_version() != 3) {
+    if (infini_model_runtime_abi_version() != 4) {
         return 1;
     }
 
@@ -48,6 +48,18 @@ int main() {
     if ((gpu != 0 && gpu != 1) || device[0] == '\0' || (gpu == 0 && (free_bytes != 0 || total_bytes != 0)) ||
         free_bytes > total_bytes) {
         return 8;
+    }
+
+    // The DXGI choice names a Vulkan driver exactly when it found an adapter, and never lists the
+    // chosen driver among the others.
+    std::array<char, 512> adapter{};
+    std::array<char, 260> driver{};
+    std::array<char, 512> others{};
+    const int32_t found = infini_model_runtime_preferred_adapter(
+        adapter.data(), adapter.size(), driver.data(), driver.size(), others.data(), others.size());
+    if ((found != 0 && found != 1) || (found == 1) != (adapter[0] != '\0') || (found == 1) != (driver[0] != '\0') ||
+        (driver[0] != '\0' && std::strstr(others.data(), driver.data()) != nullptr)) {
+        return 9;
     }
     infini_llama_runtime_destroy(nullptr);
     return 0;

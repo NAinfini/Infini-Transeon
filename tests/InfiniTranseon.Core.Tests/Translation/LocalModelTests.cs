@@ -217,17 +217,20 @@ public sealed class LocalModelTests
 
         SortedDictionary<string, string> values = SanitizedEnvironmentBlock.BuildValues(
             scratch.Path,
-            Path.Combine(scratch.Path, "worker.exe"));
+            Path.Combine(scratch.Path, "worker.exe"),
+            "nv-vk64.json");
 
         Assert.Equal(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             values[SanitizedEnvironmentBlock.LocalAppDataVariable]);
+        Assert.Equal("nv-vk64.json", values[SanitizedEnvironmentBlock.VulkanDriverSelectVariable]);
         Assert.Subset(
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
                 "SystemRoot", "WINDIR", "TEMP", "TMP", "PATH",
                 "DOTNET_BUNDLE_EXTRACT_BASE_DIR", "DOTNET_ROOT",
                 SanitizedEnvironmentBlock.LocalAppDataVariable,
+                SanitizedEnvironmentBlock.VulkanDriverSelectVariable,
             },
             new HashSet<string>(values.Keys, StringComparer.OrdinalIgnoreCase));
     }

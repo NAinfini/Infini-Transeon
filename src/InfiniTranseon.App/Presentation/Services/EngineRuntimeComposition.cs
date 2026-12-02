@@ -14,9 +14,13 @@ namespace InfiniTranseon.App.Presentation.Services;
 
 /// <summary>
 /// What the local model worker reported once its models loaded, or why local OCR stopped reading
-/// with the vision model; exactly one of the two is set.
+/// with the vision model; exactly one of the two is set. <c>Gpu</c> is the adapter the worker was
+/// given and the Vulkan drivers it was kept from loading, on reports about a worker launch.
 /// </summary>
-public sealed record LocalModelReport(LocalWorkerReady? Ready, string? VisionFallbackCode);
+public sealed record LocalModelReport(
+    LocalWorkerReady? Ready,
+    string? VisionFallbackCode,
+    GpuAdapterChoice? Gpu = null);
 
 /// <summary>
 /// Locally installed models held open in one worker process: a translator wired as a provider, the
@@ -112,6 +116,10 @@ public static class EngineRuntimeComposition
     public const string AnthropicDefaultModel = "claude-sonnet-5";
     public const string GeminiDefaultModel = "gemini-3.6-flash";
     public static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>The GPU every model worker of this process runs on, picked once before any launch.</summary>
+    private static readonly Lazy<GpuAdapterChoice?> PreferredGpu =
+        new(() => LocalModelRuntimeAvailability.PreferredGpu(InstallDirectory.Path));
     public static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(10);
     public static readonly TimeSpan AttemptTimeout = TimeSpan.FromSeconds(30);
     public const int MaximumOutputCharacters = 8_192;
@@ -626,7 +634,10 @@ public static class EngineRuntimeComposition
             scratch,
             LocalWorkerProtocol.DefaultMaximumCommittedBytes,
             HandshakeTimeout,
-            OcrModelDirectory: visionPackage ?? string.Empty);
+            OcrModelDirectory: visionPackage ?? string.Empty,
+            VulkanDriver: PreferredGpu.Value?.VulkanDriver ?? string.Empty);
+        GpuAdapterChoice? gpu = PreferredGpu.Value;
+        Action<LocalModelReport>? report = onReport is null ? null : value => onReport(value with { Gpu = gpu });
         // Pinned rather than idle-retired: the models this worker holds are multi-gigabyte files, and
         // reloading them costs seconds that land inside a single attempt's timeout. A player who
         // reads one line, plays for a minute and reads the next would pay that reload every time.
@@ -656,7 +667,7 @@ public static class EngineRuntimeComposition
                 sessions,
                 new OwnedModelLeases(usages),
                 hostsVision: vision is not null,
-                onReport);
+                report);
         }
         catch
         {

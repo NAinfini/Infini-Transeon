@@ -263,7 +263,7 @@ bool valid_output(const char* prompt_utf8, size_t maximum_output_tokens, char* o
 }  // namespace
 
 uint32_t INFINI_MODEL_CALL infini_model_runtime_abi_version(void) {
-    return 3;
+    return 4;
 }
 
 int32_t INFINI_MODEL_CALL infini_llama_runtime_device(

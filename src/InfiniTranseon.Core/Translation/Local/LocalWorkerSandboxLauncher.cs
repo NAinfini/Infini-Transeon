@@ -122,7 +122,8 @@ public static class LocalWorkerSandboxLauncher
             RuntimeProcessNative.StartupInfoEx startup = attributes.CreateStartupInfo();
             job = CreateWorkerJob(options.MaximumCommittedBytes);
             string commandLine = BuildCommandLine(host, assembly, bootstrapRead.DangerousGetHandle());
-            using var environment = SanitizedEnvironmentBlock.Create(options.SandboxScratchDirectory, host);
+            using var environment = SanitizedEnvironmentBlock.Create(
+                options.SandboxScratchDirectory, host, options.VulkanDriver);
             if (!RuntimeProcessNative.CreateProcess(
                     host,
                     new StringBuilder(commandLine),
@@ -423,9 +424,9 @@ internal sealed class SanitizedEnvironmentBlock : IDisposable
     private SanitizedEnvironmentBlock(IntPtr pointer) => Pointer = pointer;
     public IntPtr Pointer { get; private set; }
 
-    public static SanitizedEnvironmentBlock Create(string scratch, string host)
+    public static SanitizedEnvironmentBlock Create(string scratch, string host, string vulkanDriver)
     {
-        string block = string.Join('\0', BuildValues(scratch, host).Select(item => item.Key + "=" + item.Value))
+        string block = string.Join('\0', BuildValues(scratch, host, vulkanDriver).Select(item => item.Key + "=" + item.Value))
             + "\0\0";
         return new SanitizedEnvironmentBlock(Marshal.StringToHGlobalUni(block));
     }
@@ -434,7 +435,7 @@ internal sealed class SanitizedEnvironmentBlock : IDisposable
     /// The only variables the worker is allowed to see. Everything else in this process — tokens,
     /// proxy settings, the user's PATH — stays out of the sandbox.
     /// </summary>
-    internal static SortedDictionary<string, string> BuildValues(string scratch, string host)
+    internal static SortedDictionary<string, string> BuildValues(string scratch, string host, string vulkanDriver)
     {
         var values = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -451,10 +452,15 @@ internal sealed class SanitizedEnvironmentBlock : IDisposable
         };
         string? dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
         if (!string.IsNullOrWhiteSpace(dotnetRoot)) values["DOTNET_ROOT"] = dotnetRoot;
+        // The Vulkan loader loads every GPU vendor's driver to list devices, and inside the
+        // AppContainer an AMD driver's hook (amdihk64.dll) aborted the worker on a machine whose
+        // models run on an NVIDIA GPU. The worker loads only the driver of the GPU it was given.
+        if (vulkanDriver.Length > 0) values[VulkanDriverSelectVariable] = vulkanDriver;
         return values;
     }
 
     internal const string LocalAppDataVariable = "LOCALAPPDATA";
+    internal const string VulkanDriverSelectVariable = "VK_LOADER_DRIVERS_SELECT";
 
     public void Dispose()
     {

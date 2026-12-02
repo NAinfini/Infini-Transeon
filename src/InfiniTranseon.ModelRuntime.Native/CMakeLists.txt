@@ -53,6 +53,7 @@ unset(BUILD_SHARED_LIBS)
 
 add_library(InfiniTranseon.ModelRuntime.Native SHARED
     src/llama_runtime.cpp
+    src/gpu_adapter.cpp
 )
 
 target_include_directories(InfiniTranseon.ModelRuntime.Native
@@ -62,6 +63,8 @@ target_compile_features(InfiniTranseon.ModelRuntime.Native PRIVATE cxx_std_20)
 target_link_libraries(InfiniTranseon.ModelRuntime.Native PRIVATE
     llama
     mtmd
+    dxgi
+    gdi32
 )
 # llama.cpp writes llama.dll, ggml*.dll and every backend to <build>/bin/<config>; the worker
 # loads them from beside this library, where the release layout puts them too.

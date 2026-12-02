@@ -10,7 +10,8 @@ public sealed record LocalWorkerSandboxOptions(
     long MaximumCommittedBytes,
     TimeSpan HandshakeTimeout,
     string AppContainerName = "InfiniTranseon.ModelWorker",
-    string OcrModelDirectory = "")
+    string OcrModelDirectory = "",
+    string VulkanDriver = "")
 {
     /// <summary>The package directories the worker reads models from: translator, OCR, or both.</summary>
     public IEnumerable<string> ModelDirectories =>

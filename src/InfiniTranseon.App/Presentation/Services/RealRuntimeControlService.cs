@@ -203,6 +203,15 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
         {
             arguments["reason"] = StatusArgument.Id(report.VisionFallbackCode);
         }
+        if (report.Gpu is { } gpu)
+        {
+            // The adapter picked before Vulkan ran, the one driver the worker may load, and the
+            // drivers of the other GPUs it was kept from loading.
+            arguments["gpuAdapter"] = StatusArgument.Id(LogToken(gpu.Adapter));
+            arguments["vulkanDriver"] = StatusArgument.Id(LogToken(gpu.VulkanDriver));
+            arguments["excludedVulkanDrivers"] = StatusArgument.Id(
+                gpu.OtherVulkanDrivers.Length == 0 ? "none" : LogToken(gpu.OtherVulkanDrivers));
+        }
         _statusLog?.Record(new StatusEvent(
             DateTimeOffset.UtcNow,
             "app.model",
