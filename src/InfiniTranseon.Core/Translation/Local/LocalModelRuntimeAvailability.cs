@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 
 namespace InfiniTranseon.Core.Translation.Local;
@@ -14,6 +15,9 @@ public static class LocalModelRuntimeAvailability
     public const string NativeLibraryName = "InfiniTranseon.ModelRuntime.Native.dll";
     public const string OnnxRuntimeLibraryName = "onnxruntime.dll";
     private const uint NativeAbiVersion = 3;
+
+    private static readonly ConcurrentDictionary<string, Lazy<bool>> NativeLibraryChecks =
+        new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Whether a package with this runtime reads text rather than translating it.</summary>
     public static bool IsOcr(string runtime) =>
@@ -39,16 +43,24 @@ public static class LocalModelRuntimeAvailability
         };
     }
 
+    /// <summary>
+    /// Loads the native library once per process and reads its ABI version. The library stays
+    /// loaded: ggml installs a process-wide terminate handler when it loads and asserts if it finds
+    /// its own handler already installed, so unloading and loading it again aborted the process on
+    /// the second check, and an unloaded library would leave that handler pointing at freed code.
+    /// </summary>
     public static bool HasCompatibleNativeLibrary(string applicationDirectory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(applicationDirectory);
         string path = Path.Combine(
             Path.GetFullPath(applicationDirectory),
             NativeLibraryName);
-        if (!File.Exists(path) || !NativeLibrary.TryLoad(path, out IntPtr library))
+        if (!File.Exists(path))
             return false;
-        try
+        return NativeLibraryChecks.GetOrAdd(path, key => new Lazy<bool>(() =>
         {
+            if (!NativeLibrary.TryLoad(key, out IntPtr library))
+                return false;
             if (!NativeLibrary.TryGetExport(
                     library,
                     "infini_model_runtime_abi_version",
@@ -56,11 +68,7 @@ public static class LocalModelRuntimeAvailability
                 return false;
             var version = Marshal.GetDelegateForFunctionPointer<AbiVersionDelegate>(symbol);
             return version() == NativeAbiVersion;
-        }
-        finally
-        {
-            NativeLibrary.Free(library);
-        }
+        })).Value;
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
