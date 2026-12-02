@@ -183,6 +183,10 @@ struct overlay_runtime::implementation final {
             desired_state visible = visible_state_for_cursor(*state, cursor_position());
             bool transition_superseded = false;
             bool transition_stopped = false;
+            // A crossfade puts the new revision on screen with its first frame; it is acknowledged
+            // then, so the caller's next revision does not wait out the fade (a newer revision
+            // supersedes the fade, and the caller has stopped waiting for this one).
+            bool acknowledged = false;
             if (transition.has_value() && transition->crossfade_milliseconds > 0U &&
                 previous_state.has_value()) {
                 desired_state previous_visible = visible_state_for_cursor(
@@ -203,6 +207,10 @@ struct overlay_runtime::implementation final {
                         notify(overlay_runtime_status::device_failed, state->revision);
                         transition_stopped = true;
                         break;
+                    }
+                    if (!acknowledged) {
+                        acknowledged = true;
+                        notify(overlay_runtime_status::applied, state->revision);
                     }
                     if (progress >= 1.0F) break;
                     if (!window.pump_once()) {
@@ -228,12 +236,12 @@ struct overlay_runtime::implementation final {
             }
             if (transition_stopped) break;
             if (transition_superseded) {
-                notify(overlay_runtime_status::superseded, state->revision);
+                if (!acknowledged) notify(overlay_runtime_status::superseded, state->revision);
                 continue;
             }
             rendered_regions = region_ids(visible);
             next_cursor_poll = now + std::chrono::milliseconds{100};
-            notify(overlay_runtime_status::applied, state->revision);
+            if (!acknowledged) notify(overlay_runtime_status::applied, state->revision);
         }
         static_cast<void>(window.set_visible(false));
         if (apartment_owned) CoUninitialize();

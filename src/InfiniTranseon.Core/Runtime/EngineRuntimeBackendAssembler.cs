@@ -111,18 +111,21 @@ public static class EngineRuntimeBackendAssembler
                             code, "ocr.visionFallback.failed", RuntimeDiagnosticSeverity.Warning,
                             DateTimeOffset.UtcNow)))
                     : null;
+                var textGate = new OcrTextGenerationGate(options.Stabilizer);
                 var cloudOcr = new RuntimeCloudOcrDispatcher(
                     cloudOcrRouter,
                     new RuntimeEngineHostOcrResultSink(session, options.CommandTimeout),
                     targetInstanceId => !boundTargets.Contains(targetInstanceId) ||
                         options.ProfileBinding.Profile.StrictOffline,
-                    vision);
+                    vision,
+                    textGate.ObserveCrop);
                 var localOcr = localOcrProbe is null && vision is null
                     ? null
                     : new RuntimeLocalOcrDispatcher(
                         localOcrProbe,
                         new RuntimeEngineHostOcrResultSink(session, options.CommandTimeout),
-                        vision);
+                        vision,
+                        textGate.ObserveCrop);
                 var overlayGate = new VisibilityGatingOverlaySink(
                     new RuntimeEngineHostOverlaySink(session, options.CommandTimeout));
                 var records = new EngineRuntimeTranslationRecordSink(publisher, options.HistorySink);
@@ -130,7 +133,7 @@ public static class EngineRuntimeBackendAssembler
                     new RuntimeTranslationPipeline(
                         orchestrator,
                         overlayGate,
-                        new OcrTextGenerationGate(options.Stabilizer),
+                        textGate,
                         (failure, _) =>
                         {
                             publisher.PublishDiagnostic(new EngineDiagnostic(

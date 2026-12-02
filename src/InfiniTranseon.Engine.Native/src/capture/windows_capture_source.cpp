@@ -94,6 +94,7 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
     std::mutex gate;
     std::mutex watch_gate;
     std::condition_variable watch_changed;
+    std::chrono::steady_clock::time_point wake_at = (std::chrono::steady_clock::time_point::max)();
     std::thread watcher;
     std::atomic<bool> is_running{};
     std::atomic<bool> recreating{};
@@ -119,7 +120,8 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
     // Minimising or closing a window stops its frames, so neither state can be inferred from the
     // frame path: the transition the caller needs to hear about is exactly the one that silences
     // the only signal. Window state therefore has its own observer, and the frame path reports
-    // nothing about it. The same tick re-offers frames while no new one arrives.
+    // nothing about it. The same tick re-offers frames while no new one arrives, and wake() runs
+    // it early at the time it asks for.
     void watch() noexcept {
         capture_lifecycle reported = capture_lifecycle::running;
         while (is_running.load()) {
@@ -137,8 +139,16 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
             }
             if (reported == capture_lifecycle::running) offer_again();
             std::unique_lock lock(watch_gate);
-            watch_changed.wait_for(lock, capture_copy_admission::interval,
-                [this] { return !is_running.load(); });
+            const auto tick = std::chrono::steady_clock::now() + capture_copy_admission::interval;
+            while (is_running.load()) {
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= tick) break;
+                if (wake_at <= now) {
+                    wake_at = (std::chrono::steady_clock::time_point::max)();
+                    break;
+                }
+                watch_changed.wait_until(lock, (std::min)(tick, wake_at));
+            }
         }
     }
 
@@ -487,6 +497,14 @@ void windows_capture_source::stop() noexcept {
     impl_->item = nullptr;
     impl_->direct3d_device = nullptr;
     impl_->frame_arrived_token = {};
+}
+
+void windows_capture_source::wake(const std::chrono::steady_clock::time_point at) noexcept {
+    {
+        std::scoped_lock lock(impl_->watch_gate);
+        impl_->wake_at = (std::min)(impl_->wake_at, at);
+    }
+    impl_->watch_changed.notify_all();
 }
 
 capture_source_descriptor windows_capture_source::descriptor() const noexcept { return impl_->descriptor; }

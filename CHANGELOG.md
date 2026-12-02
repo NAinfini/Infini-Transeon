@@ -16,6 +16,7 @@ Each release section below is also the release note on GitHub.
 **Faster**
 - When a second area changes at the same time, its local translation no longer waits about three seconds behind the first.
 - An unchanged screen is no longer read twice before it is translated.
+- With local models, new text is translated on screen about 0.1 s sooner: the confirming second look is taken as soon as it is due, wrapped dialogue lines are read one by one instead of twice, and a fading translation no longer holds up the next one.
 
 **Vertical text**
 - The columns of a vertical passage are translated together as one text instead of column by column. The translation is laid out horizontally over the columns and does not shrink below a readable size.
@@ -36,6 +37,7 @@ Each release section below is also the release note on GitHub.
 **更快**
 - 两个区域同时变化时，第二个区域的本地翻译不再排在第一个后面等大约 3 秒。
 - 画面没有变化时，不再识别两遍才开始翻译。
+- 使用本地模型时，新文字的译文出现在屏幕上约快 0.1 秒：用于确认的第二次查看一到时间就进行；换行的对话逐行识别，不再识别两遍；正在淡入的译文不再拖住下一条译文。
 
 **竖排文字**
 - 竖排段落的各列合成一段一起翻译，不再逐列翻译。译文在原来那几列的位置上横排显示，字号不会缩到看不清。

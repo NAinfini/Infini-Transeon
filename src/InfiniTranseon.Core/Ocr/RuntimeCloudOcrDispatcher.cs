@@ -42,14 +42,18 @@ public sealed class RuntimeCloudOcrDispatcher
     private readonly IRuntimeOcrResultSink _sink;
     private readonly Func<TargetInstanceId, bool> _strictOffline;
     private readonly VisionOcrFallback? _fallback;
+    private readonly Action<SourceGenerationToken, DateTimeOffset>? _cropReceived;
 
+    /// <param name="cropReceived">Told when each crop arrives, before it is read.</param>
     public RuntimeCloudOcrDispatcher(
         CloudOcrRouter router,
         IRuntimeOcrResultSink sink,
         Func<TargetInstanceId, bool> strictOffline,
-        VisionOcrFallback? fallback = null)
+        VisionOcrFallback? fallback = null,
+        Action<SourceGenerationToken, DateTimeOffset>? cropReceived = null)
     {
         _fallback = fallback;
+        _cropReceived = cropReceived;
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(sink);
         ArgumentNullException.ThrowIfNull(strictOffline);
@@ -87,6 +91,7 @@ public sealed class RuntimeCloudOcrDispatcher
             if (crop.DeadlineUtc > runtimeEvent.DeadlineUtc)
                 throw new OcrRoutingException(
                     "ocr.runtime.deadlineMismatch", "Cloud OCR crop exceeds its runtime envelope deadline.");
+            _cropReceived?.Invoke(crop.ExecutionToken.Source, DateTimeOffset.UtcNow);
             _router.AdoptAttempt(crop.ExecutionToken);
             var request = new CloudOcrRouteRequest(
                 crop.ExecutionToken,

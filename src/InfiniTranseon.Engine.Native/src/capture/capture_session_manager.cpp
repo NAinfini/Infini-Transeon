@@ -168,6 +168,25 @@ bool capture_session_manager::attach(
     return true;
 }
 
+std::function<void(std::chrono::steady_clock::time_point)> capture_session_manager::waker(
+    const std::uint64_t logical_target_id) const {
+    return [weak_state = std::weak_ptr<shared_state>(state_), logical_target_id](
+               const std::chrono::steady_clock::time_point at) noexcept {
+        const auto state = weak_state.lock();
+        if (!state) return;
+        std::shared_ptr<shared_state::source_entry> entry;
+        {
+            std::scoped_lock lock(state->gate);
+            const auto target = state->logical_sources.find(logical_target_id);
+            if (target == state->logical_sources.end()) return;
+            const auto source = state->sources.find(target->second);
+            if (source == state->sources.end()) return;
+            entry = source->second;
+        }
+        entry->source->wake(at);
+    };
+}
+
 bool capture_session_manager::detach(const std::uint64_t logical_target_id) noexcept {
     std::scoped_lock control_lock(control_gate_);
     std::shared_ptr<shared_state::source_entry> removed;

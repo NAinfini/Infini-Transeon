@@ -145,9 +145,10 @@ public sealed class PaddleOcrEngine : IDisposable
     }
 
     /// <summary>
-    /// Reads one block with the vision model. Its lines map one to one onto the detected lines when
-    /// the counts agree; when they do not, each detected line is read on its own so that every text
-    /// keeps its own box (a name plate the grouping joined to the dialogue stays a separate line).
+    /// Reads one block with the vision model. A single line, or the columns of a vertical block, are
+    /// read in one request. The lines of a horizontal block are read one request each, so every text
+    /// keeps its own box: read together, the model joined wrapped dialogue lines into one and every
+    /// line then had to be read again, which cost more than reading them one by one from the start.
     /// Null means no vision model is loaded.
     /// </summary>
     private static async ValueTask<List<PaddleOcrLine>?> ReadBlockAsync(
@@ -157,29 +158,20 @@ public sealed class PaddleOcrEngine : IDisposable
         VisionOcrTuning tuning,
         CancellationToken cancellationToken)
     {
-        if (await ReadRegionAsync(image, block, vision, tuning, cancellationToken).ConfigureAwait(false)
-            is not { } text)
+        if (block.Count == 1 || block[0].IsTall)
         {
-            return null;
-        }
+            if (await ReadRegionAsync(image, block, vision, tuning, cancellationToken).ConfigureAwait(false)
+                is not { } text)
+            {
+                return null;
+            }
 
-        string[] read = SplitLines(text);
-        // The columns of a vertical block are one passage cut by the column height, not separate
-        // texts: translated one by one, a column ending mid-word became a wrong fragment. They are
-        // read as one text over the whole block, in the order the model read them.
-        if (block[0].IsTall && block.Count > 1)
-        {
-            return read.Length == 0 ? [] : [Line(JoinWrapped(read), block.Average(box => box.Score), Union(block), vertical: true)];
-        }
-
-        if (read.Length == block.Count)
-        {
-            return [.. block.Select((box, index) => Line(read[index], box.Score, box))];
-        }
-
-        if (block.Count == 1)
-        {
-            return read.Length == 0 ? [] : [Line(JoinWrapped(read), block[0].Score, block[0])];
+            // The columns of a vertical block are one passage cut by the column height, not separate
+            // texts: translated one by one, a column ending mid-word became a wrong fragment. They are
+            // read as one text over the whole block, in the order the model read them.
+            string[] read = SplitLines(text);
+            return read.Length == 0 ? [] : [Line(JoinWrapped(read), block.Average(box => box.Score), Union(block),
+                vertical: block[0].IsTall)];
         }
 
         var lines = new List<PaddleOcrLine>(block.Count);

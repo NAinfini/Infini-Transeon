@@ -29,12 +29,28 @@ public sealed class OcrTextGenerationGate
     private readonly TextStabilizerOptions _options;
     private readonly LineLayoutProcessor _layout = new();
     private readonly Dictionary<TrackKey, TrackState> _tracks = [];
+    private readonly Dictionary<TrackKey, (long Generation, DateTimeOffset ReceivedAtUtc)> _crops = [];
 
     public OcrTextGenerationGate(TextStabilizerOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
         _options = options;
+    }
+
+    /// <summary>
+    /// Records when the engine handed over the crop the next OCR result of <paramref name="source"/>
+    /// reads. The minimum delay between two observations is measured between their crops, which is
+    /// when the screen was looked at: a confirming crop of an unchanged image is answered from the
+    /// OCR cache in milliseconds, so result times would put two looks taken hundreds of milliseconds
+    /// apart only the crop time apart. Results with no recorded crop are timed on arrival.
+    /// </summary>
+    public void ObserveCrop(SourceGenerationToken source, DateTimeOffset receivedAtUtc)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        lock (_gate)
+            _crops[new TrackKey(source.TargetInstanceId.Value, source.TextTrackId.Value)] =
+                (source.SourceGeneration, receivedAtUtc);
     }
 
     public bool TryCreate(
@@ -86,14 +102,18 @@ public sealed class OcrTextGenerationGate
         cleared = false;
         lock (_gate)
         {
+            DateTimeOffset lookedAtUtc =
+                _crops.Remove(key, out var crop) && crop.Generation == source.SourceGeneration
+                    ? crop.ReceivedAtUtc
+                    : observedAtUtc;
             if (!_tracks.TryGetValue(key, out TrackState? state))
             {
                 state = new TrackState
                 {
                     PendingText = processed.NormalizedText,
                     ConsecutiveFrames = 1,
-                    PendingSince = observedAtUtc,
-                    SequenceStarted = observedAtUtc,
+                    PendingSince = lookedAtUtc,
+                    SequenceStarted = lookedAtUtc,
                 };
                 _tracks.Add(key, state);
             }
@@ -104,15 +124,15 @@ public sealed class OcrTextGenerationGate
             }
             else
             {
-                if (state.PendingText == state.EmittedText) state.SequenceStarted = observedAtUtc;
+                if (state.PendingText == state.EmittedText) state.SequenceStarted = lookedAtUtc;
                 state.PendingText = processed.NormalizedText;
                 state.ConsecutiveFrames = 1;
-                state.PendingSince = observedAtUtc;
+                state.PendingSince = lookedAtUtc;
             }
 
             bool stable = state.ConsecutiveFrames >= _options.StableFrameCount &&
-                observedAtUtc - state.PendingSince >= _options.MinimumDelay;
-            bool forced = observedAtUtc - state.SequenceStarted >= _options.MaximumWait;
+                lookedAtUtc - state.PendingSince >= _options.MinimumDelay;
+            bool forced = lookedAtUtc - state.SequenceStarted >= _options.MaximumWait;
             bool explicitlyRequested = result.ExecutionToken.IsManual;
             // Start translating the first readable screen immediately. Waiting for another OCR
             // observation can add seconds when capture is throttled; subsequent changes still settle.
@@ -151,7 +171,7 @@ public sealed class OcrTextGenerationGate
             NormalizedRect bounds = Union(mappedLines.Select(line => line.Bounds));
             state.EmittedText = processed.NormalizedText;
             state.EmittedBounds = processed.Lines.Select(line => line.Bounds).ToArray();
-            state.SequenceStarted = observedAtUtc;
+            state.SequenceStarted = lookedAtUtc;
             generation = new TextGeneration(
                 targetId,
                 source,
@@ -171,10 +191,13 @@ public sealed class OcrTextGenerationGate
         ArgumentNullException.ThrowIfNull(target);
         lock (_gate)
         {
-            foreach (TrackKey key in _tracks.Keys
+            foreach (TrackKey key in _tracks.Keys.Concat(_crops.Keys)
                          .Where(key => key.TargetInstanceId == target.Value)
                          .ToArray())
+            {
                 _tracks.Remove(key);
+                _crops.Remove(key);
+            }
         }
     }
 

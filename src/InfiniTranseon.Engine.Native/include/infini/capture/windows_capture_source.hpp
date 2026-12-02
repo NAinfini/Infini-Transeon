@@ -75,6 +75,10 @@ public:
     virtual ~capture_source() = default;
     virtual void start(frame_callback on_frame, lifecycle_callback on_lifecycle, demand_callback needs_frame) = 0;
     virtual void stop() noexcept = 0;
+    // Asks the demand callback again at `at` (at once when it has passed) instead of at the next
+    // tick, for a consumer whose demand begins then (an OCR result came back and the region wants
+    // its next look when its interval ends).
+    virtual void wake(std::chrono::steady_clock::time_point /*at*/) noexcept {}
     [[nodiscard]] virtual capture_source_descriptor descriptor() const noexcept = 0;
     [[nodiscard]] virtual bool running() const noexcept = 0;
 };
@@ -93,6 +97,7 @@ public:
 
     void start(frame_callback on_frame, lifecycle_callback on_lifecycle, demand_callback needs_frame) override;
     void stop() noexcept override;
+    void wake(std::chrono::steady_clock::time_point at) noexcept override;
     [[nodiscard]] capture_source_descriptor descriptor() const noexcept override;
     [[nodiscard]] bool running() const noexcept override;
 

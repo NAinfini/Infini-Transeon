@@ -148,6 +148,22 @@ public sealed class OcrTextGenerationGateTests
 
         Assert.NotEqual(first!.SourceEventId, second!.SourceEventId);
         Assert.Equal("B", second.SourceText);
+
+        // The minimum delay is measured between the crops the results read, not between the
+        // results: a cached re-read answers at once, a first read takes hundreds of milliseconds.
+        var timed = new OcrTextGenerationGate(new TextStabilizerOptions(
+            2, TimeSpan.FromMilliseconds(150), TimeSpan.FromSeconds(2)));
+        bool Read(long generation, string text, int cropMs, int resultMs)
+        {
+            OcrResultSnapshot result = Result(epoch, target, regionId, generation, text);
+            timed.ObserveCrop(result.ExecutionToken.Source, start.AddMilliseconds(cropMs));
+            return timed.TryCreate(result, targetId, region, start.AddMilliseconds(resultMs),
+                generation, generation, out _);
+        }
+        Assert.True(Read(1, "A", 0, 400));
+        Assert.False(Read(2, "B", 500, 900));
+        Assert.False(Read(3, "B", 600, 1400));
+        Assert.True(Read(4, "B", 800, 1405));
     }
 
     [Fact]

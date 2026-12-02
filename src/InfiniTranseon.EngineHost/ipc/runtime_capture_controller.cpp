@@ -526,6 +526,7 @@ struct RuntimeCaptureController::Implementation final
         overlay::background_blur_cache background_blurs;
         overlay::background_restore_cache background_restores;
         std::optional<target_key> non_user_background_key;
+        std::vector<std::function<void(std::chrono::steady_clock::time_point)>> wakers;
         scheduling::latest_worker<std::shared_ptr<capture::captured_frame>> worker;
 
         ProcessingState(
@@ -1443,9 +1444,42 @@ struct RuntimeCaptureController::Implementation final
             }
         }
 
+        // Wakes the capture source when an accepted result leaves its region due again.
+        void add_waker(std::function<void(std::chrono::steady_clock::time_point)> waker)
+        {
+            std::scoped_lock lock(gate);
+            wakers.push_back(std::move(waker));
+        }
+
         [[nodiscard]] bool accept(
             const OcrExecutionIdentity& token,
             const bool confirmed_clean) noexcept
+        {
+            std::chrono::steady_clock::time_point due{};
+            if (!accept_result(token, confirmed_clean, due)) return false;
+            // The region's next look (the one that confirms a new text) is asked for when it falls
+            // due, instead of at the capture source's next tick after that.
+            try
+            {
+                std::vector<std::function<void(std::chrono::steady_clock::time_point)>> wake;
+                {
+                    std::scoped_lock lock(gate);
+                    wake = wakers;
+                }
+                for (const auto& waker : wake) waker(due);
+            }
+            catch (...)
+            {
+                OutputDebugStringA("InfiniTranseon capture: an accepted OCR result could not wake "
+                    "capture; the next tick takes the region's next look\n");
+            }
+            return true;
+        }
+
+        [[nodiscard]] bool accept_result(
+            const OcrExecutionIdentity& token,
+            const bool confirmed_clean,
+            std::chrono::steady_clock::time_point& due) noexcept
         {
             std::scoped_lock lock(gate);
             const auto state = std::ranges::find_if(ocr_regions,
@@ -1467,6 +1501,8 @@ struct RuntimeCaptureController::Implementation final
                             state->first, latest, true));
                 }
                 state->second.outstanding_until = {};
+                if (const auto next = next_due.find(state->first); next != next_due.end())
+                    due = next->second;
                 return true;
             }
             return false;
@@ -1669,6 +1705,7 @@ struct RuntimeCaptureController::Implementation final
         std::uint32_t expected_state = state_available;
         static_cast<void>(status->state.compare_exchange_strong(
             expected_state, state_running));
+        processing_state->add_waker(context.sessions->waker(logical_id));
         subscriptions.push_back({output.adapter_key, logical_id});
         return true;
     }

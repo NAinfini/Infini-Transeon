@@ -9,12 +9,15 @@ public sealed class RuntimeLocalOcrDispatcher
     private readonly IOcrProbe? _probe;
     private readonly IRuntimeOcrResultSink _sink;
     private readonly VisionOcrFallback? _fallback;
+    private readonly Action<SourceGenerationToken, DateTimeOffset>? _cropReceived;
 
     /// <param name="probe">The local PP-OCR reader; null when only vision-fallback crops arrive.</param>
+    /// <param name="cropReceived">Told when each crop arrives, before it is read.</param>
     public RuntimeLocalOcrDispatcher(
         IOcrProbe? probe,
         IRuntimeOcrResultSink sink,
-        VisionOcrFallback? fallback = null)
+        VisionOcrFallback? fallback = null,
+        Action<SourceGenerationToken, DateTimeOffset>? cropReceived = null)
     {
         ArgumentNullException.ThrowIfNull(sink);
         if (probe is null && fallback is null)
@@ -22,6 +25,7 @@ public sealed class RuntimeLocalOcrDispatcher
         _probe = probe;
         _sink = sink;
         _fallback = fallback;
+        _cropReceived = cropReceived;
     }
 
     public async ValueTask DispatchAsync(
@@ -52,6 +56,7 @@ public sealed class RuntimeLocalOcrDispatcher
                 throw new RuntimeProtocolException(RuntimeProtocolError.InvalidRuntimeEpoch);
             if (crop.DeadlineUtc > runtimeEvent.DeadlineUtc)
                 throw new RuntimeProtocolException(RuntimeProtocolError.InvalidDeadline);
+            _cropReceived?.Invoke(crop.ExecutionToken.Source, DateTimeOffset.UtcNow);
 
             OcrResultSnapshot result;
             // Windows OCR regions send their crop here only when the native recognizer read
