@@ -29,7 +29,9 @@ jobs:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     defaults:
       run:
-        shell: pwsh
+        # A failing native command (cmake, dotnet, ctest, ...) fails the step at once; the stock pwsh
+        # shell only looks at the exit code of a step's last command.
+        shell: pwsh -NoProfile -Command "$ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true; . '{0}'"
     steps:
       - uses: actions/checkout@v6
         with:
@@ -216,6 +218,8 @@ jobs:
             'artifacts/release/publish/sbom.json',
             'artifacts/release/publish/THIRD-PARTY-NOTICES.json'
           )
+          # Absent release is an expected non-zero exit here; it is checked explicitly below.
+          $PSNativeCommandUseErrorActionPreference = $false
           $draft = & gh release view $env:RELEASE_TAG --json isDraft --jq '.isDraft' 2>$null
           if ($LASTEXITCODE -eq 0) {
             if ($draft -ne 'true') {

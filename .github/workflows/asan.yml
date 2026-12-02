@@ -11,10 +11,14 @@ permissions:
 jobs:
   native-asan:
     runs-on: windows-latest
+    defaults:
+      run:
+        # A failing native command (cmake, dotnet, ctest, ...) fails the step at once; the stock pwsh
+        # shell only looks at the exit code of a step's last command.
+        shell: pwsh -NoProfile -Command "$ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true; . '{0}'"
     steps:
       - uses: actions/checkout@v6
       - name: Native AddressSanitizer tests
-        shell: pwsh
         # Left at the default INFINI_ENABLE_LOCAL_MODEL_RUNTIME=OFF: instrumenting vendored
         # llama.cpp costs far more than it finds, and this repository's code is the target.
         run: |

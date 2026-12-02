@@ -34,6 +34,12 @@ if(MSVC)
         "ucrt$<$<CONFIG:Debug>:d>.lib"
     )
 endif()
+# ggml-vulkan builds its shader generator as an ExternalProject under
+# <build>/_deps/llama_cpp-build/ggml/src/ggml-vulkan/vulkan-shaders-gen-prefix/src/vulkan-shaders-gen-build,
+# where MSBuild's try-compile logs pass 260 characters on CI (FileTracker FTK1011). EP_BASE is an
+# inherited directory property, so it moves that build to <build>/e/Build/vulkan-shaders-gen: the
+# deepest try-compile log is then 197 characters under D:\a\Infini-Transeon\Infini-Transeon.
+set_property(DIRECTORY PROPERTY EP_BASE "${CMAKE_BINARY_DIR}/e")
 # Shared only inside llama.cpp's scope. llama.cpp is C++17: its u8 literals are char8_t in C++20.
 set(BUILD_SHARED_LIBS ON)
 set(CMAKE_CXX_STANDARD 17)
