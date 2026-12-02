@@ -3,6 +3,48 @@
 Each release section below is also the release note on GitHub.
 以下每个版本小节同时作为 GitHub Release 的发布说明。
 
+## 0.3.4
+
+### English
+
+**Better local models**
+- Local text recognition reads with PaddleOCR-VL 1.6 on the graphics card. Without a usable graphics card it reads with PP-OCRv6 on the CPU, and the running page says so.
+- The default local translator is now Hy-MT3-1.8B. Hy-MT3-7B is available for the best quality and needs about 5.5 GB of graphics memory. Hy-MT2 and PP-OCRv6 medium are no longer offered.
+- Recognition and translation share one model process on one graphics card, about 4.3 GB together. The graphics card with the most memory is chosen before any driver loads.
+- In step 3, **Download and start** fetches every local model in one go.
+
+**Faster**
+- When a second area changes at the same time, its local translation no longer waits about three seconds behind the first.
+- An unchanged screen is no longer read twice before it is translated.
+
+**Vertical text**
+- The columns of a vertical passage are translated together as one text instead of column by column. The translation is laid out horizontally over the columns and does not shrink below a readable size.
+
+**Fixes**
+- On PCs with an AMD integrated GPU beside another graphics card, the local model process no longer crashes in the AMD driver.
+- The app no longer closes when it checks the local models a second time.
+- If the engine's event queue overflows, the engine now restarts, and the page shows **Starting…** while it does. Before, it stopped translating while still showing it was running.
+
+### 简体中文
+
+**本地模型更好用**
+- 本地文字识别改用显卡上的 PaddleOCR-VL 1.6。没有可用显卡时改用 CPU 上的 PP-OCRv6，并在运行页面上说明。
+- 默认本地翻译模型改为 Hy-MT3-1.8B。追求最佳质量可选用 Hy-MT3-7B，约需 5.5 GB 显存。不再提供 Hy-MT2 和 PP-OCRv6 medium。
+- 识别和翻译放在同一个模型进程里、用同一张显卡，合计约 4.3 GB 显存。程序在加载任何显卡驱动之前，先选出显存最大的显卡。
+- 第 3 步的“下载并开始”会一次下载全部本地模型。
+
+**更快**
+- 两个区域同时变化时，第二个区域的本地翻译不再排在第一个后面等大约 3 秒。
+- 画面没有变化时，不再识别两遍才开始翻译。
+
+**竖排文字**
+- 竖排段落的各列合成一段一起翻译，不再逐列翻译。译文在原来那几列的位置上横排显示，字号不会缩到看不清。
+
+**修复**
+- 在 AMD 核显和另一张显卡并存的电脑上，本地模型进程不再因 AMD 驱动崩溃。
+- 第二次检查本地模型时，应用不再自动退出。
+- 引擎事件队列溢出时，引擎现在会自动重启，重启期间页面显示“正在启动…”。以前它会停止翻译，页面却仍显示正在运行。
+
 ## 0.3.3
 
 ### English
