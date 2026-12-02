@@ -3,6 +3,36 @@
 Each release section below is also the release note on GitHub.
 以下每个版本小节同时作为 GitHub Release 的发布说明。
 
+## 0.3.3
+
+### English
+
+**Works out of the box**
+- Step 3 shows text recognition (on this PC by default, or a cloud OCR with its key fields) and the local translators with their download size.
+- When a local model is missing, **Download and start** downloads it from Hugging Face with progress and starts translating when it finishes. If huggingface.co cannot be reached, the app says so and suggests a network that can reach it (for example a VPN).
+- Online services start as soon as their key is filled in.
+
+**Better local translation**
+- New local translators: Hy-MT2-1.8B (fast, runs well on the CPU) and Hy-MT2-7B (accurate; uses the graphics card through Vulkan when available).
+- A dialog box is translated as whole sentences instead of line by line, so a sentence wrapped over two lines is no longer half-invented.
+
+**Look**
+- New logo for the app, window, tray and installer.
+
+### 简体中文
+
+**开包即用**
+- 第 3 步直接显示文字识别（默认本机，也可选云端 OCR 并填写密钥）和本地翻译模型及其下载大小。
+- 缺少本地模型时，“下载并开始”会从 Hugging Face 下载并显示进度，下载完自动开始翻译；连不上 huggingface.co 时会提示换用能访问的网络（例如 VPN）。
+- 在线服务填好密钥即可直接开始。
+
+**本地翻译更准**
+- 新增本地翻译模型：Hy-MT2-1.8B（快速，CPU 即可）和 Hy-MT2-7B（精准，有显卡时通过 Vulkan 使用显卡）。
+- 对话框按整句翻译，不再逐行翻译，跨两行的句子不会再被编造补全。
+
+**外观**
+- 应用、窗口、托盘和安装包使用新 logo。
+
 ## 0.3.2
 
 ### English
