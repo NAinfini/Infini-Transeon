@@ -2,6 +2,7 @@
 #include "runtime_common.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -28,6 +29,7 @@
 namespace {
 
 using infini_model_runtime::decoding_threads;
+using infini_model_runtime::utf8_state;
 using infini_model_runtime::write_error;
 
 constexpr size_t kMaximumPromptBytes = 64 * 1024;
@@ -143,6 +145,10 @@ struct llama_runtime {
     mtmd_context* vision = nullptr;
     llama_batch_ext* batch = nullptr;
     bool gpu = false;
+    // Each token's text, and the tokens whose text is not whole characters: the bytes a model spells
+    // a character with when it has no token for it (or, in a byte-level vocabulary, part of one).
+    std::vector<std::string> pieces;
+    std::vector<llama_token> partial;
 
     ~llama_runtime() {
         if (batch != nullptr) llama_batch_ext_free(batch);
@@ -194,6 +200,53 @@ bool open_projector(llama_runtime& runtime, const char* path) {
     return runtime.vision != nullptr && mtmd_support_vision(runtime.vision);
 }
 
+bool read_pieces(llama_runtime& runtime) {
+    const llama_vocab* vocab = llama_model_get_vocab(runtime.model);
+    const int32_t count = llama_vocab_n_tokens(vocab);
+    runtime.pieces.resize(static_cast<size_t>(count));
+    for (llama_token token = 0; token < count; ++token) {
+        std::string& piece = runtime.pieces[static_cast<size_t>(token)];
+        piece.resize(16);
+        int32_t length = llama_token_to_piece(vocab, token, piece.data(), static_cast<int32_t>(piece.size()), 0, false);
+        if (length < 0) {
+            piece.resize(static_cast<size_t>(-length));
+            length = llama_token_to_piece(vocab, token, piece.data(), static_cast<int32_t>(piece.size()), 0, false);
+        }
+        if (length < 0) {
+            return false;
+        }
+        piece.resize(static_cast<size_t>(length));
+        utf8_state text;
+        if (!text.feed(piece) || text.needed != 0) {
+            runtime.partial.push_back(token);
+        }
+    }
+    return true;
+}
+
+// Greedy decoding takes the likeliest token even when its bytes do not continue the text as UTF-8:
+// PaddleOCR-VL, reading a symbol it has no token for, answered with a lone continuation byte
+// (0xA3) or broke off a character it was spelling byte by byte, and the whole block failed as an
+// invalid answer. Such tokens are ruled out here, so the model's likeliest valid token is taken.
+// An end-of-generation token (no text) stays possible; the caller drops an unfinished last character.
+void keep_utf8(const llama_runtime& state, const utf8_state& text, float* logits) {
+    if (text.needed > 0) {
+        for (size_t token = 0; token < state.pieces.size(); ++token) {
+            utf8_state next = text;
+            if (!next.feed(state.pieces[token])) {
+                logits[token] = -INFINITY;
+            }
+        }
+        return;
+    }
+    for (const llama_token token : state.partial) {
+        utf8_state next = text;
+        if (!next.feed(state.pieces[static_cast<size_t>(token)])) {
+            logits[token] = -INFINITY;
+        }
+    }
+}
+
 // Decodes `count` text tokens at positions n_past.. and leaves logits for the last one.
 bool decode_tokens(llama_runtime& state, const llama_token* tokens, size_t count, llama_pos& n_past) {
     const size_t limit = llama_n_batch(state.context);
@@ -231,18 +284,16 @@ int32_t generate_from(
     size_t error_capacity) {
     const llama_vocab* vocab = llama_model_get_vocab(state.model);
     std::string generated;
-    char piece[256];
+    utf8_state text;
     for (size_t produced = 0; produced < maximum_output_tokens; ++produced) {
+        keep_utf8(state, text, llama_get_logits_ith(state.context, -1));
         llama_token token = llama_sampler_sample(state.sampler, state.context, -1);
         if (llama_vocab_is_eog(vocab, token)) {
             break;
         }
-        const int32_t length = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
-        if (length < 0) {
-            write_error(error_utf8, error_capacity, "result detokenization failed");
-            return INFINI_MODEL_TRANSLATION_FAILED;
-        }
-        generated.append(piece, static_cast<size_t>(length));
+        const std::string& piece = state.pieces[static_cast<size_t>(token)];
+        text.feed(piece);
+        generated.append(piece);
         if (!decode_tokens(state, &token, 1, n_past)) {
             write_error(error_utf8, error_capacity, "local model generation failed");
             return INFINI_MODEL_TRANSLATION_FAILED;
@@ -342,6 +393,10 @@ int32_t INFINI_MODEL_CALL infini_llama_runtime_create(
             write_error(error_utf8, error_capacity, "local model image projector could not be loaded");
             return INFINI_MODEL_LOAD_FAILED;
         }
+        if (!read_pieces(*created)) {
+            write_error(error_utf8, error_capacity, "local model vocabulary could not be read");
+            return INFINI_MODEL_LOAD_FAILED;
+        }
         created->batch = llama_batch_ext_init(created->context);
         llama_sampler_chain_params chain_params = llama_sampler_chain_default_params();
         chain_params.no_perf = true;
@@ -438,6 +493,7 @@ int32_t INFINI_MODEL_CALL infini_llama_runtime_generate_batch(
     struct sequence {
         std::vector<llama_token> prompt;
         std::string text;
+        utf8_state utf8;
         llama_pos n_past = 0;
         size_t produced = 0;
         llama_token next = 0;
@@ -485,7 +541,6 @@ int32_t INFINI_MODEL_CALL infini_llama_runtime_generate_batch(
         }
         std::vector<size_t> active;
         size_t used = 0;  // tokens the active sequences hold in the context
-        char piece[256];
         while (!waiting.empty() || !active.empty()) {
             // Admit prompts in order while the context and one batch hold them and a step of every sequence.
             size_t step_tokens = active.size();
@@ -550,15 +605,13 @@ int32_t INFINI_MODEL_CALL infini_llama_runtime_generate_batch(
             // maximum_output_tokens.
             for (size_t position = active.size(); position-- > 0;) {
                 sequence& item = sequences[active[position]];
+                keep_utf8(*state, item.utf8, llama_get_logits_ith(state->context, item.output));
                 const llama_token token = llama_sampler_sample(state->sampler, state->context, item.output);
                 bool finished = llama_vocab_is_eog(vocab, token);
                 if (!finished) {
-                    const int32_t length = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
-                    if (length < 0) {
-                        write_error(error_utf8, error_capacity, "result detokenization failed");
-                        return INFINI_MODEL_TRANSLATION_FAILED;
-                    }
-                    item.text.append(piece, static_cast<size_t>(length));
+                    const std::string& piece = state->pieces[static_cast<size_t>(token)];
+                    item.utf8.feed(piece);
+                    item.text.append(piece);
                     item.next = token;
                     finished = ++item.produced == maximum_output_tokens;
                 }

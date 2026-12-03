@@ -268,7 +268,7 @@ public sealed class RealSettingsService : ISettingsService
         if (_localModels is not null)
         {
             rows.AddRange(ToLocalModelRows(
-                _localModels.GetSnapshot(),
+                await _localModels.GetSnapshotAsync(cancellationToken).ConfigureAwait(false),
                 settings.StrictOffline));
         }
 

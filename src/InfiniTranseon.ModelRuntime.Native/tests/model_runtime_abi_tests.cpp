@@ -1,4 +1,5 @@
 #include "infini_model_runtime.h"
+#include "../src/runtime_common.hpp"
 
 #include <array>
 #include <cstring>
@@ -68,6 +69,15 @@ int main() {
     if ((found != 0 && found != 1) || (found == 1) != (adapter[0] != '\0') || (found == 1) != (driver[0] != '\0') ||
         (driver[0] != '\0' && std::strstr(others.data(), driver.data()) != nullptr)) {
         return 9;
+    }
+    // Generation keeps only tokens that continue the text as UTF-8: a character spelled byte by byte
+    // across tokens is accepted, and a lone continuation byte (PaddleOCR-VL's answer to an icon), a
+    // broken-off character, an overlong form and a surrogate are refused without changing the state.
+    infini_model_runtime::utf8_state text;
+    if (!text.feed("ok \xE2") || !text.feed("\x86") || text.needed != 1 || !text.feed("\x97") || text.needed != 0 ||
+        text.feed("\xA3") || !text.feed("\xE2\x86") || text.feed("x") || text.needed != 1 || !text.feed("\x97") ||
+        text.feed("\xC0\x80") || text.feed("\xED\xA0\x80") || text.feed("\xF4\x90\x80\x80") || text.needed != 0) {
+        return 11;
     }
     infini_llama_runtime_destroy(nullptr);
     return 0;
