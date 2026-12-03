@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -73,14 +74,7 @@ internal sealed partial class LlamaModel : IDisposable
                 (nuint)output.Length, out outputBytes, error, (nuint)error.Length);
         if (status != 0)
             return (status, null);
-        try
-        {
-            return (0, new UTF8Encoding(false, true).GetString(output, 0, checked((int)outputBytes)));
-        }
-        catch (DecoderFallbackException)
-        {
-            return (-1, null);
-        }
+        return DecodeGenerated(output.AsSpan(0, checked((int)outputBytes))) is { } text ? (0, text) : (-1, null);
     }
 
     /// <summary>
@@ -104,16 +98,32 @@ internal sealed partial class LlamaModel : IDisposable
             (nuint)maximumOutputTokens, output, (nuint)output.Length, out nuint outputBytes, error, (nuint)error.Length);
         if (status != 0)
             return (status, null);
-        try
+        // Each text ends in a zero byte, which UTF-8 never uses inside a character.
+        var texts = new string[prompts.Count];
+        int start = 0;
+        for (int index = 0; index < texts.Length; index++)
         {
-            string[] texts = new UTF8Encoding(false, true).GetString(output, 0, checked((int)outputBytes))
-                .Split('\0');
-            return texts.Length == prompts.Count + 1 ? (0, texts[..^1]) : (-1, null);
+            int length = Array.IndexOf(output, (byte)0, start, checked((int)outputBytes) - start) - start;
+            if (length < 0 || DecodeGenerated(output.AsSpan(start, length)) is not { } text)
+                return (-1, null);
+            texts[index] = text;
+            start += length + 1;
         }
-        catch (DecoderFallbackException)
-        {
-            return (-1, null);
-        }
+        return start == checked((int)outputBytes) ? (0, texts) : (-1, null);
+    }
+
+    /// <summary>
+    /// The text of what the model generated. The runtime stops after a token budget, and the model's
+    /// tokenizer spells a character it has no token for as one token per UTF-8 byte, so the budget
+    /// can end in the middle of a character: that incomplete last character is dropped. Bytes that
+    /// are not UTF-8 anywhere before the end are not text, and give null.
+    /// </summary>
+    internal static string? DecodeGenerated(ReadOnlySpan<byte> bytes)
+    {
+        char[] text = new char[bytes.Length];
+        OperationStatus status = System.Text.Unicode.Utf8.ToUtf16(
+            bytes, text, out _, out int written, replaceInvalidSequences: false, isFinalBlock: false);
+        return status is OperationStatus.Done or OperationStatus.NeedMoreData ? new string(text, 0, written) : null;
     }
 
     /// <summary>

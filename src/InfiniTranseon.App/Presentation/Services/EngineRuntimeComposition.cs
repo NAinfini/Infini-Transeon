@@ -65,7 +65,7 @@ public sealed class LocalWorkerLease : IDisposable
     /// A worker that does not start is reported once here, with its cause, so the page can say that
     /// local translation failed rather than leave every line to fail on its own.
     /// </summary>
-    private static async Task WarmAsync(
+    internal static async Task WarmAsync(
         LocalWorkerSessionManager sessions,
         Action<LocalModelReport>? onReport)
     {
@@ -419,8 +419,8 @@ public static class EngineRuntimeComposition
                             () => OcrRuntimeBackendResolver.LocalTier(ocrBackend),
                             modelSet => AcquirePaddleOcrUsage(localModels, modelSet),
                             local.VisionWorker is { } worker ? VisionReader(worker) : null,
-                            code => onLocalModels?.Invoke(new LocalModelReport(null, code)),
-                            local.VisionWorker is { } loading ? () => loading.Ready is not null : null),
+                            code => OnVisionFallback(local.VisionWorker, code, onLocalModels),
+                            local.VisionWorker is { } running ? () => running.Ready?.WorkerSessionEpoch : null),
                 });
             return EngineRuntimeService.CreateForLaunch(
                 EngineHostLocator.Locate(),
@@ -475,9 +475,25 @@ public static class EngineRuntimeComposition
     }
 
     /// <summary>
+    /// Records why OCR read without the vision model. A failed worker session is retired by its
+    /// session manager; the worker is started again here when nothing else asks for it (a worker
+    /// that hosts only the vision model), and its ready report records the recovery.
+    /// </summary>
+    private static void OnVisionFallback(
+        LocalWorkerSessionManager? worker,
+        string code,
+        Action<LocalModelReport>? onLocalModels)
+    {
+        onLocalModels?.Invoke(new LocalModelReport(null, code));
+        if (worker is not null && code == PaddleOcrUnavailableException.VisionWorkerFailedCode)
+            _ = LocalWorkerLease.WarmAsync(worker, onLocalModels);
+    }
+
+    /// <summary>
     /// Reads OCR blocks through the worker's vision model. A worker without one (no usable GPU)
-    /// answers <c>local.ocrNotLoaded</c>, which is the CPU fallback; any other failure is reported as
-    /// an unavailable runtime, which the OCR reader also answers by falling back, once and logged.
+    /// answers <c>local.ocrNotLoaded</c>, which is the CPU fallback. A worker that answers this block
+    /// without text fails the block alone; a request that does not reach the worker or get its
+    /// answer back is reported as an unavailable runtime, which skips that worker session.
     /// </summary>
     private static VisionBlockReader VisionReader(LocalWorkerSessionManager sessions) =>
         async (width, height, rgb, maximumOutputCharacters, cancellationToken) =>
@@ -500,7 +516,7 @@ public static class EngineRuntimeComposition
                 { Success: true } => outcome.Text ?? string.Empty,
                 { ErrorCode: "local.ocrNotLoaded" } => null,
                 _ => throw new PaddleOcrUnavailableException(
-                    PaddleOcrUnavailableException.RuntimeUnavailableCode,
+                    PaddleOcrUnavailableException.VisionBlockFailedCode,
                     $"The model worker could not read the block: {outcome.ErrorCode}."),
             };
         };

@@ -160,7 +160,8 @@ public sealed class LocalModelTests
     /// A caption is superseded whenever the screen changes, which cancels the translation in flight.
     /// Treating that as a broken session tore down a worker holding a multi-gigabyte model, so every
     /// screen change paid the model load again before it could show anything. The session has to
-    /// survive: the abandoned response is drained and the next request runs on the same worker.
+    /// survive: the abandoned response is drained and the next request runs on the same worker,
+    /// also when the caller leaves halfway through the response frame.
     /// </summary>
     [Fact]
     public async Task SupersedingATranslationKeepsTheWorkerSessionUsable()
@@ -183,15 +184,19 @@ public sealed class LocalModelTests
             .TranslateAsync("model", "en", "zh", "first", 64, superseded.Token).AsTask();
         LocalWorkerRequest first = await LocalWorkerFrameCodec
             .ReadAsync<LocalWorkerRequest>(server, ct).AsTask().WaitAsync(FrameWait, ct);
+
+        // The worker still answers the request the caller walked away from; the caller leaves after
+        // the frame's length has arrived and before its payload.
+        byte[] payload = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+            new LocalTranslationResponse(
+                LocalWorkerProtocol.Version, epoch, first.RequestId, true, "第一次", null));
+        await server.WriteAsync(BitConverter.GetBytes(payload.Length), ct);
+        await server.FlushAsync(ct);
+        await Task.Delay(TimeSpan.FromMilliseconds(200), ct);
         await superseded.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned.WaitAsync(FrameWait, ct));
-
-        // The worker still answers the request the caller walked away from.
-        await LocalWorkerFrameCodec.WriteAsync(
-            server,
-            new LocalTranslationResponse(
-                LocalWorkerProtocol.Version, epoch, first.RequestId, true, "第一次", null),
-            ct);
+        await server.WriteAsync(payload, ct);
+        await server.FlushAsync(ct);
 
         Task<LocalTranslationResponse> reused = worker
             .TranslateAsync("model", "en", "zh", "second", 64, ct).AsTask();
@@ -206,6 +211,39 @@ public sealed class LocalModelTests
         LocalTranslationResponse response = await reused.WaitAsync(FrameWait, ct);
         Assert.Equal("第二次", response.Text);
         Assert.NotEqual(first.RequestId, second.RequestId);
+        await worker.DisposeAsync();
+    }
+
+    /// <summary>
+    /// OCR and translation share the worker's one request slot. A worker that never answers a request
+    /// its caller left held that slot for good, and every later OCR read and translation waited
+    /// behind it. After the abandoned-answer limit the session is unusable instead, and the next
+    /// request fails at once so the session manager can start a new worker.
+    /// </summary>
+    [Fact]
+    public async Task AnAbandonedRequestTheWorkerNeverAnswersDoesNotHoldTheSlot()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string pipeName = "infini-test-" + Guid.NewGuid().ToString("N");
+        await using var server = new NamedPipeServerStream(
+            pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        await using var client = new NamedPipeClientStream(
+            ".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        Task listening = server.WaitForConnectionAsync(ct);
+        await client.ConnectAsync(ct);
+        await listening;
+        var worker = new LocalWorkerClient(client, Guid.NewGuid(), TimeSpan.FromMilliseconds(200));
+        using var superseded = new CancellationTokenSource();
+
+        Task<LocalTranslationResponse> abandoned = worker
+            .TranslateAsync("model", "en", "zh", "first", 64, superseded.Token).AsTask();
+        _ = await LocalWorkerFrameCodec
+            .ReadAsync<LocalWorkerRequest>(server, ct).AsTask().WaitAsync(FrameWait, ct);
+        await superseded.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned.WaitAsync(FrameWait, ct));
+
+        await Assert.ThrowsAsync<IOException>(() => worker
+            .TranslateAsync("model", "en", "zh", "second", 64, ct).AsTask().WaitAsync(FrameWait, ct));
         await worker.DisposeAsync();
     }
 
@@ -1253,24 +1291,23 @@ public sealed class LocalModelTests
         Assert.Equal(1, session.DisposeCount);
     }
 
+    /// <summary>
+    /// Disposal ends the exchange in flight itself, which then frees the request slot disposal waits
+    /// for: stopping the engine must not wait for a caller that never gives up.
+    /// </summary>
     [Fact]
-    public async Task LocalWorkerClientDisposalWaitsForAnActiveRequestToExit()
+    public async Task LocalWorkerClientDisposalEndsAnActiveRequest()
     {
         var stream = new CancelDuringReadStream();
         var client = new LocalWorkerClient(stream, Guid.NewGuid());
-        using var cancellation = new CancellationTokenSource();
         Task<LocalTranslationResponse> request = client.TranslateAsync(
-            "model", "en", "zh-Hans", "hello", 100, cancellation.Token).AsTask();
+            "model", "en", "zh-Hans", "hello", 100, TestContext.Current.CancellationToken).AsTask();
         await stream.ReadStarted.WaitAsync(
             TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
 
-        Task dispose = client.DisposeAsync().AsTask();
-        await Task.Yield();
-
-        Assert.False(dispose.IsCompleted);
-        cancellation.Cancel();
+        await client.DisposeAsync().AsTask().WaitAsync(
+            TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
-        await dispose.WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
         await Assert.ThrowsAsync<ObjectDisposedException>(() => client.TranslateAsync(
             "model", "en", "zh-Hans", "later", 100,
             TestContext.Current.CancellationToken).AsTask());

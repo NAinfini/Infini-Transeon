@@ -17,6 +17,9 @@ Each release section below is also the release note on GitHub.
 - A block of text that has not changed is no longer read again when something else on the screen changes, so its translation stays as it was.
 - When the EngineHost process died and releasing it also reported errors, it was not restarted and the app kept showing it as running while every command failed. It is now restarted (or shown as failed when it keeps dying), and Activity records both errors.
 - After scrolling, the translation took 4 to 7 seconds to catch up. Lines that only moved are now recognised from their earlier reading instead of being read by the vision model again, and the lines that need translating are translated together on the graphics card instead of one after another; on the test pages the translation now catches up in about half the time.
+- A translation or recognition cancelled while the local model process was answering could leave the connection to it misaligned, or hold it for good so that later recognition and translation waited forever. The answer is now read in full and thrown away; a model process that does not answer within 60 s is restarted.
+- One failure of the local model process no longer moved text recognition to the CPU for the rest of the session: once the process is running again, the graphics-card model reads again. A block the model cannot read is read on the CPU on its own, and Activity says so once.
+- A block whose recognised text was cut off in the middle of a character failed as an invalid answer; the incomplete last character is now dropped and the rest of the text is kept.
 
 ### 简体中文
 
@@ -30,6 +33,9 @@ Each release section below is also the release note on GitHub.
 - 画面其他地方变化时，没有变化的文字块不再被重新读取，它的译文保持不变。
 - EngineHost 进程意外退出、且释放它时也报错时，它不会被重启，应用仍显示运行中，而每个操作都失败。现在会重启它（反复退出时显示为故障），两个错误都记录在“活动”中。
 - 滚动页面后，译文要 4 到 7 秒才能跟上。现在只是移动了位置的行会沿用之前的识别结果，不再交给视觉模型重新读取；需要翻译的各行在显卡上一起翻译，而不是逐行依次翻译。在测试页面上，译文跟上所需的时间约减少一半。
+- 本地模型进程正在回答时取消一次翻译或识别，可能让与它的连接错位，或一直占住连接，使之后的识别和翻译永远等待。现在会把回答完整读完再丢弃；60 秒内不回答的模型进程会被重启。
+- 本地模型进程出错一次后，文字识别不再在本次会话余下的时间里一直改用 CPU：进程重新运行后，显卡上的模型会重新读取。模型读不出的单个文字块会单独改用 CPU 读取，并在“活动”中记录一次。
+- 识别出的文字在一个字符中间被截断时，该文字块会被当作无效回答而失败；现在会去掉不完整的最后一个字符，保留其余文字。
 
 ## 0.3.5
 

@@ -1,5 +1,3 @@
-using System.Buffers.Binary;
-using System.Text.Json;
 using InfiniTranseon.Contracts.Translation;
 
 namespace InfiniTranseon.Core.Translation.Local;
@@ -32,9 +30,14 @@ public sealed class LocalWorkerClient : ILocalTranslationClient
     private readonly TaskCompletionSource _disposeCompletion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _disposeStarted;
-    private bool _faulted;
+    private readonly TimeSpan _abandonedAnswerLimit;
+    private volatile string? _fault;
 
-    public LocalWorkerClient(Stream authenticatedStream, Guid sessionEpoch)
+    /// <param name="abandonedAnswerLimit">
+    /// How long the answer to a request whose caller left may take before the session is taken as
+    /// hung; <c>abandonedAnswerSeconds</c> in <c>local-worker.json</c> when not given.
+    /// </param>
+    public LocalWorkerClient(Stream authenticatedStream, Guid sessionEpoch, TimeSpan? abandonedAnswerLimit = null)
     {
         ArgumentNullException.ThrowIfNull(authenticatedStream);
         if (!authenticatedStream.CanRead || !authenticatedStream.CanWrite)
@@ -42,6 +45,7 @@ public sealed class LocalWorkerClient : ILocalTranslationClient
         if (sessionEpoch == Guid.Empty) throw new ArgumentException("Worker session epoch cannot be empty.", nameof(sessionEpoch));
         _stream = authenticatedStream;
         _sessionEpoch = sessionEpoch;
+        _abandonedAnswerLimit = abandonedAnswerLimit ?? LocalWorkerTuning.Default.AbandonedAnswerLimit;
     }
 
     public async ValueTask<LocalTranslationResponse> TranslateAsync(
@@ -109,64 +113,96 @@ public sealed class LocalWorkerClient : ILocalTranslationClient
         CancellationToken cancellationToken)
     {
         await _singleRequest.WaitAsync(cancellationToken).ConfigureAwait(false);
-        bool frameStarted = false;
-        bool requestSent = false;
-        bool resynchronizing = false;
         try
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeStarted) != 0, this);
-            if (_faulted) throw new IOException("Local worker protocol session is no longer usable.");
-            frameStarted = true;
-            await LocalWorkerFrameCodec.WriteAsync<LocalWorkerRequest>(_stream, request, cancellationToken)
-                .ConfigureAwait(false);
-            requestSent = true;
-            LocalTranslationResponse response = await LocalWorkerFrameCodec.ReadAsync<LocalTranslationResponse>(
-                _stream, cancellationToken).ConfigureAwait(false);
-            if (response.ProtocolVersion != LocalWorkerProtocol.Version ||
-                response.WorkerSessionEpoch != _sessionEpoch || response.RequestId != request.RequestId)
-                throw new InvalidDataException("Local worker returned stale or mismatched identity.");
-            if (response.Text?.Length > maximumOutputCharacters)
-                throw new InvalidDataException("Local worker exceeded the output limit.");
-            return response;
+            if (_fault is { } fault) throw new IOException($"Local worker protocol session is no longer usable: {fault}");
+            cancellationToken.ThrowIfCancellationRequested();
         }
-        catch (OperationCanceledException) when (requestSent)
+        catch
+        {
+            _singleRequest.Release();
+            throw;
+        }
+        // From here the exchange owns the request slot and the stream until its response frame has
+        // been read whole, whatever the caller does: a frame cut between its header and its payload
+        // leaves the stream at a position neither side can find again.
+        Task<LocalTranslationResponse> exchange = ExchangeAsync(request);
+        LocalTranslationResponse response;
+        try
+        {
+            response = await exchange.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Superseding a caption is ordinary traffic, and the worker holds a multi-gigabyte model
-            // that costs seconds to load. The request the caller abandoned is still being decoded and
-            // its response frame will arrive, so the session is resynchronized rather than discarded:
-            // the request slot stays held until that orphaned frame has been read and thrown away.
-            resynchronizing = true;
-            _ = ResynchronizeAsync();
+            // that costs seconds to load: the request the caller abandoned is still being decoded and
+            // its answer is read and thrown away, so the session stays usable.
+            _ = AbandonAsync(exchange);
             throw;
         }
-        catch (Exception exception) when (frameStarted && exception is IOException or InvalidDataException)
+        if (response.ProtocolVersion != LocalWorkerProtocol.Version ||
+            response.WorkerSessionEpoch != _sessionEpoch || response.RequestId != request.RequestId)
         {
-            _faulted = true;
-            throw;
+            _fault = "the worker answered with a stale or mismatched identity";
+            throw new InvalidDataException("Local worker returned stale or mismatched identity.");
         }
-        finally
+        if (response.Text?.Length > maximumOutputCharacters)
         {
-            if (!resynchronizing) _singleRequest.Release();
+            _fault = "the worker exceeded the output limit";
+            throw new InvalidDataException("Local worker exceeded the output limit.");
         }
+        return response;
     }
 
-    private async Task ResynchronizeAsync()
+    /// <summary>Writes one request frame and reads its response frame, both whole, then frees the slot.</summary>
+    private async Task<LocalTranslationResponse> ExchangeAsync(LocalWorkerRequest request)
     {
         try
         {
-            _ = await LocalWorkerFrameCodec.ReadAsync<LocalTranslationResponse>(
-                _stream, _closing.Token).ConfigureAwait(false);
+            await LocalWorkerFrameCodec.WriteAsync<LocalWorkerRequest>(_stream, request, _closing.Token)
+                .ConfigureAwait(false);
+            return await LocalWorkerFrameCodec.ReadAsync<LocalTranslationResponse>(_stream, _closing.Token)
+                .ConfigureAwait(false);
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            // The abandoned request has no caller left to observe this. Recording the fault is what
-            // matters: the stream is no longer in a known position, so the next request fails fast
-            // and the session manager retires the worker instead of reading a misaligned frame.
-            _faulted = true;
+            // The stream is no longer at a frame boundary: the next request fails fast and the
+            // session manager retires the worker instead of reading a misaligned frame.
+            _fault ??= $"a request frame was cut off ({exception.GetType().Name})";
+            throw;
         }
         finally
         {
             _singleRequest.Release();
+        }
+    }
+
+    /// <summary>
+    /// Waits for the answer to a request whose caller left. A worker that does not answer within the
+    /// abandoned-answer limit holds the only request slot that OCR and translation share, so its
+    /// exchange is ended and the session marked unusable: the next request fails, and the session
+    /// manager retires the worker and starts a new one.
+    /// </summary>
+    private async Task AbandonAsync(Task<LocalTranslationResponse> exchange)
+    {
+        try
+        {
+            await exchange.WaitAsync(_abandonedAnswerLimit).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            _fault = $"the worker did not answer an abandoned request within {_abandonedAnswerLimit}";
+            if (Volatile.Read(ref _disposeStarted) == 0)
+            {
+                try { await _closing.CancelAsync().ConfigureAwait(false); }
+                catch (ObjectDisposedException) { }
+            }
+        }
+        catch (Exception)
+        {
+            // Nobody waits for this answer any more; the exchange has already marked the session
+            // unusable if the stream broke.
         }
     }
 
@@ -199,42 +235,16 @@ public sealed class LocalWorkerClient : ILocalTranslationClient
     }
 }
 
-public static class LocalWorkerFrameCodec
+/// <summary>The values in <c>local-worker.json</c>; see that file for units and meaning.</summary>
+internal sealed record LocalWorkerTuning(TimeSpan AbandonedAnswerLimit)
 {
-    public static async ValueTask WriteAsync<T>(
-        Stream stream,
-        T value,
-        CancellationToken cancellationToken)
-    {
-        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(value);
-        if (payload.Length is < 2 or > LocalWorkerProtocol.MaximumFrameBytes)
-            throw new InvalidDataException("Local worker frame length is invalid.");
-        byte[] header = new byte[sizeof(int)];
-        BinaryPrimitives.WriteInt32LittleEndian(header, payload.Length);
-        await stream.WriteAsync(header, cancellationToken).ConfigureAwait(false);
-        await stream.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
-        await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-    }
+    private const string Resource = "InfiniTranseon.Core.Translation.Local.local-worker.json";
 
-    public static async ValueTask<T> ReadAsync<T>(
-        Stream stream,
-        CancellationToken cancellationToken)
+    internal static LocalWorkerTuning Default { get; } = Load();
+
+    private static LocalWorkerTuning Load()
     {
-        byte[] header = new byte[sizeof(int)];
-        await stream.ReadExactlyAsync(header, cancellationToken).ConfigureAwait(false);
-        int length = BinaryPrimitives.ReadInt32LittleEndian(header);
-        if (length is < 2 or > LocalWorkerProtocol.MaximumFrameBytes)
-            throw new InvalidDataException("Local worker frame length is invalid.");
-        byte[] payload = new byte[length];
-        await stream.ReadExactlyAsync(payload, cancellationToken).ConfigureAwait(false);
-        try
-        {
-            return JsonSerializer.Deserialize<T>(payload) ??
-                throw new InvalidDataException("Local worker frame is empty.");
-        }
-        catch (JsonException exception)
-        {
-            throw new InvalidDataException("Local worker frame is malformed.", exception);
-        }
+        Dictionary<string, double> values = InfiniTranseon.Core.Ocr.OcrTuningData.Read(Resource);
+        return new LocalWorkerTuning(TimeSpan.FromSeconds(values["abandonedAnswerSeconds"]));
     }
 }

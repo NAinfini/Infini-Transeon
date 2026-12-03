@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -47,19 +46,19 @@ internal static partial class WorkerMain
                 JsonException or InvalidDataException or DllNotFoundException or
                 EntryPointNotFoundException or BadImageFormatException)
             {
-                await WriteFrameAsync(pipe, new LocalWorkerReady(
+                await LocalWorkerFrameCodec.WriteAsync(pipe, new LocalWorkerReady(
                     LocalWorkerProtocol.Version, bootstrap.WorkerSessionEpoch, false, string.Empty, 0, false, 0,
                     "local.modelLoadFailed"), CancellationToken.None);
                 throw;
             }
             using (host)
             {
-                await WriteFrameAsync(pipe, ready, CancellationToken.None);
+                await LocalWorkerFrameCodec.WriteAsync(pipe, ready, CancellationToken.None);
                 Task<LocalWorkerRequest>? pending = null;
                 long lastRequest = Stopwatch.GetTimestamp();
                 while (pipe.IsConnected)
                 {
-                    pending ??= ReadFrameAsync<LocalWorkerRequest>(pipe, CancellationToken.None);
+                    pending ??= LocalWorkerFrameCodec.ReadAsync<LocalWorkerRequest>(pipe, CancellationToken.None).AsTask();
                     // No request for one interval: a keep-warm burst holds the GPU's clocks for the next
                     // one, until the session has been idle for the idle limit.
                     if (host.KeepWarmInterval > TimeSpan.Zero &&
@@ -74,7 +73,7 @@ internal static partial class WorkerMain
                     catch (EndOfStreamException) { break; }
                     pending = null;
                     LocalTranslationResponse response = Answer(request, bootstrap.WorkerSessionEpoch, host);
-                    await WriteFrameAsync(pipe, response, CancellationToken.None);
+                    await LocalWorkerFrameCodec.WriteAsync(pipe, response, CancellationToken.None);
                     lastRequest = Stopwatch.GetTimestamp();
                 }
             }
@@ -161,7 +160,7 @@ internal static partial class WorkerMain
     private static async Task<LocalWorkerBootstrap> ReadBootstrapAsync(
         Stream stream,
         CancellationToken cancellationToken) =>
-        await ReadFrameAsync<LocalWorkerBootstrap>(stream, cancellationToken);
+        await LocalWorkerFrameCodec.ReadAsync<LocalWorkerBootstrap>(stream, cancellationToken);
 
     private static async Task WriteHandshakeAsync(
         Stream stream,
@@ -171,7 +170,7 @@ internal static partial class WorkerMain
     {
         byte[] identity = Encoding.UTF8.GetBytes($"{epoch:D}:{Environment.ProcessId}");
         byte[] proof = HMACSHA256.HashData(secret, identity);
-        await WriteFrameAsync(
+        await LocalWorkerFrameCodec.WriteAsync(
             stream,
             new LocalWorkerHandshake(
                 LocalWorkerProtocol.Version,
@@ -180,28 +179,6 @@ internal static partial class WorkerMain
                 Convert.ToBase64String(proof)),
             cancellationToken);
         CryptographicOperations.ZeroMemory(proof);
-    }
-
-    private static async Task<T> ReadFrameAsync<T>(Stream stream, CancellationToken cancellationToken)
-    {
-        byte[] header = new byte[4];
-        await stream.ReadExactlyAsync(header, cancellationToken);
-        int length = BinaryPrimitives.ReadInt32LittleEndian(header);
-        if (length is < 2 or > LocalWorkerProtocol.MaximumFrameBytes) throw new InvalidDataException();
-        byte[] payload = new byte[length];
-        await stream.ReadExactlyAsync(payload, cancellationToken);
-        return JsonSerializer.Deserialize<T>(payload) ?? throw new InvalidDataException();
-    }
-
-    private static async Task WriteFrameAsync<T>(Stream stream, T value, CancellationToken cancellationToken)
-    {
-        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(value);
-        if (payload.Length > LocalWorkerProtocol.MaximumFrameBytes) throw new InvalidDataException();
-        byte[] header = new byte[4];
-        BinaryPrimitives.WriteInt32LittleEndian(header, payload.Length);
-        await stream.WriteAsync(header, cancellationToken);
-        await stream.WriteAsync(payload, cancellationToken);
-        await stream.FlushAsync(cancellationToken);
     }
 
     [LibraryImport("kernel32.dll", SetLastError = true)]

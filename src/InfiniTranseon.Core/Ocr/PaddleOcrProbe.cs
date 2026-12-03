@@ -29,6 +29,12 @@ public sealed class PaddleOcrUnavailableException(string errorCode, string messa
     public const string VisionWorkerFailedCode = "ocr.vision.workerFailed";
     public const string VisionLoadingCode = "ocr.vision.loading";
 
+    /// <summary>
+    /// The worker answered, but not with text, for one block (output that is not text, over the
+    /// output limit): that image is read with the CPU recognizer and the vision model stays in use.
+    /// </summary>
+    public const string VisionBlockFailedCode = "ocr.vision.blockFailed";
+
     public string ErrorCode { get; } = errorCode;
 }
 
@@ -38,11 +44,14 @@ public sealed class PaddleOcrUnavailableException(string errorCode, string messa
 /// held until the probe is disposed.
 ///
 /// The accurate tier reads through <c>vision</c>, the PaddleOCR-VL model in the model worker. When
-/// that is not possible (no vision reader here, no usable GPU, the worker failed) it reads with the
-/// PP-OCRv6 recognizer from then on and reports the reason once through <c>visionFallback</c>.
-/// While <c>visionReady</c> says the worker is still loading and warming up its models, which takes
-/// tens of seconds, each crop is read with the CPU recognizer instead of waiting: a recognition the
-/// engine waits that long for backs up its event queue.
+/// that is not possible here at all (no vision reader, no usable GPU) it reads with the PP-OCRv6
+/// recognizer from then on and reports the reason once through <c>visionFallback</c>. A worker
+/// session that failed is not asked again; the next one, named by <c>visionSession</c>, is, and the
+/// failure is reported once per session. A block the worker answered without text has its image
+/// read with the CPU recognizer, reported once, and the vision model stays in use.
+/// While <c>visionSession</c> names no session the worker is still starting, loading and warming up
+/// its models, which takes tens of seconds, and each crop is read with the CPU recognizer instead
+/// of waiting: a recognition the engine waits that long for backs up its event queue.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
@@ -55,8 +64,11 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
     private readonly VisionBlockReader? _vision;
     private readonly Action<string>? _visionFallback;
     private readonly Dictionary<RegionId, LastReading> _lastReadings = [];
-    private readonly Func<bool>? _visionReady;
+    private readonly Func<Guid?>? _visionSession;
+    private readonly object _failedSessionLock = new();
+    private Guid? _failedSession;
     private int _loadingReported;
+    private int _blockFailureReported;
     private readonly Dictionary<string, LoadedEngine> _engines = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _gate = new(1, 1);
     private int _visionUnavailable;
@@ -68,14 +80,14 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
         Func<PaddleOcrModelSet, IDisposable>? acquireModelLease = null,
         VisionBlockReader? vision = null,
         Action<string>? visionFallback = null,
-        Func<bool>? visionReady = null)
+        Func<Guid?>? visionSession = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         _tier = tier ?? throw new ArgumentNullException(nameof(tier));
         _acquireModelLease = acquireModelLease;
         _vision = vision;
         _visionFallback = visionFallback;
-        _visionReady = visionReady;
+        _visionSession = visionSession;
     }
 
     public void Dispose()
@@ -118,20 +130,29 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
         PaddleOcrEngine engine = await ResolveEngineAsync(request.LanguageTag, tier, cancellationToken)
             .ConfigureAwait(false);
         VisionBlockReader? vision = null;
+        Guid session = Guid.Empty;
         if (tier == PaddleOcrTier.Accurate && Volatile.Read(ref _visionUnavailable) == 0)
         {
             vision = _vision;
+            Guid? running = _visionSession?.Invoke();
+            session = running ?? Guid.Empty;
             if (vision is null)
             {
                 FallBackToRecognizer(PaddleOcrUnavailableException.VisionNotHostedCode);
             }
-            else if (_visionReady?.Invoke() == false)
+            else if (_visionSession is not null && running is null)
             {
                 vision = null;
                 if (Interlocked.Exchange(ref _loadingReported, 1) == 0)
                     _visionFallback?.Invoke(PaddleOcrUnavailableException.VisionLoadingCode);
             }
+            else
+            {
+                lock (_failedSessionLock)
+                    if (_failedSession == session) vision = null;
+            }
         }
+        bool blockFailed = false;
 
         long start = Stopwatch.GetTimestamp();
         // The text gate confirms a new text with a second observation of the same unchanged image.
@@ -162,7 +183,17 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
                 catch (PaddleOcrUnavailableException exception) when (vision is not null &&
                     exception.ErrorCode == PaddleOcrUnavailableException.RuntimeUnavailableCode)
                 {
-                    FallBackToRecognizer(PaddleOcrUnavailableException.VisionWorkerFailedCode);
+                    SkipFailedSession(session);
+                    vision = null;
+                    return await engine.ReadAsync(request.EncodedCrop, null, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (PaddleOcrUnavailableException exception) when (vision is not null &&
+                    exception.ErrorCode == PaddleOcrUnavailableException.VisionBlockFailedCode)
+                {
+                    if (Interlocked.Exchange(ref _blockFailureReported, 1) == 0)
+                        _visionFallback?.Invoke(PaddleOcrUnavailableException.VisionBlockFailedCode);
+                    blockFailed = true;
                     vision = null;
                     return await engine.ReadAsync(request.EncodedCrop, null, cancellationToken)
                         .ConfigureAwait(false);
@@ -175,9 +206,11 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
         }
         if (vision is not null && !reading.ReadWithVision)
             FallBackToRecognizer(PaddleOcrUnavailableException.VisionNoGpuCode);
+        // A block the vision model answered without text would get the same answer again: the CPU
+        // reading of that image stands for the vision reading until the image changes.
         lock (_lastReadings)
             _lastReadings[request.RegionId] = new LastReading(
-                crop, request.LanguageTag!, tier, vision is not null && reading.ReadWithVision, reading);
+                crop, request.LanguageTag!, tier, blockFailed || vision is not null && reading.ReadWithVision, reading);
         TimeSpan latency = Stopwatch.GetElapsedTime(start);
 
         return new OcrProbeResult(
@@ -200,6 +233,21 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
     {
         public bool Matches(byte[] crop, string languageTag, PaddleOcrTier tier, bool vision) =>
             Crop.AsSpan().SequenceEqual(crop) && LanguageTag == languageTag && Tier == tier && Vision == vision;
+    }
+
+    /// <summary>
+    /// Reads with the CPU recognizer while <paramref name="session"/> is the running worker session,
+    /// and reports the failure once for it. The session manager retires a broken session and the
+    /// next one has another identity, so the vision model is used again as soon as it runs.
+    /// </summary>
+    private void SkipFailedSession(Guid session)
+    {
+        lock (_failedSessionLock)
+        {
+            if (_failedSession == session) return;
+            _failedSession = session;
+        }
+        _visionFallback?.Invoke(PaddleOcrUnavailableException.VisionWorkerFailedCode);
     }
 
     /// <summary>Switches the accurate tier to the CPU recognizer for good and reports why, once.</summary>
