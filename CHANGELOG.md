@@ -9,11 +9,23 @@ Each release section below is also the release note on GitHub.
 
 **Fixes**
 - Installed with the installer (in Program Files), local translation never started: the local model process could not be launched there and every line failed. It now starts. When the local model process cannot start, the running page says that local translation failed, instead of claiming that no usable graphics card was found; Activity names the cause.
+- Local text recognition no longer shows formula markup: raised, lowered or underlined text (footnote marks, underlined titles) that PaddleOCR-VL wrote as `\(^{[a]}\)` or `\(\underline{\text{…}}\)` is now plain text.
+- Text below the 64th line of an area was never translated, with nothing logged. Every line is translated now; only beyond the 256 lines an area's overlay carries are lines left out, and Activity says so once.
+- The wrapped lines of a paragraph are translated together as one passage and laid out over the paragraph, instead of line by line with the meaning broken at each line end. Short standalone lines (menu items, headings, buttons) stay separate.
+- Translations are sized from the text they replace and no longer spill past it: a size measured from a button frame or an icon is replaced by the size of the lines around it, a single word is not drawn wider than its original, and a word in another colour (a link) is removed with the rest of its line.
+- Text read by the CPU while the graphics-card model was still loading is read again once that model is ready, also when the screen does not change.
+- A block of text that has not changed is no longer read again when something else on the screen changes, so its translation stays as it was.
 
 ### 简体中文
 
 **修复**
 - 用安装程序安装（位于 Program Files）时，本地翻译从未启动：本地模型进程在那里无法启动，每一行都翻译失败。现在可以正常启动。本地模型进程无法启动时，运行页面会说明本地翻译失败，而不再声称没有找到可用的显卡；原因记录在“活动”中。
+- 本地文字识别不再显示公式标记：PaddleOCR-VL 把上标、下标或带下划线的文字（脚注标记、带下划线的标题）写成 `\(^{[a]}\)`、`\(\underline{\text{…}}\)`，现在会转为普通文字。
+- 一个区域第 64 行以下的文字从未被翻译，也没有任何记录。现在每一行都会翻译；只有超出区域覆盖层可容纳的 256 行时才会略去，并在“活动”中记录一次。
+- 同一段落中折行的各行会作为一段整体翻译，并排布在整段的位置上，而不再逐行翻译、在每个行尾把意思截断。独立的短行（菜单项、标题、按钮）仍分开翻译。
+- 译文按所替换文字的大小排布，不再超出原文范围：从按钮边框或图标测出的字号会改用周围各行的字号，单个词不会画得比原文更宽，颜色不同的词（链接）会和所在行的其余文字一起被擦除。
+- 显卡上的识别模型还在加载时由 CPU 读取的文字，会在该模型就绪后重新读取一次，即使画面没有变化。
+- 画面其他地方变化时，没有变化的文字块不再被重新读取，它的译文保持不变。
 
 ## 0.3.5
 

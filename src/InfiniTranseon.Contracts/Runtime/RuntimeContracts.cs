@@ -223,6 +223,9 @@ public sealed record TextLine(string Text, NormalizedRect Bounds, double Confide
 {
     public int OrientationDegrees { get; init; }
     public bool IsVertical { get; init; }
+
+    /// <summary>How many captured lines of text the box holds; more than one for a joined paragraph.</summary>
+    public int LineCount { get; init; } = 1;
 }
 
 public sealed record TextGeneration(
@@ -237,6 +240,9 @@ public sealed record TextGeneration(
     long FrameSequence)
 {
     public bool TranslateLinesIndependently { get; init; }
+
+    /// <summary>OCR lines left out because the region's overlay carries no more lines.</summary>
+    public int DroppedLineCount { get; init; }
 }
 
 public enum TranslationStage

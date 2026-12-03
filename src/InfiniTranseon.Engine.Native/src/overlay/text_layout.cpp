@@ -125,22 +125,16 @@ std::vector<line_layout> layout_slot_lines(
             line.bounds.width * scale_x,
             line.bounds.height * scale_y};
         const bool single = line.source_line_count == 1U;
-        float available_width = (std::max)(1.0F,
+        const float available_width = (std::max)(1.0F,
             bounds.width - (line.source_line_count == 1U ? 0.0F : 2.0F * padding));
         const float available_height = (std::max)(1.0F, bounds.height);
         // Restored text takes the place of the captured glyphs: at the font size, weight and face
         // measured from them, or else at the captured line height (an OCR line box holds about
-        // 0.85 em of ink). It shrinks only to fit; a measured single line only to fit its width,
-        // since the box height varies with descenders while the measured size does not.
+        // 0.85 em of ink). It shrinks only to fit the text it replaces, never drawing over its
+        // neighbours; a measured single line only to fit its width, since the box height varies
+        // with descenders while the measured size does not.
         const glyph_metrics& glyphs = line.source_glyphs;
         const bool measured = value.style.background == background_mode::restore && glyphs.em > 0.0F;
-        // A measured single line keeps its size when the translation is wider than the captured
-        // text (a short name on a plate): it may grow about the box centre within the region.
-        if (measured && single) {
-            const float centre = bounds.x + bounds.width * .5F;
-            available_width = (std::max)(available_width,
-                2.0F * (std::min)(centre - display.x, display.x + display.width - centre));
-        }
         const float preferred = measured ? glyphs.em * scale_y
             : value.style.background == background_mode::restore
             ? bounds.height / static_cast<float>((std::max)(1U, line.source_line_count)) / 0.85F

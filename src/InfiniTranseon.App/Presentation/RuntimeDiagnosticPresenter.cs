@@ -56,6 +56,7 @@ public static class RuntimeDiagnosticPresenter
             "pipeline.regionInvalid" or "pipeline.regionNotRegistered" =>
                 "RuntimeDiagnosticRegionBinding",
             "pipeline.ocrPostProcessingFailed" => "RuntimeDiagnosticOcrPostProcessingFailed",
+            "pipeline.ocr.linesOverOverlayLimit" => "RuntimeDiagnosticOcrLinesOverOverlayLimit",
             "pipeline.channelsInvalid" => "RuntimeDiagnosticChannelsInvalid",
             "pipeline.overlayClearFailed" or "pipeline.overlayUpdateFailed" =>
                 "RuntimeDiagnosticOverlayFailed",
@@ -95,6 +96,7 @@ public static class RuntimeDiagnosticPresenter
         "RuntimeDiagnosticStaleSource",
         "RuntimeDiagnosticRegionBinding",
         "RuntimeDiagnosticOcrPostProcessingFailed",
+        "RuntimeDiagnosticOcrLinesOverOverlayLimit",
         "RuntimeDiagnosticChannelsInvalid",
         "RuntimeDiagnosticOverlayFailed",
         "RuntimeDiagnosticTranslationFailed",

@@ -5,6 +5,7 @@
     { "id": "lineGap", "value": 0.8, "unit": "line heights", "range": "0-3", "description": "Largest gap between two lines of one block, as a share of the smaller line's height (for vertical columns, its width)." },
     { "id": "lineSizeRatio", "value": 1.5, "unit": "ratio", "range": "1-4", "description": "Largest ratio between the heights (vertical: widths) of two lines of one block; a larger name plate or title starts its own block." },
     { "id": "padding", "value": 0.25, "unit": "line heights", "range": "0-1", "description": "Margin added around a block before it is cropped, as a share of its smallest line height, so glyph edges the detector trimmed are not cut off." },
-    { "id": "maximumOutputCharacters", "value": 2048, "unit": "characters", "range": "1-32768", "description": "Most characters the vision model may return for one block." }
+    { "id": "maximumOutputCharacters", "value": 2048, "unit": "characters", "range": "1-32768", "description": "Most characters the vision model may return for one block." },
+    { "id": "readCacheEntries", "value": 1024, "unit": "blocks", "range": "0-100000", "description": "Block images whose last vision reading is kept and reused while the same pixels come back, least recently used out; 0 keeps none. One reading is a few hundred bytes." }
   ]
 }

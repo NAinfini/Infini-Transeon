@@ -166,7 +166,7 @@ public sealed class OcrTextGenerationGate
                 .Select(line => new TextLine(
                     line.NormalizedText,
                     MapToTarget(line.Bounds, region.Bounds),
-                    line.Confidence) { IsVertical = line.IsVertical })
+                    line.Confidence) { IsVertical = line.IsVertical, LineCount = line.LineCount })
                 .ToArray();
             NormalizedRect bounds = Union(mappedLines.Select(line => line.Bounds));
             state.EmittedText = processed.NormalizedText;
@@ -181,7 +181,10 @@ public sealed class OcrTextGenerationGate
                 mappedLines,
                 observedAtUtc,
                 capturedAtQpc,
-                frameSequence);
+                frameSequence)
+            {
+                DroppedLineCount = processed.DroppedLineCount,
+            };
             return true;
         }
     }

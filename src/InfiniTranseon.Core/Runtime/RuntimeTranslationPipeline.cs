@@ -261,6 +261,7 @@ public sealed class RuntimeTranslationPipeline :
     private readonly Dictionary<ExecutionKey, OcrResultSnapshot> _visibleOcr = [];
     private readonly Dictionary<ExecutionKey, IncrementalTranslationRegion> _incremental = [];
     private readonly HashSet<Guid> _pausedTargets = [];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _droppedLinesReported = new();
     private readonly ConcurrentQueue<Exception> _observerFailures = new();
     private readonly RuntimeTranslationContextLedger _contextLedger = new();
     private readonly RecentTranslationBuffer _recent = new();
@@ -634,6 +635,14 @@ public sealed class RuntimeTranslationPipeline :
                 cancellationToken).ConfigureAwait(false);
             return;
         }
+
+        // A region holding more lines than its overlay carries translates the first ones in reading
+        // order; that it left the rest is reported once per region.
+        if (generation.DroppedLineCount > 0 && _droppedLinesReported.TryAdd(region.RegionId, 0))
+            await ReportAsync("pipeline.ocr.linesOverOverlayLimit", source, new InvalidOperationException(
+                $"{generation.DroppedLineCount} OCR lines past the overlay's " +
+                $"{RuntimeOverlayDesiredStatePayloadCodec.MaxLinesPerSlot} lines per region are not translated."),
+                cancellationToken).ConfigureAwait(false);
 
         _contextLedger.ObserveRole(
             target.Profile.ProfileId,

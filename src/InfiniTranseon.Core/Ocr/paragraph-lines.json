@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "description": "When consecutive OCR lines are the wrapped lines of one paragraph and are translated as one passage laid out over the paragraph's area. A line continues the paragraph above it when it is of a similar height, close below it and aligned with it (left edges or centres), the line above is long enough to have wrapped, does not end a sentence and is full (the first word of the line would not have fitted after it within the paragraph's width, unless it ends in a comma), and the line does not start with a digit or a list marker (> › » • · ▪ ‣ ◦ ▶ ▸ ・ - * – —). Lines are matched top to bottom; a joined paragraph keeps the reading position of its earliest line. A line that starts with a capital letter continues only a paragraph of two lines or more whose last line is full in that sense. Short standalone lines (menu items, headings, buttons, list entries) stay separate.",
+  "values": [
+    { "id": "lineGap", "value": 0.8, "unit": "line heights", "range": "0-3", "description": "Largest gap between two lines of one paragraph, as a share of the smaller line's height." },
+    { "id": "lineSizeRatio", "value": 1.3, "unit": "ratio", "range": "1-4", "description": "Largest ratio between the heights of two lines of one paragraph; a heading or a name plate of another size starts its own text." },
+    { "id": "alignment", "value": 1.5, "unit": "characters", "range": "0-10", "description": "Largest difference between the left edges (or the centres) of two lines of one paragraph, in average character widths of the line above." },
+    { "id": "minimumLineWidth", "value": 16, "unit": "narrow characters", "range": "1-200", "description": "Shortest line above that can have wrapped, in characters; a CJK character counts as two. Shorter lines are labels and stay separate." }
+  ]
+}

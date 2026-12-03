@@ -15,7 +15,7 @@ public sealed class PostProcessingTests
             Line("Defense:100", 0.2),
             Line("Health:200", 0.3),
         ];
-        var policy = new LineBreakPolicy(LineBreakMode.KeyValueRows, maximumLines: 10);
+        var policy = new LineBreakPolicy(LineBreakMode.KeyValueRows);
 
         ProcessedOcrText result = new LineLayoutProcessor().Process(lines, policy);
 
@@ -31,11 +31,43 @@ public sealed class PostProcessingTests
             Line("勇者は言った、", 0.1),
             Line("Attackを上げよう。", 0.2),
         ];
-        var policy = new LineBreakPolicy(LineBreakMode.JoinParagraph, maximumLines: 10);
+        var policy = new LineBreakPolicy(LineBreakMode.JoinParagraph);
 
         ProcessedOcrText result = new LineLayoutProcessor().Process(lines, policy);
 
         Assert.Equal("勇者は言った、Attackを上げよう。", result.NormalizedText);
+    }
+
+    [Fact]
+    public void WrappedLinesOfAParagraphJoinWhileStandaloneLinesStaySeparate()
+    {
+        static TextLine At(string text, double x, double y, double width) =>
+            new(text, new NormalizedRect(x, y, width, 0.04), 0.99);
+        TextLine[] lines =
+        [
+            At("Contents", 0.05, 0.05, 0.1),
+            At("Let's try some simple Python commands. Start the interpreter and (It shouldn't", 0.3, 0.05, 0.6),
+            At("Origins", 0.05, 0.1, 0.08),
+            At("take long.) The interpreter acts as a simple calculator: you can type in", 0.3, 0.1, 0.6),
+            At("Python expressions and it will write the value.", 0.3, 0.15, 0.5),
+            At("Numbers", 0.3, 0.2, 0.1),
+        ];
+
+        ProcessedOcrText result = new LineLayoutProcessor().Process(
+            lines, new LineBreakPolicy(LineBreakMode.PreserveLines));
+
+        Assert.Equal(
+            ["Contents",
+             "Let's try some simple Python commands. Start the interpreter and (It shouldn't take long.) " +
+                "The interpreter acts as a simple calculator: you can type in Python expressions and it will write the value.",
+             "Origins", "Numbers"],
+            result.Lines.Select(line => line.NormalizedText));
+        ProcessedOcrLine paragraph = result.Lines[1];
+        Assert.Equal(3, paragraph.LineCount);
+        Assert.Equal(
+            [0.3, 0.05, 0.6, 0.14],
+            new[] { paragraph.Bounds.X, paragraph.Bounds.Y, paragraph.Bounds.Width, paragraph.Bounds.Height }
+                .Select(value => Math.Round(value, 6)));
     }
 
     [Fact]
@@ -50,7 +82,7 @@ public sealed class PostProcessingTests
 
         ProcessedOcrText result = new LineLayoutProcessor().Process(
             lines,
-            new LineBreakPolicy(LineBreakMode.PreserveLines, maximumLines: 10));
+            new LineBreakPolicy(LineBreakMode.PreserveLines));
 
         Assert.Equal("Menu", result.NormalizedText);
         Assert.Single(result.Lines);
@@ -61,7 +93,7 @@ public sealed class PostProcessingTests
     {
         ProcessedOcrText result = new LineLayoutProcessor().Process(
             [Line("Alice: Wait—now!", 0.1)],
-            new LineBreakPolicy(LineBreakMode.PreserveLines, maximumLines: 10));
+            new LineBreakPolicy(LineBreakMode.PreserveLines));
 
         Assert.Equal("Alice", result.Speaker);
         Assert.Equal("Wait—now!", result.NormalizedText);
@@ -94,7 +126,7 @@ public sealed class PostProcessingTests
     {
         ProcessedOcrText result = new LineLayoutProcessor().Process(
             [Line("private dialogue", 0.1)],
-            new LineBreakPolicy(LineBreakMode.PreserveLines, maximumLines: 10));
+            new LineBreakPolicy(LineBreakMode.PreserveLines));
 
         Assert.Equal("private dialogue", result.OriginalText.Value);
         Assert.DoesNotContain("private", result.OriginalText.ToString(), StringComparison.Ordinal);

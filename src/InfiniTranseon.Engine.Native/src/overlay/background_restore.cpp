@@ -11,6 +11,19 @@
 namespace infini::overlay {
 namespace {
 
+// Mean neighbour difference (0-255) of a box's surroundings below which they count as plain: a page,
+// a flat dialogue box or a lightly grained panel. The restore trusts its inpainting only below 22,
+// and its confidence starts to fall at 8.
+constexpr float kPlainSurroundingsTexture = 10.0F;
+
+// How far a line's measured em over its line height may stray from the region's median before the
+// measurement is taken to have caught something other than the glyphs (a button frame, an icon, a
+// line in two colours) and the median's em is used instead. The ratio is the same for every line one
+// OCR engine boxed, whatever the font size. In the 0.3.5 test of three web pages only 58 of 155
+// measured lines lay within 15 % of their region's median; the others (button frames, icons, lines in
+// two colours among them) were drawn at up to twice or half the size of their text.
+constexpr float kEmRatioTolerance = 0.15F;
+
 struct rgb final {
     float r{};
     float g{};
@@ -512,6 +525,15 @@ restore_result restore_text_background(
                     static_cast<std::uint32_t>((std::max)(1L, std::lround(bounds.height / line_height))));
             }
 
+            // On plain surroundings whatever stands out in the zone is text: a link or a marked word
+            // drawn in another colour than the line's sampled one is removed with the rest, instead
+            // of staying on screen beside the translation. Over a busy scene only the text colour
+            // counts, since scenery contrasts as much as the glyphs do.
+            if (glyph && texture < kPlainSurroundingsTexture)
+                for (std::size_t index{}; index < count; ++index)
+                    if (in_zone[index] != 0U && distance(source[index], surroundings[index]) > core_threshold)
+                        mask[index] = 1U;
+
             const int dilation = std::clamp(static_cast<int>(std::lround(line_height / 24.0F)), 1, 3);
             std::vector<std::uint8_t> next;
             for (int step{}; step < dilation; ++step) {
@@ -744,6 +766,24 @@ std::vector<restored_box> restore_region_background(
             item.em /= scale_y;
             item.middle = crop.y + item.middle / scale_y;
             glyphs.push_back(item);
+        }
+        // A measured em is checked against its box: a line whose em over its line height strays
+        // too far from the region's median ratio takes the median's em for its line height.
+        {
+            std::vector<float> ratios;
+            for (std::size_t index{}; index < unique.size(); ++index)
+                if (glyphs[index].em > 0.0F) ratios.push_back(glyphs[index].em / boxes[index].line_height * scale_y);
+            if (ratios.size() >= 3U) {
+                std::ranges::sort(ratios);
+                const float median = ratios[ratios.size() / 2U];
+                for (std::size_t index{}; index < unique.size(); ++index) {
+                    const float line_height = boxes[index].line_height / scale_y;
+                    const float ratio = glyphs[index].em / line_height;
+                    if (glyphs[index].em > 0.0F &&
+                        (ratio > median * (1.0F + kEmRatioTolerance) || ratio * (1.0F + kEmRatioTolerance) < median))
+                        glyphs[index].em = median * line_height;
+                }
+            }
         }
         // One captured block is drawn at one size and type: lines stacked within an em of each
         // other, overlapping horizontally and measuring within a fifth of each other share the

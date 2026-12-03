@@ -7,24 +7,17 @@ public sealed record LineBreakPolicy
 {
     public LineBreakPolicy(
         LineBreakMode mode,
-        int maximumLines,
         string? customSeparator = null,
         LineAlignment alignment = LineAlignment.Auto)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(maximumLines, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(
-            maximumLines,
-            RuntimeCapabilities.VersionOne.MaxOcrBoxesPerResult);
         if (mode == LineBreakMode.CustomSeparator && customSeparator is null)
             throw new ArgumentNullException(nameof(customSeparator));
         Mode = mode;
-        MaximumLines = maximumLines;
         CustomSeparator = customSeparator;
         Alignment = alignment;
     }
 
     public LineBreakMode Mode { get; }
-    public int MaximumLines { get; }
     public string? CustomSeparator { get; }
     public LineAlignment Alignment { get; }
 
@@ -33,18 +26,20 @@ public sealed record LineBreakPolicy
         ArgumentNullException.ThrowIfNull(region);
         return new LineBreakPolicy(
             region.LineBreakMode,
-            region.MaximumLines,
             region.CustomLineSeparator,
             region.LineAlignment);
     }
 }
 
+/// <param name="LineCount">How many captured lines the box holds: more than one for a paragraph
+/// whose wrapped lines were joined into one passage.</param>
 public sealed record ProcessedOcrLine(
     string OriginalText,
     string NormalizedText,
     NormalizedRect Bounds,
     double Confidence,
-    bool IsVertical = false);
+    bool IsVertical = false,
+    int LineCount = 1);
 
 public sealed record ProcessedOcrText(
     SensitiveSourceText OriginalText,
@@ -52,7 +47,24 @@ public sealed record ProcessedOcrText(
     IReadOnlyList<ProcessedOcrLine> Lines,
     IReadOnlyList<string> TranslationSegments,
     string? Speaker,
-    TextDiagnosticSummary Diagnostic);
+    TextDiagnosticSummary Diagnostic)
+{
+    /// <summary>Lines past the overlay's per-region limit, in reading order, left out.</summary>
+    public int DroppedLineCount { get; init; }
+}
+
+/// <summary>The paragraph grouping values in <c>paragraph-lines.json</c>; see that file for units and meaning.</summary>
+internal sealed record ParagraphTuning(double LineGap, double LineSizeRatio, double Alignment, int MinimumLineWidth)
+{
+    internal static ParagraphTuning Default { get; } = Load();
+
+    private static ParagraphTuning Load()
+    {
+        Dictionary<string, double> values = OcrTuningData.Read("InfiniTranseon.Core.Ocr.paragraph-lines.json");
+        return new ParagraphTuning(
+            values["lineGap"], values["lineSizeRatio"], values["alignment"], (int)values["minimumLineWidth"]);
+    }
+}
 
 public sealed class LineLayoutProcessor
 {
@@ -62,7 +74,7 @@ public sealed class LineLayoutProcessor
         ArgumentNullException.ThrowIfNull(policy);
         string exactSource = string.Join('\n', sourceLines.Select(line => line.Text));
         var sensitive = new SensitiveSourceText(exactSource);
-        List<TextLine> ordered = OrderLines(sourceLines).Take(policy.MaximumLines).ToList();
+        IReadOnlyList<TextLine> ordered = OrderLines(sourceLines);
         var processed = new List<ProcessedOcrLine>(ordered.Count);
         foreach (TextLine line in ordered)
         {
@@ -76,6 +88,12 @@ public sealed class LineLayoutProcessor
             }
             processed.Add(new ProcessedOcrLine(line.Text, normalized, line.Bounds, line.Confidence, line.IsVertical));
         }
+        if (policy.Mode != LineBreakMode.KeyValueRows)
+            processed = JoinParagraphLines(processed, ParagraphTuning.Default);
+        // Every line becomes one entry of the region's overlay slot, which carries at most this many.
+        int dropped = Math.Max(0, processed.Count - RuntimeOverlayDesiredStatePayloadCodec.MaxLinesPerSlot);
+        if (dropped > 0)
+            processed.RemoveRange(RuntimeOverlayDesiredStatePayloadCodec.MaxLinesPerSlot, dropped);
 
         string? speaker = null;
         if (policy.Mode != LineBreakMode.KeyValueRows && processed.Count > 0 &&
@@ -103,7 +121,89 @@ public sealed class LineLayoutProcessor
             processed.AsReadOnly(),
             segments,
             speaker,
-            new TextDiagnosticSummary(sensitive.Length, sensitive.Sha256));
+            new TextDiagnosticSummary(sensitive.Length, sensitive.Sha256))
+        {
+            DroppedLineCount = dropped,
+        };
+    }
+
+    /// <summary>
+    /// Joins the wrapped lines of each paragraph into one line over the paragraph's area, so the
+    /// paragraph is translated as one passage: translated line by line, a sentence cut at a line end
+    /// became two wrong fragments. A line joins the paragraph whose last line it continues (see
+    /// <c>paragraph-lines.json</c>); the paragraph keeps the reading position of its earliest line.
+    /// Vertical blocks arrive already joined by the reader.
+    /// </summary>
+    private static List<ProcessedOcrLine> JoinParagraphLines(List<ProcessedOcrLine> lines, ParagraphTuning tuning)
+    {
+        // Lines are taken top to bottom: the reading order puts a line level with a taller label
+        // beside it (a table's header cell) into that label's row, ahead of the line above it.
+        var paragraphs = new List<List<ProcessedOcrLine>>();
+        foreach (ProcessedOcrLine line in lines.OrderBy(line => line.Bounds.Y))
+        {
+            List<ProcessedOcrLine>? paragraph = paragraphs.LastOrDefault(candidate => Continues(candidate, line, tuning));
+            if (paragraph is null)
+                paragraphs.Add([line]);
+            else
+                paragraph.Add(line);
+        }
+        return paragraphs.OrderBy(paragraph => paragraph.Min(lines.IndexOf)).Select(paragraph => paragraph.Count == 1 ? paragraph[0] : new ProcessedOcrLine(
+            string.Join('\n', paragraph.Select(line => line.OriginalText)),
+            paragraph.Skip(1).Aggregate(paragraph[0].NormalizedText, (joined, line) =>
+                joined + (NeedsSpace(joined, line.NormalizedText) ? " " : string.Empty) + line.NormalizedText),
+            Union(paragraph.Select(line => line.Bounds)),
+            paragraph.Average(line => line.Confidence),
+            LineCount: paragraph.Count)).ToList();
+    }
+
+    private static bool Continues(List<ProcessedOcrLine> paragraph, ProcessedOcrLine below, ParagraphTuning tuning)
+    {
+        ProcessedOcrLine above = paragraph[^1];
+        // A line that starts with a digit or a list marker starts an item of its own (a numbered
+        // heading, a bulleted entry, a menu entry behind a chevron).
+        if (above.IsVertical || below.IsVertical || below.NormalizedText.Length == 0 ||
+            char.IsDigit(below.NormalizedText[0]) || IsListMarker(below.NormalizedText[0]) ||
+            EndsSentence(above.NormalizedText))
+            return false;
+        NormalizedRect a = above.Bounds, b = below.Bounds;
+        double smaller = Math.Min(a.Height, b.Height);
+        double gap = b.Y - (a.Y + a.Height);
+        if (Math.Max(a.Height, b.Height) > smaller * tuning.LineSizeRatio ||
+            gap < -smaller / 2 || gap > smaller * tuning.LineGap)
+            return false;
+        int width = DisplayWidth(above.NormalizedText);
+        if (width < tuning.MinimumLineWidth) return false;
+        double character = a.Width / width;
+        double tolerance = tuning.Alignment * character;
+        if (Math.Abs(a.X - b.X) > tolerance && Math.Abs(a.X + a.Width / 2 - (b.X + b.Width / 2)) > tolerance)
+            return false;
+        // The line above wrapped: the first word of the line below would not have fitted after it
+        // within the paragraph's width.
+        string next = below.NormalizedText;
+        int word = next[0] >= 0x2E80 ? 2 : DisplayWidth(next[..(next.IndexOf(' ') is var space and >= 0 ? space : next.Length)]);
+        double paragraphWidth = paragraph.Max(line => line.Bounds.Width);
+        bool wrapped = a.Width + (word + 1) * character >= paragraphWidth - tolerance;
+        // A line that starts with a capital starts an item of its own (a list entry, a menu label)
+        // unless the paragraph above already has two lines, so its width is known, and its last
+        // line wrapped: then the capital is a name that happened to start the next line.
+        if (char.IsUpper(next[0]))
+            return paragraph.Count >= 2 && wrapped;
+        // A line above that ends in a comma goes on whatever its length.
+        return above.NormalizedText.TrimEnd()[^1] is ',' or '\u3001' or '\uFF0C' or ';' or '\uFF1B' ||
+            wrapped && a.Width + (word + 1) * character >= b.Width - tolerance;
+    }
+
+    private static bool IsListMarker(char character) =>
+        character is '>' or '\u203A' or '\u00BB' or '\u2022' or '\u00B7' or '\u25AA' or '\u2023' or '\u25E6' or
+            '\u25B6' or '\u25B8' or '\u30FB' or '-' or '*' or '\u2013' or '\u2014';
+
+    /// <summary>Width in narrow characters: a character from the CJK range on counts as two.</summary>
+    private static int DisplayWidth(string text) => text.Sum(character => character >= 0x2E80 ? 2 : 1);
+
+    private static bool EndsSentence(string text)
+    {
+        string trimmed = text.TrimEnd().TrimEnd('"', '\'', '”', '’', ')', '）', '」', '』', '】', '》', '〉', ']');
+        return trimmed.Length > 0 && trimmed[^1] is '.' or '!' or '?' or '…' or ':' or '。' or '！' or '？' or '．' or '｡' or '：';
     }
 
     private static IReadOnlyList<TextLine> OrderLines(IReadOnlyList<TextLine> lines)
@@ -156,7 +256,7 @@ public sealed class LineLayoutProcessor
     /// </summary>
     internal static bool NeedsSpace(string left, string right) =>
         left.Length > 0 && right.Length > 0 &&
-        left[^1] < 0x2E80 && right[0] < 0x2E80 &&
+        left[^1] < 0x2E80 && right[0] < 0x2E80 && left[^1] != '-' &&
         !char.IsWhiteSpace(left[^1]) && !char.IsWhiteSpace(right[0]);
 
     private static bool TrySeparateSpeaker(string text, out string speaker, out string dialogue)
@@ -178,6 +278,14 @@ public sealed class LineLayoutProcessor
         speaker = candidate;
         dialogue = text[(colon + 1)..].TrimStart();
         return dialogue.Any(char.IsLetter);
+    }
+
+    private static NormalizedRect Union(IEnumerable<NormalizedRect> values)
+    {
+        NormalizedRect[] rectangles = values.ToArray();
+        double left = rectangles.Min(item => item.X), top = rectangles.Min(item => item.Y);
+        return new NormalizedRect(left, top,
+            rectangles.Max(item => item.X + item.Width) - left, rectangles.Max(item => item.Y + item.Height) - top);
     }
 
     private static double IntersectionOverUnion(NormalizedRect left, NormalizedRect right)

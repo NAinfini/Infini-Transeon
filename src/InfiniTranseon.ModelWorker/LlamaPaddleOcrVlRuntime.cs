@@ -58,7 +58,7 @@ public sealed class LlamaPaddleOcrVlRuntime : IDisposable
                 -1 => "local.invalidResponse",
                 _ => "local.recognitionFailed",
             });
-        string lines = string.Join('\n', text.Split(['\r', '\n'],
+        string lines = string.Join('\n', VisionMarkup.ToPlainText(text).Split(['\r', '\n'],
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         return lines.Length <= maximumOutputCharacters
             ? new(true, lines, null)
@@ -69,4 +69,61 @@ public sealed class LlamaPaddleOcrVlRuntime : IDisposable
 
     private static bool IsProjector(string path) =>
         Path.GetFileName(path).Contains(ProjectorMarker, StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>
+/// PaddleOCR-VL's OCR task writes text it sees raised, lowered or underlined as inline LaTeX, even
+/// on screens with no mathematics: a footnote mark comes back as <c>\(^{[a]}\)</c>, an underlined
+/// title as <c>\(\underline{\text{Video game}}\)</c>, a <c>&gt;&gt;&gt;</c> prompt as <c>\(\gg\gg\)</c>.
+/// "OCR:" is already the model card's plain OCR prompt, so the markup is turned into the text it
+/// stands for here: inside <c>\( \)</c> and <c>\[ \]</c>, a command that names a symbol becomes that
+/// symbol, every other command is dropped and its arguments kept, and braces, sub- and superscript
+/// marks go. Text outside the delimiters is not touched.
+/// </summary>
+internal static class VisionMarkup
+{
+    private static readonly System.Text.RegularExpressions.Regex Span = new(
+        @"\\\((.*?)\\\)|\\\[(.*?)\\\]", System.Text.RegularExpressions.RegexOptions.Singleline);
+    private static readonly System.Text.RegularExpressions.Regex Command = new(@"\\([A-Za-z]+) ?|\\(.)");
+
+    private static readonly Dictionary<string, string> Symbols = new(StringComparer.Ordinal)
+    {
+        ["gg"] = "≫", ["ll"] = "≪", ["times"] = "×", ["div"] = "÷", ["cdot"] = "·", ["pm"] = "±",
+        ["mp"] = "∓", ["leq"] = "≤", ["le"] = "≤", ["geq"] = "≥", ["ge"] = "≥", ["neq"] = "≠", ["ne"] = "≠",
+        ["approx"] = "≈", ["sim"] = "~", ["equiv"] = "≡", ["infty"] = "∞", ["to"] = "→", ["rightarrow"] = "→",
+        ["leftarrow"] = "←", ["Rightarrow"] = "⇒", ["Leftarrow"] = "⇐", ["leftrightarrow"] = "↔",
+        ["uparrow"] = "↑", ["downarrow"] = "↓", ["circ"] = "°", ["degree"] = "°", ["ldots"] = "…",
+        ["dots"] = "…", ["cdots"] = "⋯", ["prime"] = "′", ["bullet"] = "•", ["star"] = "⋆", ["ast"] = "*",
+        ["in"] = "∈", ["cup"] = "∪", ["cap"] = "∩", ["partial"] = "∂", ["nabla"] = "∇", ["sum"] = "∑",
+        ["prod"] = "∏", ["int"] = "∫", ["sqrt"] = "√", ["checkmark"] = "✓", ["square"] = "□",
+        ["triangle"] = "△", ["copyright"] = "©", ["S"] = "§", ["P"] = "¶", ["mid"] = "|", ["vert"] = "|",
+        ["lvert"] = "|", ["rvert"] = "|", ["langle"] = "⟨", ["rangle"] = "⟩", ["backslash"] = "\\",
+        ["quad"] = " ", ["qquad"] = " ", ["alpha"] = "α", ["beta"] = "β", ["gamma"] = "γ", ["delta"] = "δ",
+        ["epsilon"] = "ε", ["theta"] = "θ", ["lambda"] = "λ", ["mu"] = "μ", ["pi"] = "π", ["sigma"] = "σ",
+        ["tau"] = "τ", ["phi"] = "φ", ["omega"] = "ω", ["Delta"] = "Δ", ["Sigma"] = "Σ", ["Omega"] = "Ω",
+    };
+
+    public static string ToPlainText(string text) =>
+        text.Contains('\\') ? Span.Replace(text, match => Plain(match.Groups[match.Groups[1].Success ? 1 : 2].Value)) : text;
+
+    private static string Plain(string math)
+    {
+        // Escaped braces survive the brace removal below as private-use stand-ins.
+        string text = Command.Replace(math, match => match.Groups[1].Success
+            ? Symbols.GetValueOrDefault(match.Groups[1].Value, string.Empty)
+            : match.Groups[2].Value switch
+            {
+                "{" => "",
+                "}" => "",
+                "," or ";" or ":" or " " => " ",
+                "!" => string.Empty,
+                var other => other,
+            });
+        var plain = new System.Text.StringBuilder(text.Length);
+        foreach (char character in text)
+            if (character is not ('{' or '}' or '^' or '_'))
+                plain.Append(character is '~' ? ' ' : character);
+        return System.Text.RegularExpressions.Regex.Replace(plain.ToString(), " {2,}", " ").Trim()
+            .Replace('', '{').Replace('', '}');
+    }
 }

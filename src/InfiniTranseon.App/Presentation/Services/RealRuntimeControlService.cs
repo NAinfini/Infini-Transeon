@@ -94,6 +94,8 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
     private bool _isOverlayVisible = true;
     private volatile bool _localModelsOnCpu;
     private volatile string? _localModelsError;
+    // Set when local OCR read with the CPU recognizer while the vision model was still loading.
+    private int _readWhileVisionLoading;
 
     public RealRuntimeControlService(
         ProfileRepository profiles,
@@ -238,6 +240,35 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
                 : _localModelsOnCpu ? StatusEventSeverity.Warning : StatusEventSeverity.Information,
             arguments));
         TargetsChanged?.Invoke(this, EventArgs.Empty);
+        if (report.VisionFallbackCode == PaddleOcrUnavailableException.VisionLoadingCode)
+            Volatile.Write(ref _readWhileVisionLoading, 1);
+        else if (report.Ready is { RecognizerLoaded: true } && Interlocked.Exchange(ref _readWhileVisionLoading, 0) == 1)
+            _ = RereadWithVisionAsync();
+    }
+
+    /// <summary>
+    /// The screen read while the vision model loaded was read by the CPU recognizer, and a screen
+    /// that does not change is not read again: once the vision model is ready, every region is
+    /// read once more with it, as "Translate now" does.
+    /// </summary>
+    private async Task RereadWithVisionAsync()
+    {
+        try
+        {
+            await RequestManualOcrAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            // A rejected or failed manual pass is already recorded; one without an engine is not.
+            if (exception is InvalidOperationException { Message: "engine.runtime.notRunning" })
+                _statusLog?.Record(new StatusEvent(
+                    DateTimeOffset.UtcNow,
+                    "runtime.control",
+                    "runtime.ocr.visionReread.notRunning",
+                    "status.runtime.control.manualOcrFailed",
+                    StatusEventSeverity.Information,
+                    new Dictionary<string, StatusArgument>()));
+        }
     }
 
     private static string LogToken(string text)
@@ -360,6 +391,7 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
 
             _localModelsOnCpu = false;
             _localModelsError = null;
+            Volatile.Write(ref _readWhileVisionLoading, 0);
             IEngineRuntime engine = _engineFactory(
                 profile,
                 binding,

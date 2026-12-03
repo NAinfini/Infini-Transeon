@@ -176,12 +176,13 @@ internal sealed class IncrementalTranslationRegion(TextGeneration latest, bool r
                 if (!_lines.TryGetValue((channel.Id, line.Text), out Entry? entry)) continue;
                 OverlayPixelRect pixels = ProfileOverlaySnapshotFactory.ToPixels(
                     line.Bounds, target.TargetPixelWidth, target.TargetPixelHeight);
-                // A translation of vertical text is laid out horizontally over the columns it
-                // replaces, wrapped as a block: drawn as one line it shrank to the narrow width of
-                // the column box. The box counts as about as many lines as it is tall in widths.
+                // The translation of a joined paragraph, or of vertical text, is wrapped as a block
+                // over the area it replaces. Vertical text is laid out horizontally over its columns
+                // (drawn as one line it shrank to the narrow width of the column box): the box counts
+                // as about as many lines as it is tall in widths.
                 lines.Add(new OverlayTextLine(entry.Text, pixels, line.IsVertical
                     ? Math.Max(2, (int)Math.Round((double)pixels.Height / Math.Max(1, pixels.Width)))
-                    : 1));
+                    : line.LineCount));
                 stage = Math.Max(stage, entry.StageIndex);
             }
             return new OverlaySlotSnapshot(channel.DisplaySlot.SlotId, channel.DisplaySlot.Order,

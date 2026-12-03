@@ -41,6 +41,7 @@ public sealed class PaddleOcrEngine : IDisposable
 {
     private readonly PaddleTextDetector _detector;
     private readonly PaddleTextRecognizer _recognizer;
+    private readonly VisionReadCache _visionReads = new(VisionOcrTuning.Default.ReadCacheEntries);
 
     private PaddleOcrEngine(PaddleTextDetector detector, PaddleTextRecognizer recognizer)
     {
@@ -151,7 +152,7 @@ public sealed class PaddleOcrEngine : IDisposable
     /// line then had to be read again, which cost more than reading them one by one from the start.
     /// Null means no vision model is loaded.
     /// </summary>
-    private static async ValueTask<List<PaddleOcrLine>?> ReadBlockAsync(
+    private async ValueTask<List<PaddleOcrLine>?> ReadBlockAsync(
         RgbImage image,
         List<TextBox> block,
         VisionBlockReader vision,
@@ -196,7 +197,7 @@ public sealed class PaddleOcrEngine : IDisposable
     /// Crops the boxes' union with a margin and hands it to the vision reader, scaled down when it
     /// is larger than one worker request may carry.
     /// </summary>
-    private static ValueTask<string?> ReadRegionAsync(
+    private async ValueTask<string?> ReadRegionAsync(
         RgbImage image,
         IReadOnlyList<TextBox> boxes,
         VisionBlockReader vision,
@@ -219,7 +220,53 @@ public sealed class PaddleOcrEngine : IDisposable
                 Math.Max(1, (int)(crop.Height * scale)));
         }
 
-        return vision(crop.Width, crop.Height, crop.Pixels, tuning.MaximumOutputCharacters, cancellationToken);
+        // A block whose pixels were read before gives the same text: the reading is reused, so a
+        // change elsewhere on the screen neither reads the unchanged blocks again nor lets the
+        // model's reading of them differ from the last one.
+        string key = VisionReadCache.Key(crop);
+        if (_visionReads.Find(key) is { } known) return known;
+        string? text = await vision(crop.Width, crop.Height, crop.Pixels, tuning.MaximumOutputCharacters, cancellationToken)
+            .ConfigureAwait(false);
+        if (text is not null) _visionReads.Store(key, text);
+        return text;
+    }
+
+    /// <summary>The last readings of block images by the vision model, keyed by the image, least recently used out.</summary>
+    private sealed class VisionReadCache(int capacity)
+    {
+        private readonly Dictionary<string, (string Text, long Used)> _entries = new(StringComparer.Ordinal);
+        private long _clock;
+
+        public static string Key(RgbImage crop)
+        {
+            using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(
+                System.Security.Cryptography.HashAlgorithmName.SHA256);
+            hash.AppendData(BitConverter.GetBytes(crop.Width));
+            hash.AppendData(BitConverter.GetBytes(crop.Height));
+            hash.AppendData(crop.Pixels);
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }
+
+        public string? Find(string key)
+        {
+            lock (_entries)
+            {
+                if (!_entries.TryGetValue(key, out var entry)) return null;
+                _entries[key] = (entry.Text, ++_clock);
+                return entry.Text;
+            }
+        }
+
+        public void Store(string key, string text)
+        {
+            if (capacity == 0) return;
+            lock (_entries)
+            {
+                _entries[key] = (text, ++_clock);
+                if (_entries.Count > capacity)
+                    _entries.Remove(_entries.MinBy(item => item.Value.Used).Key);
+            }
+        }
     }
 
     private static string[] SplitLines(string text) =>

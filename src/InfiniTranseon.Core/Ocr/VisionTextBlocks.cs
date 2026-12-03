@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace InfiniTranseon.Core.Ocr;
 
 /// <summary>
@@ -18,7 +16,8 @@ internal sealed record VisionOcrTuning(
     double LineGap,
     double LineSizeRatio,
     double Padding,
-    int MaximumOutputCharacters)
+    int MaximumOutputCharacters,
+    int ReadCacheEntries)
 {
     private const string Resource = "InfiniTranseon.Core.Ocr.vision-ocr.json";
 
@@ -26,16 +25,13 @@ internal sealed record VisionOcrTuning(
 
     private static VisionOcrTuning Load()
     {
-        using Stream stream = typeof(VisionOcrTuning).Assembly.GetManifestResourceStream(Resource) ??
-            throw new InvalidDataException("The vision OCR tuning data is missing.");
-        using JsonDocument document = JsonDocument.Parse(stream);
-        Dictionary<string, double> values = document.RootElement.GetProperty("values").EnumerateArray()
-            .ToDictionary(value => value.GetProperty("id").GetString()!, value => value.GetProperty("value").GetDouble());
+        Dictionary<string, double> values = OcrTuningData.Read(Resource);
         return new VisionOcrTuning(
             values["lineGap"],
             values["lineSizeRatio"],
             values["padding"],
-            (int)values["maximumOutputCharacters"]);
+            (int)values["maximumOutputCharacters"],
+            (int)values["readCacheEntries"]);
     }
 }
 
