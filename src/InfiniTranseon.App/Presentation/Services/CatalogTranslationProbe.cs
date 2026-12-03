@@ -147,6 +147,9 @@ public sealed class CatalogTranslationProbe : ITranslationProbe
         IReadOnlyList<DeclarativeRestAdapterDefinition> customDefinitions,
         CancellationToken cancellationToken)
     {
+        // The model files are checked on the thread pool (the first check after a file changed
+        // reads it in full), and the worker below is started from there too.
+        await _localModels.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
         using LocalWorkerLease? lease =
             EngineRuntimeComposition.CreateLocalTranslationProvider(
                 providerId,

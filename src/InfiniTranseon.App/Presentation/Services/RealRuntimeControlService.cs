@@ -388,6 +388,7 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
             await EnsureProviderReadinessAsync(profile, cancellationToken).ConfigureAwait(false);
             RuntimeProfileBinding binding =
                 await ResolveBindingAsync(profile, cancellationToken).ConfigureAwait(false);
+            await CheckLocalModelsAsync(cancellationToken).ConfigureAwait(false);
             IRuntimeTranslationRecordSink? historySink =
                 CreateHistorySink(profile, applicationSettings);
 
@@ -981,6 +982,7 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
         await DisposeEngineAsync(preserveControlState: true).ConfigureAwait(false);
         RuntimeProfileBinding restartedBinding =
             await ResolveBindingAsync(updated, cancellationToken).ConfigureAwait(false);
+        await CheckLocalModelsAsync(cancellationToken).ConfigureAwait(false);
         IRuntimeTranslationRecordSink? historySink =
             CreateHistorySink(updated, applicationSettings);
         IEngineRuntime restarted = _engineFactory(
@@ -1448,6 +1450,14 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
         settings.StrictOffline && !profile.StrictOffline
             ? profile with { StrictOffline = true }
             : profile;
+
+    /// <summary>
+    /// Checks the installed model files on the thread pool before the engine is built: the first
+    /// check after a file changed reads it in full, and the engine factory looks the models up
+    /// synchronously. The continuation stays on the pool, so the factory runs there too.
+    /// </summary>
+    private Task CheckLocalModelsAsync(CancellationToken cancellationToken) =>
+        _localModels?.GetSnapshotAsync(cancellationToken) ?? Task.CompletedTask;
 
     private async Task EnsureProviderReadinessAsync(
         ProfileDocument profile,
