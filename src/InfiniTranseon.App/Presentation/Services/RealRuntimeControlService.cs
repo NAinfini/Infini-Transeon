@@ -1481,7 +1481,9 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
             EngineRuntimeComposition.UsesPersistentTranslationMemory(previousProfile) !=
                 EngineRuntimeComposition.UsesPersistentTranslationMemory(updatedProfile) ||
             !EngineRuntimeComposition.ReferencedLocalProviderIds(previousProfile)
-                .SetEquals(EngineRuntimeComposition.ReferencedLocalProviderIds(updatedProfile)))
+                .SetEquals(EngineRuntimeComposition.ReferencedLocalProviderIds(updatedProfile)) ||
+            !EngineRuntimeComposition.PrimaryLocalProviderIds(previousProfile)
+                .SetEquals(EngineRuntimeComposition.PrimaryLocalProviderIds(updatedProfile)))
         {
             return true;
         }

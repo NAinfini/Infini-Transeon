@@ -39,7 +39,8 @@ public sealed class LocalWorkerLease : IDisposable
         LocalWorkerSessionManager sessions,
         IDisposable usage,
         bool hostsVision,
-        Action<LocalModelReport>? onReport = null)
+        Action<LocalModelReport>? onReport = null,
+        bool warm = true)
     {
         ArgumentNullException.ThrowIfNull(sessions);
         ArgumentNullException.ThrowIfNull(usage);
@@ -47,7 +48,7 @@ public sealed class LocalWorkerLease : IDisposable
         Sessions = sessions;
         HostsVision = hostsVision;
         _usage = usage;
-        _warm = WarmAsync(sessions, onReport);
+        _warm = warm ? WarmAsync(sessions, onReport) : Task.CompletedTask;
     }
 
     /// <summary>The translation provider this worker serves; null for an OCR-only worker.</summary>
@@ -59,7 +60,7 @@ public sealed class LocalWorkerLease : IDisposable
     public bool HostsVision { get; }
 
     /// <summary>
-    /// This lease exists because something is about to use the models, so the worker is launched
+    /// A warmed lease exists because something is about to use the models, so the worker is launched
     /// either way; starting it here moves the multi-gigabyte model read and the GPU warm-up off the
     /// first line instead of leaving the first line of a session seconds behind every later one.
     /// A worker that does not start is reported once here, with its cause, so the page can say that
@@ -358,9 +359,10 @@ public static class EngineRuntimeComposition
         ArgumentNullException.ThrowIfNull(binding);
         ArgumentNullException.ThrowIfNull(credentials);
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
-        var paddleCatalog = appData is null
+        // OCR packages are used only when their files match the signed model catalog.
+        var paddleCatalog = appData is null || localModels is null
             ? null
-            : new ManagedPaddleOcrModelCatalog(appData.ModelDirectory);
+            : new ManagedPaddleOcrModelCatalog(appData.ModelDirectory, localModels.SignedPackageProblem);
         // The accurate OCR tier reads with the vision model, which loads into the same worker as the
         // local translator so the two share one GPU context.
         string? vision = OcrRuntimeBackendResolver.LocalTier(ocrBackend) == PaddleOcrTier.Accurate
@@ -412,12 +414,12 @@ public static class EngineRuntimeComposition
                         ocrBackend,
                         ocrAvailability,
                         language),
-                    LocalOcrProbeFactory = paddleCatalog is null || localModels is null
+                    LocalOcrProbeFactory = paddleCatalog is null
                         ? null
                         : () => new PaddleOcrProbe(
-                            new ManagedPaddleOcrModelCatalog(appData!.ModelDirectory),
+                            new ManagedPaddleOcrModelCatalog(appData!.ModelDirectory, localModels!.SignedPackageProblem),
                             () => OcrRuntimeBackendResolver.LocalTier(ocrBackend),
-                            modelSet => AcquirePaddleOcrUsage(localModels, modelSet),
+                            modelSet => AcquirePaddleOcrUsage(localModels!, modelSet),
                             local.VisionWorker is { } worker ? VisionReader(worker) : null,
                             code => OnVisionFallback(local.VisionWorker, code, onLocalModels),
                             local.VisionWorker is { } running ? () => running.Ready?.WorkerSessionEpoch : null),
@@ -530,13 +532,22 @@ public static class EngineRuntimeComposition
         }
     }
 
-    internal static HashSet<string> ReferencedLocalProviderIds(ProfileDocument profile)
+    internal static HashSet<string> ReferencedLocalProviderIds(ProfileDocument profile) =>
+        LocalProviderIds(profile, channel => new[] { channel.InitialProviderId }
+            .Concat(channel.FallbackProviderIds)
+            .Concat(channel.RefinementSteps.Select(step => step.ProviderId)));
+
+    /// <summary>The local translators some enabled channel starts each line with.</summary>
+    internal static HashSet<string> PrimaryLocalProviderIds(ProfileDocument profile) =>
+        LocalProviderIds(profile, channel => [channel.InitialProviderId]);
+
+    private static HashSet<string> LocalProviderIds(
+        ProfileDocument profile,
+        Func<ProfileTranslationChannel, IEnumerable<string>> providers)
     {
         ArgumentNullException.ThrowIfNull(profile);
         return EnabledTranslationChannels(profile)
-            .SelectMany(channel => new[] { channel.InitialProviderId }
-                .Concat(channel.FallbackProviderIds)
-                .Concat(channel.RefinementSteps.Select(step => step.ProviderId)))
+            .SelectMany(providers)
             .Where(providerId => providerId.StartsWith(
                 LocalTranslationProviderIdPrefix,
                 StringComparison.Ordinal))
@@ -569,15 +580,21 @@ public static class EngineRuntimeComposition
         if (localModels is null || appData is null)
             return new LocalProviderResources();
 
-        HashSet<string> referenced = ReferencedLocalProviderIds(binding.Profile);
+        HashSet<string> primary = PrimaryLocalProviderIds(binding.Profile);
         var resources = new LocalProviderResources();
         try
         {
-            foreach (string providerId in referenced.Order(StringComparer.Ordinal))
+            // Only the translators lines start with are loaded now and kept loaded; a fallback or
+            // refinement model loads on the first line that needs it and unloads when idle, so a
+            // profile whose primary works never holds a second model in VRAM.
+            foreach (string providerId in ReferencedLocalProviderIds(binding.Profile)
+                         .OrderBy(id => !primary.Contains(id))
+                         .ThenBy(id => id, StringComparer.Ordinal))
             {
-                // The first local translator also hosts the vision OCR model.
-                string? vision = resources.VisionWorker is null ? visionPackage : null;
-                if (CreateLocalTranslationProvider(providerId, localModels, appData, vision, onReport) is { } lease)
+                bool onDemand = !primary.Contains(providerId);
+                // The first primary local translator also hosts the vision OCR model.
+                string? vision = !onDemand && resources.VisionWorker is null ? visionPackage : null;
+                if (CreateLocalTranslationProvider(providerId, localModels, appData, vision, onReport, onDemand) is { } lease)
                     resources.Add(lease);
             }
             if (visionPackage is not null && resources.VisionWorker is null)
@@ -598,14 +615,16 @@ public static class EngineRuntimeComposition
     ///
     /// Both the running engine and the wizard's translation test resolve local translators here, so
     /// a model the provider list offers is a model both of them can actually run. With
-    /// <paramref name="visionPackage"/>, the same worker also hosts the vision OCR model.
+    /// <paramref name="visionPackage"/>, the same worker also hosts the vision OCR model. An
+    /// <paramref name="onDemand"/> worker starts with its first request and stops when idle.
     /// </summary>
     public static LocalWorkerLease? CreateLocalTranslationProvider(
         string providerId,
         LocalModelManagementService localModels,
         AppDataOptions appData,
         string? visionPackage = null,
-        Action<LocalModelReport>? onReport = null)
+        Action<LocalModelReport>? onReport = null,
+        bool onDemand = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
         ArgumentNullException.ThrowIfNull(localModels);
@@ -619,7 +638,7 @@ public static class EngineRuntimeComposition
                 StringComparison.Ordinal));
         return model is null
             ? null
-            : CreateLocalWorker((providerId, model), visionPackage, localModels, appData, onReport);
+            : CreateLocalWorker((providerId, model), visionPackage, localModels, appData, onReport, onDemand);
     }
 
     private static LocalWorkerLease CreateLocalWorker(
@@ -627,7 +646,8 @@ public static class EngineRuntimeComposition
         string? visionPackage,
         LocalModelManagementService localModels,
         AppDataOptions appData,
-        Action<LocalModelReport>? onReport)
+        Action<LocalModelReport>? onReport,
+        bool onDemand = false)
     {
         // The vision package directory is packages/{modelId}/{version}.
         (string ModelId, string Version)? vision = visionPackage is null
@@ -654,19 +674,17 @@ public static class EngineRuntimeComposition
             VulkanDriver: PreferredGpu.Value?.VulkanDriver ?? string.Empty);
         GpuAdapterChoice? gpu = PreferredGpu.Value;
         Action<LocalModelReport>? report = onReport is null ? null : value => onReport(value with { Gpu = gpu });
-        // Pinned rather than idle-retired: the models this worker holds are multi-gigabyte files, and
-        // reloading them costs seconds that land inside a single attempt's timeout. A player who
-        // reads one line, plays for a minute and reads the next would pay that reload every time.
-        // The lease below is what bounds the worker's life instead — it is disposed with the runtime
-        // session that resolved it, so the memory is released when the user stops translating
-        // rather than between two sentences.
+        // A worker every line uses is pinned rather than idle-retired: its models are multi-gigabyte
+        // files, and reloading them costs seconds that land inside a single attempt's timeout. A
+        // player who reads one line, plays for a minute and reads the next would pay that reload
+        // every time. The lease below bounds its life instead — it is disposed with the runtime
+        // session that resolved it. An on-demand worker (fallback, refinement) is needed only when
+        // something else failed, so it gives its VRAM back when idle and pays the reload then.
         var sessions = new LocalWorkerSessionManager(
             async cancellationToken => await LocalWorkerSandboxLauncher.LaunchAsync(
                 sandbox,
                 cancellationToken).ConfigureAwait(false),
-            new LocalWorkerSessionManagerOptions(
-                IdleTimeout: TimeSpan.FromSeconds(30),
-                PinWarm: true));
+            LocalWorkerSessionManagerOptions.FromData(pinWarm: !onDemand));
         var usages = new List<IDisposable>(2);
         try
         {
@@ -683,7 +701,8 @@ public static class EngineRuntimeComposition
                 sessions,
                 new OwnedModelLeases(usages),
                 hostsVision: vision is not null,
-                report);
+                report,
+                warm: !onDemand);
         }
         catch
         {

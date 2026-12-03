@@ -152,8 +152,9 @@ public static class PresentationComposition
         // models cover the languages this machine's Windows cannot read, and are the only path that
         // keeps working with no connection. Which one runs is decided per recognition, because both
         // sides change while the app is open.
-        services.AddSingleton<IPaddleOcrModelCatalog>(
-            _ => new ManagedPaddleOcrModelCatalog(options.ModelDirectory));
+        services.AddSingleton<IPaddleOcrModelCatalog>(provider => new ManagedPaddleOcrModelCatalog(
+            options.ModelDirectory,
+            provider.GetRequiredService<LocalModelManagementService>().SignedPackageProblem));
         services.AddSingleton<IOcrLanguageAvailability>(provider =>
         {
             IPaddleOcrModelCatalog catalog = provider.GetRequiredService<IPaddleOcrModelCatalog>();

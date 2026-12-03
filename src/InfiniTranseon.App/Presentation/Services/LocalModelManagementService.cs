@@ -334,18 +334,54 @@ public sealed class LocalModelManagementService : IManagedModelGateway
         }
     }
 
+    /// <summary>
+    /// Why the installed package <paramref name="modelId"/> <paramref name="version"/> must not be
+    /// loaded, or null when its marker and files match its entry in the signed catalog
+    /// (<see cref="ModelPackageService.Inspect"/>). <c>catalog</c>: the signed catalog could not be
+    /// read or verified; <c>uncatalogued</c>: it has no entry for this package; otherwise the
+    /// <see cref="ModelPackageSnapshot.Problem"/> code. A refused package is recorded once.
+    /// </summary>
+    public string? SignedPackageProblem(string modelId, string version)
+    {
+        string? problem;
+        try
+        {
+            VerifiedModelCatalog catalog = LoadCatalog();
+            problem = catalog.Models.Any(model =>
+                    string.Equals(model.ModelId, modelId, StringComparison.Ordinal) &&
+                    string.Equals(model.Version, version, StringComparison.Ordinal))
+                ? _packages.Inspect(catalog, modelId, version, runtimeReady: true) switch
+                {
+                    { State: ModelPackageState.Installed } => null,
+                    { Problem: { } corrupt } => corrupt,
+                    _ => "missing",
+                }
+                : "uncatalogued";
+        }
+        catch (Exception exception) when (IsCatalogFailure(exception))
+        {
+            problem = "catalog";
+        }
+        if (problem is not null)
+            ReportCorrupt(modelId, version, problem);
+        return problem;
+    }
+
     /// <summary>Records a damaged package once per package and reason, so the activity feed says why.</summary>
     private ModelPackageSnapshot ReportCorrupt(ModelPackageSnapshot package)
     {
         if (package.Problem is { } problem)
-        {
-            bool first;
-            lock (_reportedCorrupt)
-                first = _reportedCorrupt.Add((package.ModelId, package.Version, problem));
-            if (first)
-                Record("model.package.corrupt", StatusEventSeverity.Warning, package.ModelId, package.Version, problem);
-        }
+            ReportCorrupt(package.ModelId, package.Version, problem);
         return package;
+    }
+
+    private void ReportCorrupt(string modelId, string version, string problem)
+    {
+        bool first;
+        lock (_reportedCorrupt)
+            first = _reportedCorrupt.Add((modelId, version, problem));
+        if (first)
+            Record("model.package.corrupt", StatusEventSeverity.Warning, modelId, version, problem);
     }
 
     private VerifiedModelCatalog LoadCatalog() =>

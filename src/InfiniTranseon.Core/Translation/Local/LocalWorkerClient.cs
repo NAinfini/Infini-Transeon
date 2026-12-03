@@ -236,7 +236,7 @@ public sealed class LocalWorkerClient : ILocalTranslationClient
 }
 
 /// <summary>The values in <c>local-worker.json</c>; see that file for units and meaning.</summary>
-internal sealed record LocalWorkerTuning(TimeSpan AbandonedAnswerLimit)
+internal sealed record LocalWorkerTuning(TimeSpan AbandonedAnswerLimit, TimeSpan OnDemandIdleTimeout)
 {
     private const string Resource = "InfiniTranseon.Core.Translation.Local.local-worker.json";
 
@@ -245,6 +245,8 @@ internal sealed record LocalWorkerTuning(TimeSpan AbandonedAnswerLimit)
     private static LocalWorkerTuning Load()
     {
         Dictionary<string, double> values = InfiniTranseon.Core.Ocr.OcrTuningData.Read(Resource);
-        return new LocalWorkerTuning(TimeSpan.FromSeconds(values["abandonedAnswerSeconds"]));
+        return new LocalWorkerTuning(
+            TimeSpan.FromSeconds(values["abandonedAnswerSeconds"]),
+            TimeSpan.FromSeconds(values["onDemandIdleSeconds"]));
     }
 }

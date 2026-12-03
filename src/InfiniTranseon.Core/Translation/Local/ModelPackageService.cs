@@ -124,7 +124,7 @@ public sealed class ModelPackageService
                     model.Files.Select(file =>
                         new InstalledFile(file.RelativePath, file.ByteSize, file.Sha256))) is { } problem)
             {
-                return Snapshot(ModelPackageState.Corrupt) with { Problem = problem.Code };
+                return Snapshot(ModelPackageState.Corrupt) with { Problem = problem };
             }
         }
         catch (Exception exception) when (
@@ -147,40 +147,6 @@ public sealed class ModelPackageService
             state);
     }
 
-    /// <summary>
-    /// Whether <c>packages/{modelId}/{version}</c> under <paramref name="managedRoot"/> holds a
-    /// complete installation: its marker names that package and every file the marker lists is
-    /// present with the recorded size and SHA-256. This is the check a reader without the signed
-    /// catalog can make; <see cref="Inspect"/> also binds the marker to the catalog. Hashes come
-    /// from <see cref="ModelFileDigests"/>, so a file is read in full only after it changed.
-    /// <paramref name="problem"/> says why a package fails.
-    /// </summary>
-    public static bool IsInstalledIntact(
-        string managedRoot,
-        string modelId,
-        string version,
-        out string? problem)
-    {
-        string root = Path.GetFullPath(managedRoot);
-        string packageDirectory = Path.Combine(root, "packages", modelId, version);
-        try
-        {
-            InstallationMarker marker = ReadMarker(packageDirectory);
-            problem = marker.SchemaVersion != 2 ||
-                !string.Equals(marker.ModelId, modelId, StringComparison.Ordinal) ||
-                !string.Equals(marker.Version, version, StringComparison.Ordinal)
-                    ? "its installation marker does not name this package"
-                    : FileProblem(root, packageDirectory, marker.Files)?.Message;
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or JsonException or
-                InvalidDataException or ArgumentException)
-        {
-            problem = exception.Message;
-        }
-        return problem is null;
-    }
-
     private static InstallationMarker ReadMarker(string packageDirectory)
     {
         InstallationMarker marker = JsonSerializer.Deserialize<InstallationMarker>(
@@ -192,10 +158,11 @@ public sealed class ModelPackageService
     }
 
     /// <summary>
-    /// The first file that is missing, has another size or another SHA-256 (code <c>size</c> or
-    /// <c>sha256</c>), or null.
+    /// <c>size</c> when a file is missing or has another size, <c>sha256</c> when it has other
+    /// bytes, or null. Hashes come from <see cref="ModelFileDigests"/>, so a file is read in full
+    /// only after it changed.
     /// </summary>
-    private static (string Code, string Message)? FileProblem(
+    private static string? FileProblem(
         string managedRoot,
         string packageDirectory,
         IEnumerable<InstalledFile> files)
@@ -205,9 +172,9 @@ public sealed class ModelPackageService
         {
             var info = new FileInfo(ModelPathPolicy.ResolveManagedPath(packageDirectory, file.RelativePath));
             if (!info.Exists || info.Length != file.ByteSize)
-                return ("size", $"{file.RelativePath} is missing or has another size than recorded");
+                return "size";
             if (!string.Equals(digests.Sha256(info), file.Sha256, StringComparison.OrdinalIgnoreCase))
-                return ("sha256", $"{file.RelativePath} does not match its recorded SHA-256");
+                return "sha256";
         }
         return null;
     }
