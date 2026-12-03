@@ -361,8 +361,12 @@ public sealed class AppBridge : IStartupUpdateDialog
 
     // -- capture targets ------------------------------------------------------------------------
 
+    // Listing windows and grabbing a frame (PrintWindow) are synchronous Win32 calls, tens of
+    // milliseconds each; step 1 asks for a dozen thumbnails at once, so both run on the thread pool.
     private async Task<IReadOnlyList<CaptureProbeTarget>> ProbeAsync(CancellationToken cancellationToken) =>
-        (await _s.Capture.ProbeAsync(new CaptureProbeRequest(NameFilter: null), cancellationToken).ConfigureAwait(true)).Targets;
+        (await Task.Run(
+            () => _s.Capture.ProbeAsync(new CaptureProbeRequest(NameFilter: null), cancellationToken).AsTask(),
+            cancellationToken).ConfigureAwait(true)).Targets;
 
     private async Task<IReadOnlyList<CaptureTargetDto>> TargetsAsync(CancellationToken cancellationToken) =>
         [.. (await ProbeAsync(cancellationToken).ConfigureAwait(true)).Select(target => new CaptureTargetDto(
@@ -386,8 +390,10 @@ public sealed class AppBridge : IStartupUpdateDialog
     private async Task<StillFrameProbeResult> StillFrameAsync(string targetId, int longEdge, CancellationToken cancellationToken)
     {
         CaptureProbeTarget target = await FindTargetAsync(targetId, cancellationToken).ConfigureAwait(true);
-        return await _s.StillFrames.CaptureAsync(
-            new StillFrameProbeRequest(target.NativeHandle, target.Kind, longEdge),
+        return await Task.Run(
+            () => _s.StillFrames.CaptureAsync(
+                new StillFrameProbeRequest(target.NativeHandle, target.Kind, longEdge),
+                cancellationToken).AsTask(),
             cancellationToken).ConfigureAwait(true);
     }
 
@@ -416,6 +422,9 @@ public sealed class AppBridge : IStartupUpdateDialog
         for (int row = 0; row < height; row++)
             Array.Copy(frame.BgraPixels, ((y + row) * frame.PixelWidth + x) * 4, pixels, row * width * 4, width * 4);
         byte[] png = await EncodePngAsync(pixels, width, height).ConfigureAwait(true);
+        // Choosing the recognizer looks up which models are installed, which checks their files and
+        // reads a changed one in full: that check runs on the thread pool first.
+        await _s.Models.GetSnapshotAsync(cancellationToken).ConfigureAwait(true);
         OcrProbeResult result = await _s.Ocr.RecognizeAsync(
             new OcrProbeRequest(new RegionId(Guid.NewGuid()), width, height, png, parameters.SourceLanguage),
             cancellationToken).ConfigureAwait(true);
@@ -586,10 +595,15 @@ public sealed class AppBridge : IStartupUpdateDialog
 
     // -- local models ---------------------------------------------------------------------------
 
-    private async Task<LocalModelsDto> ModelsAsync(CancellationToken cancellationToken)
+    // Read on the thread pool: the settings read waits on the disk, which the first file check after
+    // a model changed keeps busy reading gigabytes.
+    private Task<LocalModelsDto> ModelsAsync(CancellationToken cancellationToken) =>
+        Task.Run(() => LocalModelsAsync(cancellationToken), cancellationToken);
+
+    private async Task<LocalModelsDto> LocalModelsAsync(CancellationToken cancellationToken)
     {
-        bool strictOffline = (await _s.Settings.GetSettingsAsync(cancellationToken).ConfigureAwait(true)).StrictOffline;
-        LocalModelCatalogView catalog = await _s.Models.GetSnapshotAsync(cancellationToken).ConfigureAwait(true);
+        bool strictOffline = (await _s.Settings.GetSettingsAsync(cancellationToken).ConfigureAwait(false)).StrictOffline;
+        LocalModelCatalogView catalog = _s.Models.GetSnapshot();
         return new LocalModelsDto(
             catalog.State,
             catalog.Problem,
@@ -792,12 +806,17 @@ public sealed class AppBridge : IStartupUpdateDialog
 
     // -- profiles -------------------------------------------------------------------------------
 
-    private async Task<IReadOnlyList<ProfileSummaryDto>> ProfilesAsync(CancellationToken cancellationToken)
+    // The profile store answers synchronously (SQLite), a few milliseconds per profile: the page asks
+    // for this list as it opens, so it is read on the thread pool.
+    private Task<IReadOnlyList<ProfileSummaryDto>> ProfilesAsync(CancellationToken cancellationToken) =>
+        Task.Run(() => ProfileSummariesAsync(cancellationToken), cancellationToken);
+
+    private async Task<IReadOnlyList<ProfileSummaryDto>> ProfileSummariesAsync(CancellationToken cancellationToken)
     {
         var summaries = new List<ProfileSummaryDto>();
-        foreach (ProfileCard card in await _s.Profiles.GetProfilesAsync(cancellationToken).ConfigureAwait(true))
+        foreach (ProfileCard card in await _s.Profiles.GetProfilesAsync(cancellationToken).ConfigureAwait(false))
         {
-            ProfileEditModel? edit = await _s.Profiles.LoadForEditAsync(card.ProfileId, cancellationToken).ConfigureAwait(true);
+            ProfileEditModel? edit = await _s.Profiles.LoadForEditAsync(card.ProfileId, cancellationToken).ConfigureAwait(false);
             summaries.Add(new ProfileSummaryDto(
                 card.ProfileId.ToString(),
                 card.Name,
