@@ -52,6 +52,8 @@ public sealed class PostProcessingTests
             At("take long.) The interpreter acts as a simple calculator: you can type in", 0.3, 0.1, 0.6),
             At("Python expressions and it will write the value.", 0.3, 0.15, 0.5),
             At("Numbers", 0.3, 0.2, 0.1),
+            At("spam = 1 # and this is the second comment", 0.3, 0.25, 0.6),
+            At("# ... and now a third", 0.3, 0.3, 0.3),
         ];
 
         ProcessedOcrText result = new LineLayoutProcessor().Process(
@@ -61,7 +63,7 @@ public sealed class PostProcessingTests
             ["Contents",
              "Let's try some simple Python commands. Start the interpreter and (It shouldn't take long.) " +
                 "The interpreter acts as a simple calculator: you can type in Python expressions and it will write the value.",
-             "Origins", "Numbers"],
+             "Origins", "Numbers", "spam = 1 # and this is the second comment", "# ... and now a third"],
             result.Lines.Select(line => line.NormalizedText));
         ProcessedOcrLine paragraph = result.Lines[1];
         Assert.Equal(3, paragraph.LineCount);

@@ -66,7 +66,7 @@ internal sealed record ParagraphTuning(double LineGap, double LineSizeRatio, dou
     }
 }
 
-public sealed class LineLayoutProcessor
+public sealed partial class LineLayoutProcessor
 {
     public ProcessedOcrText Process(IReadOnlyList<TextLine> sourceLines, LineBreakPolicy policy)
     {
@@ -163,7 +163,7 @@ public sealed class LineLayoutProcessor
         // heading, a bulleted entry, a menu entry behind a chevron).
         if (above.IsVertical || below.IsVertical || below.NormalizedText.Length == 0 ||
             char.IsDigit(below.NormalizedText[0]) || IsListMarker(below.NormalizedText[0]) ||
-            EndsSentence(above.NormalizedText))
+            EndsSentence(above.NormalizedText) || IsCode(above.NormalizedText) || IsCode(below.NormalizedText))
             return false;
         NormalizedRect a = above.Bounds, b = below.Bounds;
         double smaller = Math.Min(a.Height, b.Height);
@@ -192,6 +192,17 @@ public sealed class LineLayoutProcessor
         return above.NormalizedText.TrimEnd()[^1] is ',' or '\u3001' or '\uFF0C' or ';' or '\uFF1B' ||
             wrapped && a.Width + (word + 1) * character >= b.Width - tolerance;
     }
+
+    /// <summary>
+    /// A line of program code: a prompt, an assignment or comparison (<c>name = value</c>), a method
+    /// call, or a block opened or closed by a brace. Code lines are not prose wrapped at a width, so
+    /// they neither join a paragraph nor take a line into one.
+    /// </summary>
+    private static bool IsCode(string text) => CodeLine().IsMatch(text);
+
+    [System.Text.RegularExpressions.GeneratedRegex(
+        @"^\s*(>>>|\$ )|(^|\s)[A-Za-z_][\w.\[\]]*\s*[-+*/%|&]?==?\s*\S|\w\.\w+\(|{\s*$|^\s*}")]
+    private static partial System.Text.RegularExpressions.Regex CodeLine();
 
     private static bool IsListMarker(char character) =>
         character is '>' or '\u203A' or '\u00BB' or '\u2022' or '\u00B7' or '\u25AA' or '\u2023' or '\u25E6' or

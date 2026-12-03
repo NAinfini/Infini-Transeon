@@ -273,6 +273,9 @@ private:
     result.em = ems[ems.size() / 2U];
     result.middle = middle;
     const float stem = median_run(ink, area, zone, true), bar = median_run(ink, area, zone, false);
+    // A stem over half the em leaves no counter in any letter: the ink measured is not glyph
+    // stems (a filled shape, an icon or a highlight in the box) and tells neither weight nor face.
+    if (stem > 0.5F * result.em) return result;
     result.stroke = stem / result.em;
     result.modulation = bar > 0.0F ? stem / bar : 0.0F;
     result.serif = result.modulation >= 1.35F;

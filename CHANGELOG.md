@@ -21,6 +21,8 @@ Each release section below is also the release note on GitHub.
 - One failure of the local model process no longer moved text recognition to the CPU for the rest of the session: once the process is running again, the graphics-card model reads again. A block the model cannot read is read on the CPU on its own, and Activity says so once.
 - A downloaded update installer is checked again against the signed release once it is in place and then stays locked until the installer has finished with it, so the file cannot be swapped before it is installed; a changed file is refused and Activity says so.
 - Switching the profile while translating, or text recognition falling behind, restarted EngineHost and blanked the translations for a few seconds: a recognition result that no longer matched the current profile, or a crop that waited past its deadline, ended the event loop. Such work is now dropped and logged once per reason, and window and recognition events keep flowing while all recognition slots are busy.
+- Lines of program code (an assignment such as `spam = 1`, a method call, a prompt) were joined with each other and with the prose around them into one paragraph. They now stay lines of their own; they are still translated.
+- A line whose box also held a solid shape (a filled marker, an icon, a highlight) took its weight and face from that shape and was drawn in a heavy serif face with broken strokes. Such a shape no longer sets the weight or the face.
 
 ### 简体中文
 
@@ -38,6 +40,8 @@ Each release section below is also the release note on GitHub.
 - 本地模型进程出错一次后，文字识别不再在本次会话余下的时间里一直改用 CPU：进程重新运行后，显卡上的模型会重新读取。模型读不出的单个文字块会单独改用 CPU 读取，并在“活动”中记录一次。
 - 下载的更新安装程序放到位后会再次按签名发布信息核对，之后一直锁定到安装程序用完为止，安装前无法被替换；文件被改动时会拒绝安装，并记录在“活动”中。
 - 翻译时切换配置，或文字识别跟不上时，EngineHost 会被重启，译文消失几秒：与当前配置不再对应的识别结果，或等待超过时限的截图，会结束事件循环。现在这类工作会被丢弃，每种原因记录一次；所有识别槽都在忙时，窗口和识别事件也照常处理。
+- 程序代码行（如 `spam = 1` 这样的赋值、方法调用、提示符）曾被彼此合并、或与周围正文合并成一个段落。现在它们各自保持为单独的行；它们仍会被翻译。
+- 文字框里同时有实心图形（实心标记、图标、高亮）的行，会从该图形取粗细和字体，被画成笔画断裂的粗衬线字体。现在这类图形不再决定粗细和字体。
 
 ## 0.3.5
 

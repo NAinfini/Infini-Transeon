@@ -540,9 +540,10 @@ rect_f draw_font_text(image& target, const std::wstring& text, const wchar_t* fa
 }
 
 // A parchment dialog in a serif face - a bold name plate over two body lines, one with descenders
-// and one without - plus a sans line elsewhere. The measured type must give both body lines one
-// size close to the drawn one, mark the plate bold and the body regular, tell serif from sans,
-// and the restored patch must carry the parchment's grain rather than a smooth smudge.
+// and one without - plus a sans line elsewhere and a label boxed with the solid marker before it. The
+// measured type must give both body lines one size close to the drawn one, mark the plate bold and
+// the body regular, tell serif from sans, take neither weight nor face from the marker, and the
+// restored patch must carry the parchment's grain rather than a smooth smudge.
 int typeface_and_grain(const std::filesystem::path* const evidence_directory) {
     assert(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)));
     const int width = 1100, height = 420;
@@ -555,7 +556,7 @@ int typeface_and_grain(const std::filesystem::path* const evidence_directory) {
     image live = clean;
     const rgb8 brown{59, 38, 16};
     const float body = 44.0F, plate = 34.0F, sans = 40.0F;
-    const std::vector<scene_line> lines{
+    std::vector<scene_line> lines{
         {draw_font_text(live, L"Elric", L"Georgia", DWRITE_FONT_WEIGHT_BOLD, plate, 80.0F, 20.0F, brown), u"\u827e\u5c14\u91cc\u514b"},
         {draw_font_text(live, L"The old bridge has collapsed again.", L"Georgia", DWRITE_FONT_WEIGHT_NORMAL, body, 60.0F, 100.0F, brown),
             u"\u90a3\u5ea7\u65e7\u6865\u53c8\u584c\u4e86\u3002"},
@@ -564,6 +565,11 @@ int typeface_and_grain(const std::filesystem::path* const evidence_directory) {
         {draw_font_text(live, L"Press any key to continue", L"Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, sans, 60.0F, 320.0F, brown),
             u"\u6309\u4efb\u610f\u952e\u7ee7\u7eed"},
     };
+    const rect_f label = draw_font_text(live, L"I", L"Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, sans, 860.0F, 300.0F, brown);
+    const rect_f marker{label.x - 130.0F, label.y, 120.0F, label.height};
+    for (int y = static_cast<int>(marker.y); y < static_cast<int>(marker.y + marker.height); ++y)
+        for (int x = static_cast<int>(marker.x); x < static_cast<int>(marker.x + marker.width); ++x) live.at(x, y) = brown;
+    lines.push_back({{marker.x, label.y, label.x + label.width - marker.x, label.height}, u"\u7b2c\u4e00\u7ae0"});
     const auto live_frame = to_frame(live);
     region value = region_for(lines, *live_frame);
     const rect_f extent{0, 0, static_cast<float>(width), static_cast<float>(height)};
@@ -583,6 +589,7 @@ int typeface_and_grain(const std::filesystem::path* const evidence_directory) {
     assert(std::abs(name_plate.em - plate) <= 0.15F * plate && name_plate.em < first.em);
     assert(name_plate.bold && !first.bold && !plain.bold);
     assert(name_plate.serif && first.serif && !plain.serif);
+    assert(!placed[4].source_glyphs.bold && !placed[4].source_glyphs.serif);
 
     // Grain: the restored glyph pixels keep most of the parchment's fine texture.
     image restored = live;
