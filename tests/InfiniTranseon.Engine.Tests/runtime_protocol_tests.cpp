@@ -359,19 +359,22 @@ int main()
     require(!infini::runtime::manual_ocr_target_available(1U, false));
     require(!infini::runtime::manual_ocr_target_available(2U, true));
     require(!infini::runtime::manual_ocr_target_available(7U, true));
-    require(!infini::runtime::ocr_signature_allows_dispatch(false, false, 2U));
-    require(infini::runtime::ocr_signature_allows_dispatch(false, false, 1U));
-    require(infini::runtime::ocr_signature_allows_dispatch(true, false, 2U));
-    // A changed image is sent once and confirmed by one more look before change detection
-    // suppresses it; that look waits the confirmation delay even when the region's interval is
-    // shorter, so it cannot confirm a line still being drawn. Other looks keep the interval.
+    // A changed image is sent at once and confirmed by one unchanged look at a settled frame
+    // before change detection suppresses it; a look at an image shown for less than the
+    // confirmation delay (a line still being drawn) is not sent, and the next look waits until
+    // it has settled.
+    require(!infini::runtime::ocr_signature_allows_dispatch(false, false, 2U, true));
+    require(infini::runtime::ocr_signature_allows_dispatch(false, false, 1U, true));
+    require(!infini::runtime::ocr_signature_allows_dispatch(false, false, 1U, false));
+    require(infini::runtime::ocr_signature_allows_dispatch(false, true, 1U, false));
+    require(infini::runtime::ocr_signature_allows_dispatch(true, false, 2U, false));
     using std::chrono::milliseconds;
-    require(infini::runtime::ocr_next_look_delay(milliseconds(50), milliseconds(150), 1U) ==
-        milliseconds(150));
-    require(infini::runtime::ocr_next_look_delay(milliseconds(250), milliseconds(150), 1U) ==
-        milliseconds(250));
-    require(infini::runtime::ocr_next_look_delay(milliseconds(50), milliseconds(150), 2U) ==
-        milliseconds(50));
+    require(infini::runtime::ocr_next_look_delay(
+        milliseconds(50), milliseconds(150), 1U, milliseconds(20)) == milliseconds(130));
+    require(infini::runtime::ocr_next_look_delay(
+        milliseconds(250), milliseconds(150), 1U, milliseconds(0)) == milliseconds(250));
+    require(infini::runtime::ocr_next_look_delay(
+        milliseconds(50), milliseconds(150), 2U, milliseconds(0)) == milliseconds(50));
 
     std::vector<std::byte> bytes = valid_bootstrap();
     const auto parsed = infini::runtime::parse_bootstrap(bytes);

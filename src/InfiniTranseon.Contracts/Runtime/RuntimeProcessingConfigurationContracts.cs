@@ -168,9 +168,9 @@ public sealed record RuntimeProcessingConfiguration
     public int RemainingAreaIntervalMilliseconds { get; }
 
     /// <summary>
-    /// The least time between a changed crop and the look that confirms it. Change detection
-    /// stops reading an image once a second look found it unchanged, so the confirming look is
-    /// the one that decides whether a changed text has settled.
+    /// How long the screen must have shown an unchanged image (counted from when its newest
+    /// frame was captured) before a look confirms it. Change detection stops reading an image
+    /// once it was confirmed, so the confirming look decides whether a changed text has settled.
     /// </summary>
     public int ConfirmationDelayMilliseconds { get; }
     public IReadOnlyList<RuntimeProcessingRegion> Regions { get; }
