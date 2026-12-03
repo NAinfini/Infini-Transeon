@@ -17,6 +17,25 @@ public sealed record LocalWorkerSandboxOptions(
     public IEnumerable<string> ModelDirectories =>
         new[] { ManagedModelDirectory, OcrModelDirectory }.Where(path => path.Length > 0);
 
+    /// <summary>
+    /// The directory the worker actually gets: <see cref="SandboxScratchDirectory"/>'s name, which
+    /// joins every package's id and version, replaced by a short hash of it in the same parent. The
+    /// joined name alone ran past MAX_PATH under a slightly deep data folder, and the ACL calls the
+    /// launcher makes on it accept no longer path (ERROR_INVALID_NAME), even with long paths on.
+    /// </summary>
+    public string ScratchDirectory
+    {
+        get
+        {
+            string requested = Path.TrimEndingDirectorySeparator(Path.GetFullPath(SandboxScratchDirectory));
+            byte[] hash = System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(Path.GetFileName(requested)));
+            return Path.Combine(
+                Path.GetDirectoryName(requested) ?? requested,
+                Convert.ToHexString(hash, 0, 8).ToLowerInvariant());
+        }
+    }
+
     public void Validate()
     {
         ArgumentNullException.ThrowIfNull(ManagedModelDirectory);
@@ -40,7 +59,7 @@ public sealed record LocalWorkerSandboxOptions(
             MaximumCommittedBytes, LocalWorkerProtocol.DefaultMaximumCommittedBytes);
         ArgumentOutOfRangeException.ThrowIfLessThan(HandshakeTimeout, TimeSpan.FromSeconds(1));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(HandshakeTimeout, TimeSpan.FromMinutes(1));
-        string scratch = Path.GetFullPath(SandboxScratchDirectory);
+        string scratch = ScratchDirectory;
         string scratchPrefix = scratch.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         foreach (string directory in ModelDirectories)
         {

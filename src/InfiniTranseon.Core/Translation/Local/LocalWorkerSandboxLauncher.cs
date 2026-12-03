@@ -25,6 +25,9 @@ public sealed class LocalWorkerStartException(string code, Exception inner)
     /// <summary>The worker's folder needed a grant for the sandbox that the user may not give.</summary>
     public const string FolderAccessCode = "local.workerFolderAccess";
 
+    /// <summary>A model or scratch path under the data folder is too long for the worker.</summary>
+    public const string PathTooLongCode = "local.workerPathTooLong";
+
     public string Code { get; } = code;
 
     public int? NativeError { get; } = inner switch
@@ -121,6 +124,8 @@ public static class LocalWorkerSandboxLauncher
             if (!File.Exists(host)) throw new FileNotFoundException("Local worker host was not found.", host);
             if (assembly is not null && !File.Exists(assembly))
                 throw new FileNotFoundException("Local worker assembly was not found.", assembly);
+            string scratch = options.ScratchDirectory;
+            RequireShortPaths(options.ModelDirectories.Append(scratch));
             appContainerSid = GetOrCreateAppContainerSid(options.AppContainerName);
             string sid = SidToString(appContainerSid);
             foreach (string directory in options.ModelDirectories)
@@ -128,8 +133,8 @@ public static class LocalWorkerSandboxLauncher
                 Directory.CreateDirectory(directory);
                 ApplyDirectoryAcl(directory, sid, "GRGX");
             }
-            Directory.CreateDirectory(options.SandboxScratchDirectory);
-            ApplyDirectoryAcl(options.SandboxScratchDirectory, sid, "GA");
+            Directory.CreateDirectory(scratch);
+            ApplyDirectoryAcl(scratch, sid, "GA");
             // An installed copy lives under Program Files, which already lets every AppContainer read
             // and run it and does not let the user change its ACL; only a copy elsewhere (a build
             // output, a portable folder) needs the container's own grant.
@@ -153,7 +158,7 @@ public static class LocalWorkerSandboxLauncher
             job = CreateWorkerJob(options.MaximumCommittedBytes);
             string commandLine = BuildCommandLine(host, assembly, bootstrapRead.DangerousGetHandle());
             using var environment = SanitizedEnvironmentBlock.Create(
-                options.SandboxScratchDirectory, host, options.VulkanDriver);
+                scratch, host, options.VulkanDriver);
             if (!RuntimeProcessNative.CreateProcess(
                     host,
                     new StringBuilder(commandLine),
@@ -259,6 +264,28 @@ public static class LocalWorkerSandboxLauncher
             bootstrapWrite?.Dispose();
             if (appContainerSid != IntPtr.Zero) _ = LocalWorkerSandboxNative.FreeSid(appContainerSid);
             CryptographicOperations.ZeroMemory(secret);
+        }
+    }
+
+    /// <summary>
+    /// The ACL calls on these directories, and the model runtime that opens the files in them, take
+    /// no path of MAX_PATH (260) characters or more, whatever the long-path setting; such a path
+    /// fails with ERROR_INVALID_NAME, which names nothing. Say which path is too long instead.
+    /// </summary>
+    private static void RequireShortPaths(IEnumerable<string> directories)
+    {
+        const int MaxPath = 260;
+        foreach (string directory in directories)
+        {
+            string full = Path.GetFullPath(directory);
+            IEnumerable<string> paths = Directory.Exists(full)
+                ? Directory.EnumerateFileSystemEntries(full, "*", SearchOption.AllDirectories).Prepend(full)
+                : [full];
+            if (paths.FirstOrDefault(path => path.Length >= MaxPath) is { } tooLong)
+                throw new LocalWorkerStartException(
+                    LocalWorkerStartException.PathTooLongCode,
+                    new PathTooLongException(
+                        $"'{tooLong}' is {tooLong.Length} characters; the local model worker needs fewer than {MaxPath}."));
         }
     }
 
