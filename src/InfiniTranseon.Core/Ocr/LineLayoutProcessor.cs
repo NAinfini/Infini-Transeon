@@ -226,13 +226,14 @@ public sealed partial class LineLayoutProcessor
 
     /// <summary>
     /// A line of program code: a prompt, a comment, an assignment or comparison (<c>name = value</c>),
-    /// a method call or a line that is one call, a statement ending in a semicolon, a Python
+    /// a method call or a line that is one call with code arguments (a menu choice such as
+    /// <c>はい(Y)</c> is text), a statement ending in a semicolon, a Python
     /// definition, or a block opened or closed by a brace.
     /// </summary>
     private static bool IsCode(string text) => Prompt().IsMatch(text) || CodeLine().IsMatch(text);
 
     [System.Text.RegularExpressions.GeneratedRegex(
-        @"^\s*(\$ |#\s|//)|(^|\s)[A-Za-z_][\w.\[\]]*\s*[-+*/%|&]?==?\s*\S|\w\.\w+\(|^\s*[\w.$]+\([^)]*\)\s*;?\s*$|" +
+        @"^\s*(\$ |#\s|//)|(^|\s)[A-Za-z_][\w.\[\]]*\s*[-+*/%|&]?==?\s*\S|\w\.\w+\(|^\s*[A-Za-z_$][\w.$]*\(([^)]*[\d,'""=][^)]*)?\)\s*;?\s*$|" +
         @"^(?=.*[*=(){}\[\]<>+]).*[\w)\]'""]\s*;\s*$|^\s*(def|class)\s+\w+.*:\s*$|{\s*$|^\s*}")]
     private static partial System.Text.RegularExpressions.Regex CodeLine();
 

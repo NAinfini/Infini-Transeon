@@ -57,6 +57,9 @@ public sealed class PostProcessingTests
             At(">>> 2 + 2", 0.3, 0.35, 0.1),
             At("4", 0.3, 0.4, 0.02),
             At("2024", 0.05, 0.45, 0.05),
+            // Game menu choices with a key hint are text, not calls.
+            At("はい(Y)", 0.7, 0.6, 0.08),
+            At("No(N)", 0.7, 0.8, 0.08),
         ];
 
         ProcessedOcrText result = new LineLayoutProcessor().Process(
@@ -67,7 +70,7 @@ public sealed class PostProcessingTests
             ["Contents",
              "Let's try some simple Python commands. Start the interpreter and (It shouldn't take long.) " +
                 "The interpreter acts as a simple calculator: you can type in Python expressions and it will write the value.",
-             "Origins", "Numbers", "2024"],
+             "Origins", "Numbers", "2024", "はい(Y)", "No(N)"],
             result.Lines.Select(line => line.NormalizedText));
         Assert.Equal(4, result.CodeLineCount);
         ProcessedOcrLine paragraph = result.Lines[1];
