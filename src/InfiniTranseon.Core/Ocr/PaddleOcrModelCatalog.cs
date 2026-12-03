@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using InfiniTranseon.Core.Translation.Local;
 
 namespace InfiniTranseon.Core.Ocr;
 
@@ -51,9 +53,10 @@ public interface IPaddleOcrModelCatalog
 /// generation when the catalog has one (Korean: PP-OCRv5 <c>ppocr-v5-rec-ko</c>). The accurate tier
 /// adds the PaddleOCR-VL package (<c>paddleocr-vl-1.6</c>: a GGUF model and its vision projector).
 ///
-/// When several explicitly installed versions of a package are present, the newest wins, so an
-/// approved update takes effect the moment its directory is published and never leaves the app
-/// running the older files.
+/// When several explicitly installed versions of a package are present, the newest intact one wins
+/// (<see cref="ModelPackageService.IsInstalledIntact"/>: its marker's files present with their
+/// recorded size and SHA-256), so an approved update takes effect the moment its directory is
+/// published, and a newer copy that is incomplete or changed never shadows a working older one.
 /// </summary>
 public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
 {
@@ -75,12 +78,15 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
     private static readonly IReadOnlyDictionary<string, string> LanguageRecognizers =
         new Dictionary<string, string>(StringComparer.Ordinal) { ["ko"] = "ppocr-v5-rec-ko" };
 
+    private readonly string _managedRoot;
     private readonly string _packagesRoot;
+    private readonly HashSet<string> _skipped = new(StringComparer.OrdinalIgnoreCase);
 
     public ManagedPaddleOcrModelCatalog(string managedRoot)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(managedRoot);
-        _packagesRoot = Path.Combine(Path.GetFullPath(managedRoot), PackagesDirectory);
+        _managedRoot = Path.GetFullPath(managedRoot);
+        _packagesRoot = Path.Combine(_managedRoot, PackagesDirectory);
     }
 
     public IReadOnlyList<string> InstalledLanguageTags
@@ -135,12 +141,8 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
         return true;
     }
 
-    /// <summary>The newest installed version directory of the vision OCR package, or null.</summary>
-    public string? FindVisionPackage() =>
-        ResolveNewestVersionDirectory(VisionModelId) is { } version &&
-            Directory.EnumerateFiles(version, "*.gguf").Any()
-            ? version
-            : null;
+    /// <summary>The newest intact installed version directory of the vision OCR package, or null.</summary>
+    public string? FindVisionPackage() => ResolveNewestIntactVersionDirectory(VisionModelId);
 
     /// <summary>
     /// The package ids reading <paramref name="languageTag"/> at <paramref name="tier"/> needs, in
@@ -200,7 +202,11 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
         return script is null ? primary : $"{primary}-{script}";
     }
 
-    private string? ResolveNewestVersionDirectory(string modelId)
+    /// <summary>
+    /// The newest version directory of <paramref name="modelId"/> whose installation is intact, or
+    /// null. A newer version that is not is skipped and logged once per catalog.
+    /// </summary>
+    private string? ResolveNewestIntactVersionDirectory(string modelId)
     {
         string modelDirectory = Path.Combine(_packagesRoot, modelId);
         if (!Directory.Exists(modelDirectory))
@@ -208,17 +214,26 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
             return null;
         }
 
-        string? newest = null;
-        foreach (string candidate in Directory.EnumerateDirectories(modelDirectory))
+        foreach (string candidate in Directory.EnumerateDirectories(modelDirectory)
+                     .Order(Comparer<string>.Create((left, right) =>
+                         CompareVersions(Path.GetFileName(right), Path.GetFileName(left)))))
         {
-            if (newest is null ||
-                CompareVersions(Path.GetFileName(candidate), Path.GetFileName(newest)) > 0)
+            string version = Path.GetFileName(candidate);
+            if (ModelPackageService.IsInstalledIntact(_managedRoot, modelId, version, out string? problem))
             {
-                newest = candidate;
+                return candidate;
+            }
+
+            lock (_skipped)
+            {
+                if (_skipped.Add($"{candidate}|{problem}"))
+                {
+                    Trace.TraceWarning($"InfiniTranseon OCR: {modelId} {version} is not used: {problem}.");
+                }
             }
         }
 
-        return newest;
+        return null;
     }
 
     /// <summary>Dotted numeric segments compare numerically; anything else falls back to ordinal.</summary>
@@ -248,11 +263,11 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
     }
 
     /// <summary>
-    /// The package's model file in its newest installed version, or null when it is not installed.
+    /// The package's model file in its newest intact version, or null when none is installed.
     /// </summary>
     private string? FindModel(string modelId)
     {
-        if (ResolveNewestVersionDirectory(modelId) is not { } version)
+        if (ResolveNewestIntactVersionDirectory(modelId) is not { } version)
         {
             return null;
         }

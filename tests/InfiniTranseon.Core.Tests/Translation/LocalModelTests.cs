@@ -846,6 +846,15 @@ public sealed class LocalModelTests
         Assert.Equal(model.ModelId, managed.ModelId);
         Assert.Equal(model.Version, managed.Version);
 
+        // A model file changed in place to other bytes of the same size is not the signed file.
+        string modelPath = Path.Combine(installed.PackageDirectory, "model.bin");
+        await File.WriteAllBytesAsync(
+            modelPath, [.. first.Reverse()], TestContext.Current.CancellationToken);
+        Assert.Equal(
+            ModelPackageState.Corrupt,
+            reopened.Inspect(newerCatalog, model.ModelId, model.Version, runtimeReady: true).State);
+        await File.WriteAllBytesAsync(modelPath, first, TestContext.Current.CancellationToken);
+
         string markerPath = Path.Combine(installed.PackageDirectory, "installation.json");
         string marker = await File.ReadAllTextAsync(
             markerPath,

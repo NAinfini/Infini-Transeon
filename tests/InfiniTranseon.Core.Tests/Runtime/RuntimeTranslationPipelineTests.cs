@@ -495,6 +495,45 @@ public sealed class RuntimeTranslationPipelineTests
     }
 
     [Fact]
+    public async Task RejectedOverlayWritesAreReportedOnceWhileRunningAndNotHeldUntilStop()
+    {
+        const string providerId = "test.provider";
+        using var providers = new OnlineProviderService(
+            new ProviderRegistry(
+            [
+                new ProviderRegistration(
+                    new ProviderDescriptor(providerId, ProviderKind.Translation, false,
+                        false, false, false),
+                    () => new PrefixProvider("译:")),
+            ]),
+            new ProviderServiceLimits());
+        var reported = new List<string>();
+        var pipeline = new RuntimeTranslationPipeline(
+            new TranslationOrchestrator(new TranslationChannelRunner(providers)),
+            new ThrowingOverlaySink(),
+            new OcrTextGenerationGate(new TextStabilizerOptions(
+                1, TimeSpan.Zero, TimeSpan.FromSeconds(1))),
+            (failure, _) =>
+            {
+                lock (reported) reported.Add(failure.ErrorCode);
+                return ValueTask.CompletedTask;
+            });
+        RuntimeTranslationTarget registration = Target(providerId);
+        pipeline.Register(registration);
+        foreach (string text in new[] { "one", "two", "three" })
+        {
+            await pipeline.EnqueueAsync(
+                Result(registration, text), TestContext.Current.CancellationToken);
+            await pipeline.DrainAsync(TestContext.Current.CancellationToken)
+                .WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+        }
+
+        lock (reported)
+            Assert.Single(reported, code => code == "pipeline.overlayUpdateFailed");
+        await pipeline.DisposeAsync();
+    }
+
+    [Fact]
     public async Task StableOcrFlowsThroughTranslationIntoFixedOverlaySlot()
     {
         const string providerId = "test.provider";
