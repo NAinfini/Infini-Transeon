@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <execution>
 #include <limits>
 #include <utility>
 
@@ -277,6 +279,7 @@ struct tuning_field final {
 
 constexpr std::array tuning_fields{
     tuning_field{"plainSurroundingsTexture", &restore_tuning::plain_surroundings_texture},
+    tuning_field{"quietSurroundingsShare", &restore_tuning::quiet_surroundings_share},
     tuning_field{"glyphContrastFloor", &restore_tuning::glyph_contrast_floor},
     tuning_field{"glyphContrastBase", &restore_tuning::glyph_contrast_base},
     tuning_field{"glyphContrastPerTexture", &restore_tuning::glyph_contrast_per_texture},
@@ -368,38 +371,53 @@ restore_result restore_text_background(
             for (int x{}; x < width; ++x)
                 current[static_cast<std::size_t>(y) * width + x] = read(live.pixels, live.stride, x, y);
 
-        restore_result result;
-        result.boxes.reserve(boxes.size());
-        push_pull inpaint;
-        for (const restore_box& box : boxes) {
-            restored_box report{};
+        // Where each box restores: the text box, the zone that may be masked and the patch
+        // around it, or why it cannot be restored.
+        struct placement final {
+            const char* invalid{};
+            float line_height{};
+            int reach{};
+            box_i text, zone, area;
+        };
+        const auto place = [&](const restore_box& box) {
+            placement at{};
             const rect_f bounds = box.bounds;
             if (!std::isfinite(bounds.x) || !std::isfinite(bounds.y) || !std::isfinite(bounds.width) ||
                 !std::isfinite(bounds.height) || bounds.width <= 0.0F || bounds.height <= 0.0F) {
-                report.fallback_reason = "invalid box";
-                result.boxes.push_back(report);
-                continue;
+                at.invalid = "invalid box";
+                return at;
             }
-            const float line_height = box.line_height > 0.0F && std::isfinite(box.line_height)
+            at.line_height = box.line_height > 0.0F && std::isfinite(box.line_height)
                 ? box.line_height : bounds.height;
-            const box_i text{
+            at.text = {
                 std::clamp(static_cast<int>(std::floor(bounds.x)), 0, width),
                 std::clamp(static_cast<int>(std::floor(bounds.y)), 0, height),
                 std::clamp(static_cast<int>(std::ceil(bounds.x + bounds.width)), 0, width),
                 std::clamp(static_cast<int>(std::ceil(bounds.y + bounds.height)), 0, height)};
-            if (text.width() <= 0 || text.height() <= 0) {
-                report.fallback_reason = "box outside the captured frame";
-                result.boxes.push_back(report);
-                continue;
+            if (at.text.width() <= 0 || at.text.height() <= 0) {
+                at.invalid = "box outside the captured frame";
+                return at;
             }
             // OCR boxes are tight around the glyph fill; an outline or a soft drop shadow reaches
             // this far past it, so the zone that may be masked includes it and the ring beyond
             // stays real surroundings.
-            const int reach = std::clamp(static_cast<int>(std::lround(line_height * tuning.reach_per_line_height)),
+            at.reach = std::clamp(static_cast<int>(std::lround(at.line_height * tuning.reach_per_line_height)),
                 static_cast<int>(tuning.reach_minimum), static_cast<int>(tuning.reach_maximum));
-            const int margin = reach;
-            const box_i zone = expand(text, margin, width, height);
-            const box_i area = expand(text, 2 * margin, width, height);
+            at.zone = expand(at.text, at.reach, width, height);
+            at.area = expand(at.text, 2 * at.reach, width, height);
+            return at;
+        };
+
+        const auto restore_one = [&](const restore_box& box, const placement& at, push_pull& inpaint) {
+            restored_box report{};
+            if (at.invalid != nullptr) {
+                report.fallback_reason = at.invalid;
+                return report;
+            }
+            const rect_f bounds = box.bounds;
+            const float line_height = at.line_height;
+            const box_i text = at.text, zone = at.zone, area = at.area;
+            const int reach = at.reach, margin = reach;
             const int pw = area.width(), ph = area.height();
             const std::size_t count = static_cast<std::size_t>(pw) * static_cast<std::size_t>(ph);
             const auto local = [&](const int x, const int y) {
@@ -413,13 +431,46 @@ restore_result restore_text_background(
                     in_zone[local(x, y)] = zone.contains(x, y) ? 1U : 0U;
                 }
 
-            // Surroundings: the ring between the zone and the patch. Texture is the mean
-            // neighbour difference there, which ignores smooth gradients and catches busy scenes.
+            // Surroundings: the ring between the zone and the patch. A ring pixel is busy when it
+            // differs from a ring neighbour by more than plain surroundings do. When most of the
+            // ring is plain, the busy rest (a picture beside a caption, a frame line, a neighbouring
+            // line's glyphs) is ignored: it is not the background under this line.
+            std::vector<std::uint8_t> busy(count);
+            {
+                std::size_t ring_count{}, busy_count{};
+                for (int y = area.top; y < area.bottom; ++y)
+                    for (int x = area.left; x < area.right; ++x) {
+                        if (in_zone[local(x, y)] != 0U) continue;
+                        ++ring_count;
+                        const rgb value = source[local(x, y)];
+                        for (const auto [dx, dy] : {std::pair{1, 0}, std::pair{-1, 0}, std::pair{0, 1}, std::pair{0, -1}}) {
+                            const int nx = x + dx, ny = y + dy;
+                            if (!area.contains(nx, ny) || in_zone[local(nx, ny)] != 0U) continue;
+                            const rgb other = source[local(nx, ny)];
+                            if ((std::abs(value.r - other.r) + std::abs(value.g - other.g) + std::abs(value.b - other.b)) / 3.0F >
+                                tuning.plain_surroundings_texture) {
+                                busy[local(x, y)] = 1U;
+                                ++busy_count;
+                                break;
+                            }
+                        }
+                    }
+                if (static_cast<float>(ring_count - busy_count) < tuning.quiet_surroundings_share * static_cast<float>(ring_count))
+                    std::ranges::fill(busy, std::uint8_t{});
+            }
+            // Pixels the restoration may not draw from: the given ones plus the ignored busy ring.
+            std::vector<std::uint8_t> hidden(count);
+            const auto hide = [&](const std::vector<std::uint8_t>& unknown) -> const std::vector<std::uint8_t>& {
+                for (std::size_t index{}; index < count; ++index) hidden[index] = unknown[index] | busy[index];
+                return hidden;
+            };
+            // Texture is the mean neighbour difference over the ring, which ignores smooth
+            // gradients and catches busy scenes.
             double texture_sum{}, ring_red{}, ring_green{}, ring_blue{};
             std::size_t texture_pairs{}, ring_pixels{};
             for (int y = area.top; y < area.bottom; ++y)
                 for (int x = area.left; x < area.right; ++x) {
-                    if (in_zone[local(x, y)] != 0U) continue;
+                    if (in_zone[local(x, y)] != 0U || busy[local(x, y)] != 0U) continue;
                     const rgb value = source[local(x, y)];
                     ring_red += value.r;
                     ring_green += value.g;
@@ -427,7 +478,8 @@ restore_result restore_text_background(
                     ++ring_pixels;
                     for (const auto [dx, dy] : {std::pair{1, 0}, std::pair{0, 1}}) {
                         const int nx = x + dx, ny = y + dy;
-                        if (nx >= area.right || ny >= area.bottom || in_zone[local(nx, ny)] != 0U) continue;
+                        if (nx >= area.right || ny >= area.bottom || in_zone[local(nx, ny)] != 0U ||
+                            busy[local(nx, ny)] != 0U) continue;
                         const rgb other = source[local(nx, ny)];
                         texture_sum += (std::abs(value.r - other.r) + std::abs(value.g - other.g) +
                             std::abs(value.b - other.b)) / 3.0;
@@ -462,14 +514,14 @@ restore_result restore_text_background(
             // gradients included.
             std::vector<rgb> estimate = source;
             std::vector<std::uint8_t> mask(count);
-            if (ring_pixels != 0U && !inpaint.fill(estimate, in_zone, pw, ph)) estimate = source;
+            if (ring_pixels != 0U && !inpaint.fill(estimate, hide(in_zone), pw, ph)) estimate = source;
             const std::vector<rgb> surroundings = estimate;
             for (std::size_t index{}; index < count; ++index) mask[index] = certain(index, estimate) ? 1U : 0U;
             // Pass 2: re-estimate with only the certain glyph pixels removed, which brings the
             // estimate close to the glyphs, and take the glyph pixels it reveals.
             estimate = source;
-            if (std::ranges::any_of(mask, [](const std::uint8_t value) { return value != 0U; }) &&
-                !inpaint.fill(estimate, mask, pw, ph)) estimate = source;
+            if (std::ranges::any_of(hide(mask), [](const std::uint8_t value) { return value != 0U; }) &&
+                !inpaint.fill(estimate, hidden, pw, ph)) estimate = source;
             for (std::size_t index{}; index < count; ++index)
                 if (certain(index, estimate)) mask[index] = 1U;
             const std::vector<std::uint8_t> core = mask;
@@ -612,8 +664,7 @@ restore_result restore_text_background(
             if (masked == 0U && report.source != restore_source::translucent) {
                 report.source = restore_source::untouched;
                 report.confidence = 1.0F;
-                result.boxes.push_back(report);
-                continue;
+                return report;
             }
 
             // A confirmed text-free frame of the same place is exact, as long as the scene around
@@ -639,7 +690,7 @@ restore_result restore_text_background(
             }
 
             if (report.source != restore_source::clean_frame) {
-                if (!inpaint.fill(source, mask, pw, ph)) {
+                if (!inpaint.fill(source, hide(mask), pw, ph)) {
                     report.source = restore_source::translucent;
                     report.fallback_reason = "no unmasked pixel to restore from";
                 }
@@ -661,9 +712,16 @@ restore_result restore_text_background(
             // A box whose restoration is not trusted has no trusted glyph mask to measure either.
             if (report.source == restore_source::translucent) report.glyphs = {};
 
+            // The ignored busy ring is drawn as captured; it was only kept out of the fill.
+            const auto uncover_busy = [&] {
+                for (int y = area.top; y < area.bottom; ++y)
+                    for (int x = area.left; x < area.right; ++x)
+                        if (busy[local(x, y)] != 0U) source[local(x, y)] = current[static_cast<std::size_t>(y) * width + x];
+            };
             std::vector<float> alpha(count);
             if (report.source == restore_source::translucent) {
                 // Translucent blurred backing over the whole box, fading out across the ring.
+                uncover_busy();
                 source = blurred(source, pw, ph,
                     static_cast<std::uint32_t>((std::max)(static_cast<long>(tuning.translucent_blur_minimum),
                         std::lround(line_height / tuning.translucent_blur_line_height))), maximum_bytes);
@@ -688,7 +746,7 @@ restore_result restore_text_background(
                     double deviation{};
                     std::size_t samples{};
                     for (std::size_t index{}; index < count; ++index)
-                        if (mask[index] == 0U) {
+                        if (hidden[index] == 0U) {
                             deviation += (std::abs(source[index].r - smooth[index].r) +
                                 std::abs(source[index].g - smooth[index].g) + std::abs(source[index].b - smooth[index].b)) / 3.0;
                             ++samples;
@@ -707,7 +765,7 @@ restore_result restore_text_background(
                             for (int attempt{}; attempt < attempts && limit > 0.0F; ++attempt) {
                                 const int sx = x + static_cast<int>(std::lround((hash01(tx, ty, 2 * attempt) * 2.0F - 1.0F) * grain_reach));
                                 const int sy = y + static_cast<int>(std::lround((hash01(tx, ty, 2 * attempt + 1) * 2.0F - 1.0F) * grain_reach));
-                                if (!area.contains(sx, sy) || mask[local(sx, sy)] != 0U) continue;
+                                if (!area.contains(sx, sy) || hidden[local(sx, sy)] != 0U) continue;
                                 const std::size_t from = local(sx, sy);
                                 const rgb residual{source[from].r - smooth[from].r, source[from].g - smooth[from].g,
                                     source[from].b - smooth[from].b};
@@ -718,6 +776,7 @@ restore_result restore_text_background(
                             source[index] = {smooth[index].r + grain.r, smooth[index].g + grain.g, smooth[index].b + grain.b};
                         }
                 }
+                uncover_busy();
                 // Full coverage on the mask, then two feather steps into the live game.
                 for (std::size_t index{}; index < count; ++index) alpha[index] = mask[index] != 0U ? 1.0F : 0.0F;
                 for (const float level : {2.0F / 3.0F, 1.0F / 3.0F}) {
@@ -749,8 +808,46 @@ restore_result restore_text_background(
                     patch[offset + 2U] = to_byte(value.r * coverage);
                     patch[offset + 3U] = to_byte(coverage * 255.0F);
                 }
-            result.boxes.push_back(report);
+            return report;
+        };
+
+        // Each box is restored over the pixels the earlier ones restored, and its patch is laid
+        // over theirs. Only boxes whose patches overlap depend on each other, so the boxes run in
+        // waves, each box after every earlier box it overlaps and side by side with the rest of
+        // its wave: the result is the same as one after another.
+        std::vector<placement> places;
+        places.reserve(boxes.size());
+        for (const restore_box& box : boxes) places.push_back(place(box));
+        std::vector<std::size_t> wave(boxes.size());
+        std::size_t waves{};
+        for (std::size_t index{}; index < places.size(); ++index) {
+            const box_i a = places[index].area;
+            for (std::size_t earlier{}; earlier < index; ++earlier) {
+                const box_i b = places[earlier].area;
+                if (places[index].invalid == nullptr && places[earlier].invalid == nullptr &&
+                    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom)
+                    wave[index] = (std::max)(wave[index], wave[earlier] + 1U);
+            }
+            waves = (std::max)(waves, wave[index] + 1U);
         }
+        restore_result result;
+        result.boxes.resize(boxes.size());
+        std::atomic<bool> failed{};
+        std::vector<std::size_t> members;
+        for (std::size_t current_wave{}; current_wave < waves; ++current_wave) {
+            members.clear();
+            for (std::size_t index{}; index < wave.size(); ++index)
+                if (wave[index] == current_wave) members.push_back(index);
+            std::for_each(std::execution::par, members.begin(), members.end(), [&](const std::size_t index) {
+                try {
+                    push_pull inpaint;
+                    result.boxes[index] = restore_one(boxes[index], places[index], inpaint);
+                } catch (...) {
+                    failed.store(true);
+                }
+            });
+        }
+        if (failed.load()) return {};
         result.patch = make_background_frame(patch, live.width, live.height, stride, maximum_bytes);
         if (!result.patch) return {};
         return result;
