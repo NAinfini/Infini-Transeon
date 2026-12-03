@@ -128,6 +128,7 @@ public sealed record RuntimeProcessingConfiguration
         int detectionLongEdge,
         bool scanRemainingArea,
         int remainingAreaIntervalMilliseconds,
+        int confirmationDelayMilliseconds,
         IEnumerable<RuntimeProcessingRegion> regions)
     {
         ArgumentNullException.ThrowIfNull(targetInstanceId);
@@ -140,6 +141,8 @@ public sealed record RuntimeProcessingConfiguration
             throw new ArgumentOutOfRangeException(nameof(detectionLongEdge));
         if (remainingAreaIntervalMilliseconds is < 100 or > 3_600_000)
             throw new ArgumentOutOfRangeException(nameof(remainingAreaIntervalMilliseconds));
+        if (confirmationDelayMilliseconds is < 0 or > 3_600_000)
+            throw new ArgumentOutOfRangeException(nameof(confirmationDelayMilliseconds));
         RuntimeProcessingRegion[] regionArray = regions.ToArray();
         if (regionArray.Length > RuntimeCapabilities.VersionOne.MaxRegionsPerTarget ||
             regionArray.Select(item => item.RegionId).Distinct().Count() != regionArray.Length)
@@ -152,6 +155,7 @@ public sealed record RuntimeProcessingConfiguration
         DetectionLongEdge = detectionLongEdge;
         ScanRemainingArea = scanRemainingArea;
         RemainingAreaIntervalMilliseconds = remainingAreaIntervalMilliseconds;
+        ConfirmationDelayMilliseconds = confirmationDelayMilliseconds;
         Regions = Array.AsReadOnly(regionArray);
     }
 
@@ -162,6 +166,13 @@ public sealed record RuntimeProcessingConfiguration
     public int DetectionLongEdge { get; }
     public bool ScanRemainingArea { get; }
     public int RemainingAreaIntervalMilliseconds { get; }
+
+    /// <summary>
+    /// How long the screen must have shown an unchanged image (counted from when its newest
+    /// frame was captured) before a look confirms it. Change detection stops reading an image
+    /// once it was confirmed, so the confirming look decides whether a changed text has settled.
+    /// </summary>
+    public int ConfirmationDelayMilliseconds { get; }
     public IReadOnlyList<RuntimeProcessingRegion> Regions { get; }
 }
 
@@ -205,7 +216,7 @@ public sealed record RuntimeProcessingConfigurationAcknowledgement
 
 public static class RuntimeProcessingConfigurationPayloadCodec
 {
-    public const int SchemaVersion = 5;
+    public const int SchemaVersion = 6;
     public const int FixedPayloadBytes = 72;
     public const int FixedRegionBytes = 80;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
@@ -233,6 +244,7 @@ public static class RuntimeProcessingConfigurationPayloadCodec
         BinaryPrimitives.WriteInt32LittleEndian(bytes[56..], value.DetectionLongEdge);
         BinaryPrimitives.WriteInt32LittleEndian(bytes[60..], value.RemainingAreaIntervalMilliseconds);
         bytes[64] = value.ScanRemainingArea ? (byte)1 : (byte)0;
+        BinaryPrimitives.WriteInt32LittleEndian(bytes[68..], value.ConfirmationDelayMilliseconds);
         int offset = FixedPayloadBytes;
         foreach (var entry in entries)
         {
@@ -271,7 +283,7 @@ public static class RuntimeProcessingConfigurationPayloadCodec
         int count = payload.Length >= 8 ? BinaryPrimitives.ReadInt32LittleEndian(payload[4..]) : -1;
         if (payload.Length < FixedPayloadBytes || BinaryPrimitives.ReadInt32LittleEndian(payload) != SchemaVersion ||
             count < 0 || count > RuntimeCapabilities.VersionOne.MaxRegionsPerTarget ||
-            payload[64] > 1 || payload[65..72].IndexOfAnyExcept((byte)0) >= 0)
+            payload[64] > 1 || payload[65..68].IndexOfAnyExcept((byte)0) >= 0)
             throw new InvalidDataException("Processing configuration header is invalid.");
         int offset = FixedPayloadBytes;
         var regions = new List<RuntimeProcessingRegion>(count);
@@ -325,6 +337,7 @@ public static class RuntimeProcessingConfigurationPayloadCodec
                 BinaryPrimitives.ReadInt32LittleEndian(payload[56..]),
                 payload[64] == 1,
                 BinaryPrimitives.ReadInt32LittleEndian(payload[60..]),
+                BinaryPrimitives.ReadInt32LittleEndian(payload[68..]),
                 regions);
         }
         catch (Exception exception) when (exception is ArgumentException or OverflowException or DecoderFallbackException)

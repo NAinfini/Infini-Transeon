@@ -1,5 +1,10 @@
 namespace InfiniTranseon.Core.Ocr;
 
+/// <param name="MinimumDelay">
+/// How long the screen must have shown a changed image unchanged before a look confirms it. The
+/// live runtime passes it to EngineHost as the confirmation delay, which measures it on frame
+/// capture time.
+/// </param>
 public sealed record TextStabilizerOptions(
     int StableFrameCount,
     TimeSpan MinimumDelay,

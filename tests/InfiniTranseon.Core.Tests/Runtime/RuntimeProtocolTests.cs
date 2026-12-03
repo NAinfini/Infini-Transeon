@@ -299,6 +299,7 @@ public sealed class RuntimeProtocolTests
             detectionLongEdge: 1920,
             scanRemainingArea: true,
             remainingAreaIntervalMilliseconds: 1000,
+            confirmationDelayMilliseconds: 150,
             [new RuntimeProcessingRegion(
                 new RegionId(Guid.NewGuid()),
                 new NormalizedRect(0.1, 0.6, 0.8, 0.3),
@@ -327,6 +328,7 @@ public sealed class RuntimeProtocolTests
         Assert.Equal(value.DetectionLongEdge, decoded.DetectionLongEdge);
         Assert.Equal(value.ScanRemainingArea, decoded.ScanRemainingArea);
         Assert.Equal(value.RemainingAreaIntervalMilliseconds, decoded.RemainingAreaIntervalMilliseconds);
+        Assert.Equal(value.ConfirmationDelayMilliseconds, decoded.ConfirmationDelayMilliseconds);
         Assert.Equal(value.Regions, decoded.Regions);
         Assert.True(decoded.Regions[0].OnDemand);
         Assert.True(decoded.Regions[0].VisionFallback);
@@ -341,7 +343,7 @@ public sealed class RuntimeProtocolTests
         Assert.Throws<InvalidDataException>(() =>
             RuntimeProcessingConfigurationPayloadCodec.Decode(new byte[55]));
         Assert.Throws<ArgumentOutOfRangeException>(() => new RuntimeProcessingConfiguration(
-            target, 10, Guid.NewGuid(), 4, 1921, false, 1000, []));
+            target, 10, Guid.NewGuid(), 4, 1921, false, 1000, 150, []));
     }
 
     [Fact]

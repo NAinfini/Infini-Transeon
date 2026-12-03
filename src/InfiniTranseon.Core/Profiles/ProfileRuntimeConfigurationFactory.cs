@@ -11,6 +11,7 @@ public static class ProfileRuntimeConfigurationFactory
         long configurationRevision,
         Guid profileId,
         long profileRevision,
+        TimeSpan confirmationDelay,
         Func<string, RuntimeOcrBackend>? ocrBackendResolver = null)
     {
         ArgumentNullException.ThrowIfNull(target);
@@ -44,6 +45,7 @@ public static class ProfileRuntimeConfigurationFactory
             target.DetectionLongEdge,
             target.ScanRemainingArea,
             ToMilliseconds(target.RemainingAreaInterval, 100, nameof(target.RemainingAreaInterval)),
+            ToMilliseconds(confirmationDelay, 0, nameof(confirmationDelay)),
             regions);
     }
 

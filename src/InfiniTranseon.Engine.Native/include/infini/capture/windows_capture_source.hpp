@@ -43,6 +43,7 @@ struct captured_frame final {
     std::uint32_t width{};
     std::uint32_t height{};
     std::uint32_t dpi{};
+    // Performance-counter time Windows captured the frame; a frame offered again keeps it.
     std::int64_t qpc_timestamp{};
     LUID adapter_luid{};
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;

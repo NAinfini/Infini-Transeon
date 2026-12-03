@@ -32,6 +32,7 @@ public sealed class RuntimeEngineEventDispatcher
     private readonly int _maximumConcurrentCloudOcr;
     private readonly RuntimeLocalOcrEventHandler? _localOcr;
     private readonly ConcurrentDictionary<string, byte> _droppedCodes = new(StringComparer.Ordinal);
+    private readonly Action<string> _ocrWorkDropped;
 
     public RuntimeEngineEventDispatcher(
         RuntimeCloudOcrEventHandler cloudOcr,
@@ -39,7 +40,8 @@ public sealed class RuntimeEngineEventDispatcher
         Func<TargetLifecycleEvent, CancellationToken, ValueTask> targetLifecycle,
         Func<RuntimeBudgetSnapshot, CancellationToken, ValueTask>? budgetSnapshot = null,
         int maximumConcurrentCloudOcr = 4,
-        RuntimeLocalOcrEventHandler? localOcr = null)
+        RuntimeLocalOcrEventHandler? localOcr = null,
+        Action<string>? ocrWorkDropped = null)
     {
         ArgumentNullException.ThrowIfNull(cloudOcr);
         ArgumentNullException.ThrowIfNull(ocrResult);
@@ -54,6 +56,8 @@ public sealed class RuntimeEngineEventDispatcher
         _budgetSnapshot = budgetSnapshot;
         _maximumConcurrentCloudOcr = maximumConcurrentCloudOcr;
         _localOcr = localOcr;
+        _ocrWorkDropped = ocrWorkDropped ?? (code => Trace.TraceWarning(
+            $"InfiniTranseon OCR: work dropped ({code})."));
     }
 
     public async ValueTask DispatchAsync(
@@ -237,10 +241,9 @@ public sealed class RuntimeEngineEventDispatcher
             }
             catch (RuntimeOcrWorkDroppedException dropped)
             {
-                if (_droppedCodes.TryAdd(dropped.Code, 0))
-                    Trace.TraceWarning(
-                        $"InfiniTranseon OCR: work dropped ({dropped.Code}); later drops with " +
-                        "this code are not logged again.");
+                // Reported once per code for the dispatcher's run; later drops with that code are
+                // not reported again.
+                if (_droppedCodes.TryAdd(dropped.Code, 0)) _ocrWorkDropped(dropped.Code);
             }
         }
     }

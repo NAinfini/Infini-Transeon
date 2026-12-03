@@ -19,7 +19,6 @@ public sealed class OcrTextGenerationGate
         public string EmittedText { get; set; } = string.Empty;
         public NormalizedRect[] EmittedBounds { get; set; } = [];
         public int ConsecutiveFrames { get; set; }
-        public DateTimeOffset PendingSince { get; set; }
         public DateTimeOffset SequenceStarted { get; set; }
     }
 
@@ -40,10 +39,8 @@ public sealed class OcrTextGenerationGate
 
     /// <summary>
     /// Records when the engine handed over the crop the next OCR result of <paramref name="source"/>
-    /// reads. The minimum delay between two observations is measured between their crops, which is
-    /// when the screen was looked at: a confirming crop of an unchanged image is answered from the
-    /// OCR cache in milliseconds, so result times would put two looks taken hundreds of milliseconds
-    /// apart only the crop time apart. Results with no recorded crop are timed on arrival.
+    /// reads, so the maximum wait is measured between looks at the screen rather than between OCR
+    /// answers. Results with no recorded crop are timed on arrival.
     /// </summary>
     public void ObserveCrop(SourceGenerationToken source, DateTimeOffset receivedAtUtc)
     {
@@ -112,7 +109,6 @@ public sealed class OcrTextGenerationGate
                 {
                     PendingText = processed.NormalizedText,
                     ConsecutiveFrames = 1,
-                    PendingSince = lookedAtUtc,
                     SequenceStarted = lookedAtUtc,
                 };
                 _tracks.Add(key, state);
@@ -127,11 +123,13 @@ public sealed class OcrTextGenerationGate
                 if (state.PendingText == state.EmittedText) state.SequenceStarted = lookedAtUtc;
                 state.PendingText = processed.NormalizedText;
                 state.ConsecutiveFrames = 1;
-                state.PendingSince = lookedAtUtc;
             }
 
-            bool stable = state.ConsecutiveFrames >= _options.StableFrameCount &&
-                lookedAtUtc - state.PendingSince >= _options.MinimumDelay;
+            // Two equal reads settle a change. EngineHost sends the read that confirms a changed
+            // crop only once the screen has shown it for the confirmation delay, and stops reading
+            // an image once it was confirmed, so a time check here could only reject a
+            // confirmation that no further read would follow.
+            bool stable = state.ConsecutiveFrames >= _options.StableFrameCount;
             bool forced = lookedAtUtc - state.SequenceStarted >= _options.MaximumWait;
             bool explicitlyRequested = result.ExecutionToken.IsManual;
             // Start translating the first readable screen immediately. Waiting for another OCR
