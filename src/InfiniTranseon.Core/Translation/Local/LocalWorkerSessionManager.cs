@@ -4,6 +4,13 @@ namespace InfiniTranseon.Core.Translation.Local;
 
 public sealed record LocalWorkerSessionManagerOptions(TimeSpan IdleTimeout, bool PinWarm)
 {
+    /// <summary>
+    /// A pinned worker runs until it is disposed; an unpinned one stops after
+    /// <c>onDemandIdleSeconds</c> in <c>local-worker.json</c> without a request.
+    /// </summary>
+    public static LocalWorkerSessionManagerOptions FromData(bool pinWarm) =>
+        new(LocalWorkerTuning.Default.OnDemandIdleTimeout, pinWarm);
+
     public void Validate()
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(IdleTimeout, TimeSpan.FromSeconds(5));

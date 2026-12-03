@@ -1,6 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using InfiniTranseon.Core.Ocr;
 
 namespace InfiniTranseon.Core.Tests.Ocr;
@@ -38,7 +35,7 @@ public sealed class PaddleOcrModelCatalogTests : IDisposable
     [Fact]
     public void ReportsNothingInstalledWhenTheRootIsAbsent()
     {
-        var catalog = new ManagedPaddleOcrModelCatalog(_root);
+        var catalog = new ManagedPaddleOcrModelCatalog(_root, Usable);
         Assert.Empty(catalog.InstalledLanguageTags);
         Assert.False(catalog.TryResolve("ja", PaddleOcrTier.Balanced, out _));
     }
@@ -54,7 +51,7 @@ public sealed class PaddleOcrModelCatalogTests : IDisposable
     {
         Install("ppocr-v6-small-rec", "6.0.0");
         Install("ppocr-v5-rec-ko", "5.0.0");
-        var catalog = new ManagedPaddleOcrModelCatalog(_root);
+        var catalog = new ManagedPaddleOcrModelCatalog(_root, Usable);
         Assert.Empty(catalog.InstalledLanguageTags);
         Assert.False(catalog.TryResolve("ja-JP", PaddleOcrTier.Balanced, out _));
 
@@ -86,24 +83,21 @@ public sealed class PaddleOcrModelCatalogTests : IDisposable
 
     /// <summary>
     /// An approved update publishes the new version before retiring the old one, so both are on disk
-    /// for a moment. The app must already be running the new files by then. A newer copy whose model
-    /// was changed (same size, other bytes) or never finished is not used; the older intact one is.
+    /// for a moment. The app must already be running the new files by then. A newer copy the package
+    /// check refuses (changed, unfinished, not in the signed catalog) is not used; the older one is.
     /// </summary>
     [Fact]
-    public void PrefersTheNewestIntactVersionWhileAnOldCopyIsStillPresent()
+    public void PrefersTheNewestUsableVersionWhileAnOldCopyIsStillPresent()
     {
         Install("ppocr-v6-small-det", "6.0.0");
         Install("ppocr-v6-small-det", "6.10.0");
         Install("ppocr-v6-small-rec", "6.0.0");
 
-        Assert.True(new ManagedPaddleOcrModelCatalog(_root)
+        Assert.True(new ManagedPaddleOcrModelCatalog(_root, Usable)
             .TryResolve("en", PaddleOcrTier.Balanced, out PaddleOcrModelSet? resolved));
         Assert.Equal(Model("ppocr-v6-small-det", "6.10.0"), resolved!.DetectionModelPath);
 
-        File.WriteAllText(Model("ppocr-v6-small-det", "6.10.0"), "not a real modeL");
-        Directory.CreateDirectory(Path.GetDirectoryName(Model("ppocr-v6-small-det", "6.11.0"))!);
-        File.WriteAllText(Model("ppocr-v6-small-det", "6.11.0"), "not a real model");
-        Assert.True(new ManagedPaddleOcrModelCatalog(_root)
+        Assert.True(new ManagedPaddleOcrModelCatalog(_root, (_, version) => version == "6.10.0" ? "sha256" : null)
             .TryResolve("en", PaddleOcrTier.Balanced, out resolved));
         Assert.Equal(Model("ppocr-v6-small-det", "6.0.0"), resolved!.DetectionModelPath);
     }
@@ -118,7 +112,7 @@ public sealed class PaddleOcrModelCatalogTests : IDisposable
         Install("ppocr-v6-small-det", "6.0.0");
         Install("ppocr-v6-small-rec", "6.0.0");
 
-        var catalog = new ManagedPaddleOcrModelCatalog(_root);
+        var catalog = new ManagedPaddleOcrModelCatalog(_root, Usable);
         Assert.False(catalog.TryResolve("auto", PaddleOcrTier.Balanced, out _));
         Assert.False(catalog.TryResolve(null, PaddleOcrTier.Balanced, out _));
     }
@@ -153,35 +147,16 @@ public sealed class PaddleOcrModelCatalogTests : IDisposable
     private string Model(string modelId, string version) =>
         Path.Combine(_root, "packages", modelId, version, ManagedPaddleOcrModelCatalog.ModelFileName);
 
-    /// <summary>A package as the installer leaves it: the file and the marker that lists it.</summary>
+    /// <summary>Every package passes; the signed-catalog check itself is the app's and tested there.</summary>
+    private static string? Usable(string modelId, string version) => null;
+
     private void Install(
         string modelId,
         string version,
-        string fileName = ManagedPaddleOcrModelCatalog.ModelFileName,
-        string content = "not a real model")
+        string fileName = ManagedPaddleOcrModelCatalog.ModelFileName)
     {
         string directory = Path.Combine(_root, "packages", modelId, version);
         Directory.CreateDirectory(directory);
-        byte[] bytes = Encoding.UTF8.GetBytes(content);
-        File.WriteAllBytes(Path.Combine(directory, fileName), bytes);
-        File.WriteAllText(
-            Path.Combine(directory, "installation.json"),
-            JsonSerializer.Serialize(new
-            {
-                schemaVersion = 2,
-                catalogSequence = 1,
-                modelId,
-                version,
-                runtime = "test",
-                installedAtUtc = DateTimeOffset.UtcNow,
-                files = new[]
-                {
-                    new
-                    {
-                        relativePath = fileName,
-                        byteSize = bytes.LongLength,
-                        sha256 = Convert.ToHexString(SHA256.HashData(bytes)),
-                    },
-                },
-            }));
-    }}
+        File.WriteAllText(Path.Combine(directory, fileName), "not a real model");
+    }
+}

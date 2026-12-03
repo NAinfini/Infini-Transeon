@@ -53,10 +53,11 @@ public interface IPaddleOcrModelCatalog
 /// generation when the catalog has one (Korean: PP-OCRv5 <c>ppocr-v5-rec-ko</c>). The accurate tier
 /// adds the PaddleOCR-VL package (<c>paddleocr-vl-1.6</c>: a GGUF model and its vision projector).
 ///
-/// When several explicitly installed versions of a package are present, the newest intact one wins
-/// (<see cref="ModelPackageService.IsInstalledIntact"/>: its marker's files present with their
-/// recorded size and SHA-256), so an approved update takes effect the moment its directory is
-/// published, and a newer copy that is incomplete or changed never shadows a working older one.
+/// A package is used only when the caller's check passes it; the app checks its files against the
+/// signed model catalog, so a package whose files or marker changed after install is never loaded.
+/// When several versions of a package are present, the newest that passes wins, so an approved
+/// update takes effect the moment its directory is published, and a newer copy that is incomplete
+/// or changed never shadows a working older one.
 /// </summary>
 public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
 {
@@ -78,15 +79,18 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
     private static readonly IReadOnlyDictionary<string, string> LanguageRecognizers =
         new Dictionary<string, string>(StringComparer.Ordinal) { ["ko"] = "ppocr-v5-rec-ko" };
 
-    private readonly string _managedRoot;
     private readonly string _packagesRoot;
+    private readonly Func<string, string, string?> _packageProblem;
     private readonly HashSet<string> _skipped = new(StringComparer.OrdinalIgnoreCase);
 
-    public ManagedPaddleOcrModelCatalog(string managedRoot)
+    /// <param name="managedRoot">The model root that holds <c>packages/{modelId}/{version}</c>.</param>
+    /// <param name="packageProblem">Why a package (model id, version) must not be used, or null.</param>
+    public ManagedPaddleOcrModelCatalog(string managedRoot, Func<string, string, string?> packageProblem)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(managedRoot);
-        _managedRoot = Path.GetFullPath(managedRoot);
-        _packagesRoot = Path.Combine(_managedRoot, PackagesDirectory);
+        ArgumentNullException.ThrowIfNull(packageProblem);
+        _packagesRoot = Path.Combine(Path.GetFullPath(managedRoot), PackagesDirectory);
+        _packageProblem = packageProblem;
     }
 
     public IReadOnlyList<string> InstalledLanguageTags
@@ -219,7 +223,7 @@ public sealed class ManagedPaddleOcrModelCatalog : IPaddleOcrModelCatalog
                          CompareVersions(Path.GetFileName(right), Path.GetFileName(left)))))
         {
             string version = Path.GetFileName(candidate);
-            if (ModelPackageService.IsInstalledIntact(_managedRoot, modelId, version, out string? problem))
+            if (_packageProblem(modelId, version) is not { } problem)
             {
                 return candidate;
             }

@@ -328,6 +328,62 @@ public sealed class LocalModelManagementTests
         Assert.False(Directory.Exists(package));
     }
 
+    /// <summary>
+    /// Local OCR loads a package only when its files match the signed catalog. A model file swapped
+    /// for other bytes of the same size, with the installation marker rewritten to match it, passes
+    /// any check that trusts the marker; it must still be refused.
+    /// </summary>
+    [Fact]
+    public async Task OcrPackageWhoseFilesNoLongerMatchTheSignedCatalogIsNotUsed()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var temp = new TempDirectory();
+        string catalogPath = Path.Combine(temp.Path, "catalog.json");
+        await File.WriteAllTextAsync(catalogPath, SignedOcrCatalog, ct);
+        string models = Path.Combine(temp.Path, "models");
+        InstallOcrPackage(models, "ppocr-v6-small-det", "det-model", "det-yml");
+        InstallOcrPackage(models, "ppocr-v6-small-rec", "rec-model", "rec-yml");
+        LocalModelManagementService manager = CreateService(temp.Path, catalogPath, () => new HttpClient());
+        var ocr = new InfiniTranseon.Core.Ocr.ManagedPaddleOcrModelCatalog(models, manager.SignedPackageProblem);
+
+        Assert.True(ocr.TryResolve("ja", InfiniTranseon.Core.Ocr.PaddleOcrTier.Balanced, out _));
+
+        InstallOcrPackage(models, "ppocr-v6-small-det", "det-modeX", "det-yml");
+        Assert.Equal("marker", manager.SignedPackageProblem("ppocr-v6-small-det", "6.0.0"));
+        Assert.False(ocr.TryResolve("ja", InfiniTranseon.Core.Ocr.PaddleOcrTier.Balanced, out _));
+    }
+
+    /// <summary>Writes a package and an installation marker that lists exactly what was written.</summary>
+    private static void InstallOcrPackage(string models, string modelId, string onnx, string yml)
+    {
+        string directory = Path.Combine(models, "packages", modelId, "6.0.0");
+        Directory.CreateDirectory(directory);
+        var files = new List<object>();
+        foreach ((string name, string content) in new[] { ("inference.onnx", onnx), ("inference.yml", yml) })
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(content);
+            File.WriteAllBytes(Path.Combine(directory, name), bytes);
+            files.Add(new
+            {
+                relativePath = name,
+                byteSize = bytes.LongLength,
+                sha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)),
+            });
+        }
+        File.WriteAllText(
+            Path.Combine(directory, "installation.json"),
+            System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schemaVersion = 2,
+                catalogSequence = 1,
+                modelId,
+                version = "6.0.0",
+                runtime = LocalModelRuntimeAvailability.PpOcrOnnxRuntime,
+                installedAtUtc = DateTimeOffset.UtcNow,
+                files,
+            }));
+    }
+
     private static LocalModelManagementService CreateUsageTrackedService(
         string root,
         LocalModelManagementService.ModelUsageTracker usage,
@@ -393,6 +449,50 @@ public sealed class LocalModelManagementTests
               "keyId": "rfc8032",
               "algorithm": "Ed25519",
               "signature": "pNQPIOvpHj2MvRjPm76ZEj57XcgHVYfwSxlnu9jI7uVi6eqXgbHY1aXnB8XbIDYvDpi1P/v96Fy4UKBAndR1AQ=="
+            }
+          ]
+        }
+        """;
+
+    /// <summary>Two PP-OCR packages, signed with the RFC 8032 test key.</summary>
+    private const string SignedOcrCatalog = """
+        {
+          "schemaVersion": 1,
+          "catalogSequence": 1,
+          "publishedAtUtc": "2026-12-01T00:00:00+00:00",
+          "models": [
+            {
+              "modelId": "ppocr-v6-small-det",
+              "version": "6.0.0",
+              "licenseSpdx": "Apache-2.0",
+              "runtime": "ppocr-onnx-v6",
+              "opset": 14,
+              "architectures": ["win-x64"],
+              "downloadOrigins": ["https://models.example.test/"],
+              "files": [
+                { "relativePath": "inference.onnx", "byteSize": 9, "sha256": "99c09b3f09a17b1f626545eb1b8f732bd3bf621a603b6a948fb271dba7784585" },
+                { "relativePath": "inference.yml", "byteSize": 7, "sha256": "fe5060c7fb454f425e7b6a309aec1b90989f63c208f41d2cb864020187627f98" }
+              ]
+            },
+            {
+              "modelId": "ppocr-v6-small-rec",
+              "version": "6.0.0",
+              "licenseSpdx": "Apache-2.0",
+              "runtime": "ppocr-onnx-v6",
+              "opset": 14,
+              "architectures": ["win-x64"],
+              "downloadOrigins": ["https://models.example.test/"],
+              "files": [
+                { "relativePath": "inference.onnx", "byteSize": 9, "sha256": "3958092ac074021bc1fb33aa9a01ca1e182d1712b0ffd5212f069402105623ef" },
+                { "relativePath": "inference.yml", "byteSize": 7, "sha256": "b126a8f4cdccf33c31468c2455a426101a084c11e66a52010506f0ff9eb977b8" }
+              ]
+            }
+          ],
+          "signatures": [
+            {
+              "keyId": "rfc8032",
+              "algorithm": "Ed25519",
+              "signature": "EoeBnaDWyyFWug08FSvWARJrMufVgjuBbPEdTAJGylU2OJ2FeAx8AKn7IlmohDz8CST2bkd49wM/F8xz1R4IDA=="
             }
           ]
         }
