@@ -41,7 +41,8 @@ public sealed class PaddleOcrEngine : IDisposable
 {
     private readonly PaddleTextDetector _detector;
     private readonly PaddleTextRecognizer _recognizer;
-    private readonly VisionReadCache _visionReads = new(VisionOcrTuning.Default.ReadCacheEntries);
+    private readonly VisionReadCache _visionReads = new(
+        VisionOcrTuning.Default.ReadCacheEntries, VisionOcrTuning.Default.MoveTolerance);
 
     private PaddleOcrEngine(PaddleTextDetector detector, PaddleTextRecognizer recognizer)
     {
@@ -223,49 +224,193 @@ public sealed class PaddleOcrEngine : IDisposable
         // A block whose pixels were read before gives the same text: the reading is reused, so a
         // change elsewhere on the screen neither reads the unchanged blocks again nor lets the
         // model's reading of them differ from the last one.
-        string key = VisionReadCache.Key(crop);
-        if (_visionReads.Find(key) is { } known) return known;
+        Ink ink = Ink.Of(crop);
+        if (_visionReads.Find(ink) is { } known) return known;
         string? text = await vision(crop.Width, crop.Height, crop.Pixels, tuning.MaximumOutputCharacters, cancellationToken)
             .ConfigureAwait(false);
-        if (text is not null) _visionReads.Store(key, text);
+        if (text is not null) _visionReads.Store(ink, text);
         return text;
     }
 
-    /// <summary>The last readings of block images by the vision model, keyed by the image, least recently used out.</summary>
-    private sealed class VisionReadCache(int capacity)
+    /// <summary>
+    /// The last readings of block images by the vision model, least recently used out. A block is
+    /// known by its ink (see <see cref="Ink"/>), so a line that only moved, as on a scrolled page, is
+    /// read from here instead of by the model again.
+    /// </summary>
+    internal sealed class VisionReadCache(int capacity, int tolerance)
     {
-        private readonly Dictionary<string, (string Text, long Used)> _entries = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
         private long _clock;
 
-        public static string Key(RgbImage crop)
+        private sealed class Entry(string text, Ink ink)
         {
-            using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(
-                System.Security.Cryptography.HashAlgorithmName.SHA256);
-            hash.AppendData(BitConverter.GetBytes(crop.Width));
-            hash.AppendData(BitConverter.GetBytes(crop.Height));
-            hash.AppendData(crop.Pixels);
-            return Convert.ToHexString(hash.GetHashAndReset());
+            public string Text { get; } = text;
+            public Ink Ink { get; } = ink;
+            public long Used { get; set; }
         }
 
-        public string? Find(string key)
+        public string? Find(Ink ink)
         {
             lock (_entries)
             {
-                if (!_entries.TryGetValue(key, out var entry)) return null;
-                _entries[key] = (entry.Text, ++_clock);
-                return entry.Text;
+                Entry? found = _entries.GetValueOrDefault(ink.Hash) ?? _entries.Values.FirstOrDefault(entry =>
+                    Math.Abs(entry.Ink.Width - ink.Width) <= 2 && Math.Abs(entry.Ink.Height - ink.Height) <= 2 &&
+                    ink.Matches(entry.Ink, tolerance));
+                if (found is null) return null;
+                found.Used = ++_clock;
+                return found.Text;
             }
         }
 
-        public void Store(string key, string text)
+        public void Store(Ink ink, string text)
         {
             if (capacity == 0) return;
             lock (_entries)
             {
-                _entries[key] = (text, ++_clock);
+                _entries[ink.Hash] = new Entry(text, ink) { Used = ++_clock };
                 if (_entries.Count > capacity)
                     _entries.Remove(_entries.MinBy(item => item.Value.Used).Key);
             }
+        }
+    }
+
+    /// <summary>
+    /// The shades (luma) of a block's crop inside the rows and columns of one shade that frame it:
+    /// the detector boxes the same line a pixel or two differently wherever it stands. The OCR input
+    /// is resampled from the captured window, so a line that only moved also comes back with every
+    /// edge shifted by a fraction of a pixel. Two blocks show the same text when each pixel of one
+    /// lies within the shades of the other's 3 by 3 neighbourhood at that place, give or take the
+    /// tolerance, both ways round: a shift of under a pixel moves no shade further, while a stroke
+    /// the other block does not have (a comma's tail beside a full stop, another letter) stands
+    /// where the other block is plain.
+    /// </summary>
+    internal sealed class Ink
+    {
+        private Ink(int width, int height, byte[] shades, string hash)
+        {
+            Width = width;
+            Height = height;
+            Shades = shades;
+            Hash = hash;
+        }
+
+        public int Width { get; }
+
+        public int Height { get; }
+
+        public byte[] Shades { get; }
+
+        /// <summary>The exact colour pixels inside the frame, for an exact hit.</summary>
+        public string Hash { get; }
+
+        public static Ink Of(RgbImage crop)
+        {
+            byte[] luma = new byte[crop.Width * crop.Height];
+            for (int index = 0; index < luma.Length; index++)
+                luma[index] = (byte)((crop.Pixels[index * 3] * 299 + crop.Pixels[index * 3 + 1] * 587 +
+                    crop.Pixels[index * 3 + 2] * 114 + 500) / 1000);
+            bool Plain(int x0, int y0, int x1, int y1)
+            {
+                byte first = luma[y0 * crop.Width + x0];
+                for (int y = y0; y < y1; y++)
+                    for (int x = x0; x < x1; x++)
+                        if (luma[y * crop.Width + x] != first) return false;
+                return true;
+            }
+
+            bool PlainRow(int y) => Plain(0, y, crop.Width, y + 1);
+            int InkHeight(int y0, int y1)
+            {
+                while (y0 < y1 && PlainRow(y0)) y0++;
+                while (y1 > y0 && PlainRow(y1 - 1)) y1--;
+                return y1 - y0;
+            }
+
+            int top = 0, bottom = crop.Height, left = 0, right = crop.Width;
+            // A line crowding the one above or below brings a sliver of it into the crop, cut by the
+            // crop's edge and parted from the line by a plain row. It is left out when it is at most
+            // half as high as the rest, so the line is known again whether its crop caught the sliver
+            // or not. A tall block is vertical text, where a plain row parts two characters instead.
+            if (crop.Width >= crop.Height)
+            {
+                if (!PlainRow(0))
+                {
+                    int gap = 1;
+                    while (gap < crop.Height && !PlainRow(gap)) gap++;
+                    if (gap < crop.Height && gap * 2 <= InkHeight(gap, crop.Height)) top = gap;
+                }
+                if (!PlainRow(crop.Height - 1))
+                {
+                    int gap = crop.Height - 2;
+                    while (gap >= top && !PlainRow(gap)) gap--;
+                    if (gap >= top && (crop.Height - 1 - gap) * 2 <= InkHeight(top, gap)) bottom = gap;
+                }
+            }
+            while (top < bottom && Plain(0, top, crop.Width, top + 1)) top++;
+            while (bottom > top && Plain(0, bottom - 1, crop.Width, bottom)) bottom--;
+            // A column is plain in the shade of the plain rows around the frame, so a stroke that
+            // fills the frame's height (a stem, a bar) is not taken for background.
+            int background = top > 0 ? luma[(top - 1) * crop.Width] : bottom < crop.Height ? luma[bottom * crop.Width] : -1;
+            bool PlainColumn(int x) => Plain(x, top, x + 1, bottom) && (background < 0 || luma[top * crop.Width + x] == background);
+            while (top < bottom && left < right && PlainColumn(left)) left++;
+            while (top < bottom && right > left && PlainColumn(right - 1)) right--;
+            if (top == bottom || left == right) (top, bottom, left, right) = (0, crop.Height, 0, crop.Width);
+            int width = right - left, height = bottom - top;
+            // The frame keeps the ring of one pixel around it (the crop's edge repeated where the
+            // frame meets it): a glyph edge shifted by a fraction of a pixel fades into that ring.
+            byte[] shades = new byte[(width + 2) * (height + 2)];
+            for (int y = 0; y < height + 2; y++)
+                for (int x = 0; x < width + 2; x++)
+                    shades[y * (width + 2) + x] = luma[
+                        Math.Clamp(top + y - 1, 0, crop.Height - 1) * crop.Width + Math.Clamp(left + x - 1, 0, crop.Width - 1)];
+            using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(
+                System.Security.Cryptography.HashAlgorithmName.SHA256);
+            hash.AppendData(BitConverter.GetBytes(width));
+            hash.AppendData(BitConverter.GetBytes(height));
+            for (int y = top; y < bottom; y++)
+                hash.AppendData(crop.Pixels, (y * crop.Width + left) * 3, width * 3);
+            return new Ink(width, height, shades, Convert.ToHexString(hash.GetHashAndReset()));
+        }
+
+        /// <summary>Whether the two blocks show the same text, one placed against the other within a pixel.</summary>
+        public bool Matches(Ink other, int tolerance)
+        {
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    if (Within(this, other, dx, dy, tolerance) && Within(other, this, -dx, -dy, tolerance))
+                        return true;
+            return false;
+        }
+
+        // Every pixel of a, placed at (x + dx, y + dy) in b, lies within b's shades around that place.
+        // The two rows or columns the sizes may differ by fall outside b and are held against b's
+        // nearest edge, so a sliver of a neighbouring line that one crop caught and the other did not
+        // tells the two apart.
+        private static bool Within(Ink a, Ink b, int dx, int dy, int tolerance)
+        {
+            for (int y = 0; y < a.Height; y++)
+            {
+                int by = y + dy;
+                if (by < -2 || by >= b.Height + 2) return false;
+                by = Math.Clamp(by, 0, b.Height - 1);
+                for (int x = 0; x < a.Width; x++)
+                {
+                    int bx = x + dx;
+                    if (bx < -2 || bx >= b.Width + 2) return false;
+                    bx = Math.Clamp(bx, 0, b.Width - 1);
+                    int low = 255, high = 0;
+                    for (int ny = by; ny <= by + 2; ny++)
+                        for (int nx = bx; nx <= bx + 2; nx++)
+                        {
+                            int shade = b.Shades[ny * (b.Width + 2) + nx];
+                            low = Math.Min(low, shade);
+                            high = Math.Max(high, shade);
+                        }
+                    int value = a.Shades[(y + 1) * (a.Width + 2) + x + 1];
+                    if (value < low - tolerance || value > high + tolerance) return false;
+                }
+            }
+            return true;
         }
     }
 

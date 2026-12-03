@@ -41,10 +41,11 @@ internal sealed partial class LlamaModel : IDisposable
         return (gpu, ReadUtf8(description), free);
     }
 
-    public static LlamaModel Load(string modelPath, string? projectorPath)
+    /// <param name="sequences">How many prompts <see cref="GenerateBatch"/> decodes side by side.</param>
+    public static LlamaModel Load(string modelPath, string? projectorPath, int sequences = 1)
     {
         byte[] error = new byte[ErrorBufferBytes];
-        int status = NativeMethods.Create(modelPath, projectorPath, -1, out NativeRuntimeHandle runtime,
+        int status = NativeMethods.Create(modelPath, projectorPath, -1, (uint)sequences, out NativeRuntimeHandle runtime,
             out int usesGpu, error, (nuint)error.Length);
         if (status != 0 || runtime.IsInvalid)
         {
@@ -75,6 +76,39 @@ internal sealed partial class LlamaModel : IDisposable
         try
         {
             return (0, new UTF8Encoding(false, true).GetString(output, 0, checked((int)outputBytes)));
+        }
+        catch (DecoderFallbackException)
+        {
+            return (-1, null);
+        }
+    }
+
+    /// <summary>
+    /// Generates from each prompt as <see cref="Generate"/> does, decoding them together; the texts
+    /// come back in the prompts' order. Null texts mean status failed.
+    /// </summary>
+    public (int Status, string[]? Texts) GenerateBatch(
+        IReadOnlyList<string> prompts,
+        int maximumOutputTokens,
+        int outputCapacityBytes)
+    {
+        var input = new List<byte>();
+        foreach (string prompt in prompts)
+        {
+            input.AddRange(Encoding.UTF8.GetBytes(prompt));
+            input.Add(0);
+        }
+        byte[] output = new byte[outputCapacityBytes];
+        byte[] error = new byte[ErrorBufferBytes];
+        int status = NativeMethods.GenerateBatch(_runtime, [.. input], (nuint)prompts.Count,
+            (nuint)maximumOutputTokens, output, (nuint)output.Length, out nuint outputBytes, error, (nuint)error.Length);
+        if (status != 0)
+            return (status, null);
+        try
+        {
+            string[] texts = new UTF8Encoding(false, true).GetString(output, 0, checked((int)outputBytes))
+                .Split('\0');
+            return texts.Length == prompts.Count + 1 ? (0, texts[..^1]) : (-1, null);
         }
         catch (DecoderFallbackException)
         {
@@ -144,6 +178,7 @@ internal sealed partial class LlamaModel : IDisposable
             string modelPath,
             string? projectorPath,
             int gpuLayers,
+            uint sequences,
             out NativeRuntimeHandle runtime,
             out int usesGpu,
             [Out] byte[] error,
@@ -157,6 +192,19 @@ internal sealed partial class LlamaModel : IDisposable
         internal static partial int Generate(
             NativeRuntimeHandle runtime,
             string prompt,
+            nuint maximumOutputTokens,
+            [Out] byte[] output,
+            nuint outputCapacity,
+            out nuint outputBytes,
+            [Out] byte[] error,
+            nuint errorCapacity);
+
+        [LibraryImport(NativeLibraryName, EntryPoint = "infini_llama_runtime_generate_batch")]
+        [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+        internal static partial int GenerateBatch(
+            NativeRuntimeHandle runtime,
+            byte[] prompts,
+            nuint promptCount,
             nuint maximumOutputTokens,
             [Out] byte[] output,
             nuint outputCapacity,

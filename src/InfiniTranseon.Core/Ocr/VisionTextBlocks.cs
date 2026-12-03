@@ -17,7 +17,8 @@ internal sealed record VisionOcrTuning(
     double LineSizeRatio,
     double Padding,
     int MaximumOutputCharacters,
-    int ReadCacheEntries)
+    int ReadCacheEntries,
+    int MoveTolerance)
 {
     private const string Resource = "InfiniTranseon.Core.Ocr.vision-ocr.json";
 
@@ -31,7 +32,8 @@ internal sealed record VisionOcrTuning(
             values["lineSizeRatio"],
             values["padding"],
             (int)values["maximumOutputCharacters"],
-            (int)values["readCacheEntries"]);
+            (int)values["readCacheEntries"],
+            (int)values["moveTolerance"]);
     }
 }
 

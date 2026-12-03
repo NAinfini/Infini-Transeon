@@ -6,6 +6,7 @@
   <ItemGroup>
     <!-- The warm-up requests run after the models load: data, read at run time. -->
     <EmbeddedResource Include="warmup.json" LogicalName="InfiniTranseon.ModelWorker.warmup.json" />
+    <EmbeddedResource Include="decoding.json" LogicalName="InfiniTranseon.ModelWorker.decoding.json" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\InfiniTranseon.Contracts\InfiniTranseon.Contracts.csproj" />

@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "description": "How the worker decodes several prompts of one request together. The lines of a translation request are separate prompts; decoded side by side as sequences of one llama.cpp context they share each step's pass over the model, so a page of new text costs little more than its longest line. The sequences share the context's tokens, so one request still has the whole context.",
+  "values": [
+    { "id": "translationSequences", "value": 8, "unit": "prompts", "range": "1-64", "description": "Most translation prompts decoded side by side; 1 decodes them one after another." }
+  ]
+}

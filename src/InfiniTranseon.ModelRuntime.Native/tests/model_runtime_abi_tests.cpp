@@ -3,14 +3,14 @@
 #include <array>
 #include <cstring>
 int main() {
-    if (infini_model_runtime_abi_version() != 4) {
+    if (infini_model_runtime_abi_version() != 5) {
         return 1;
     }
 
     std::array<char, 128> error{};
     int32_t uses_gpu = 1;
     void* runtime = reinterpret_cast<void*>(1);
-    if (infini_llama_runtime_create(nullptr, nullptr, -1, &runtime, &uses_gpu, error.data(), error.size()) !=
+    if (infini_llama_runtime_create(nullptr, nullptr, -1, 1, &runtime, &uses_gpu, error.data(), error.size()) !=
             INFINI_MODEL_INVALID_ARGUMENT ||
         runtime != nullptr || uses_gpu != 0 || error[0] == '\0' ||
         infini_llama_runtime_chat_template(nullptr) != nullptr) {
@@ -19,7 +19,7 @@ int main() {
 
     // An empty projector path is a caller error, not a text model.
     error.fill('\0');
-    if (infini_llama_runtime_create("model.gguf", "", -1, &runtime, &uses_gpu, error.data(), error.size()) !=
+    if (infini_llama_runtime_create("model.gguf", "", -1, 1, &runtime, &uses_gpu, error.data(), error.size()) !=
             INFINI_MODEL_INVALID_ARGUMENT || runtime != nullptr || error[0] == '\0') {
         return 5;
     }
@@ -33,6 +33,14 @@ int main() {
             output.size(), &output_bytes, error.data(), error.size()) != INFINI_MODEL_INVALID_ARGUMENT ||
         output_bytes != 0 || error[0] == '\0') {
         return 6;
+    }
+
+    // So does a batch without a runtime.
+    output_bytes = 1;
+    error.fill('\0');
+    if (infini_llama_runtime_generate_batch(nullptr, "a\0b", 2, 8, output.data(), output.size(), &output_bytes,
+            error.data(), error.size()) != INFINI_MODEL_INVALID_ARGUMENT || output_bytes != 0 || error[0] == '\0') {
+        return 10;
     }
 
     const char* marker = infini_llama_runtime_media_marker();

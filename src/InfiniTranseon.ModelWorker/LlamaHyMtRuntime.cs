@@ -3,7 +3,8 @@ namespace InfiniTranseon.ModelWorker;
 /// <summary>
 /// Tencent Hy-MT3 translation models in GGUF form, run by llama.cpp. Each non-blank line of a
 /// request is one prompt in the model card's default translation template, and its answer is one
-/// line, so the reply lines up with the request line for line.
+/// line, so the reply lines up with the request line for line. The prompts of one request are
+/// decoded together, as many side by side as <c>decoding.json</c> allows.
 /// </summary>
 public sealed class LlamaHyMtRuntime : ILocalModelRuntime
 {
@@ -47,7 +48,7 @@ public sealed class LlamaHyMtRuntime : ILocalModelRuntime
             throw new InvalidDataException("The local model package must hold exactly one GGUF file.");
         string path = LlamaModel.ResolveDataFile(root, Path.GetFileName(models[0]));
         _modelId = modelId;
-        _model = LlamaModel.Load(path, projectorPath: null);
+        _model = LlamaModel.Load(path, projectorPath: null, DecodingTuning.Default.TranslationSequences);
         // Tencent's GGUF conversions do not share one chat format: the 1.8B file speaks the
         // Hunyuan-dense turn tokens, the 7B file the older Hunyuan ones. Each file's own template
         // says which, for a single user turn with no system prompt.
@@ -91,6 +92,8 @@ public sealed class LlamaHyMtRuntime : ILocalModelRuntime
 
         string[] lines = text.Split('\n');
         var translated = new string[lines.Length];
+        var prompts = new List<string>(lines.Length);
+        var prompted = new List<int>(lines.Length);
         for (int index = 0; index < lines.Length; index++)
         {
             string line = lines[index].TrimEnd('\r');
@@ -102,24 +105,31 @@ public sealed class LlamaHyMtRuntime : ILocalModelRuntime
             string instruction = chinese
                 ? $"将以下文本翻译为{target.Chinese}，注意只需要输出翻译后的结果，不要额外解释：\n\n{line}"
                 : $"Translate the following text into {target.English}. Note that you should only output the translated result without any additional explanation:\n\n{line}";
-            string prompt = _turnPrefix + instruction + _turnSuffix;
-            (int status, string? result) = _model.Generate(
-                prompt,
+            prompts.Add(_turnPrefix + instruction + _turnSuffix);
+            prompted.Add(index);
+        }
+        if (prompts.Count > 0)
+        {
+            (int status, string[]? results) = _model.GenerateBatch(
+                prompts,
                 Math.Min(MaximumOutputTokensPerLine, maximumOutputCharacters),
-                checked(maximumOutputCharacters * 4 + 1));
-            if (result is null)
+                checked(prompts.Count * (maximumOutputCharacters * 4 + 1)));
+            if (results is null)
                 return new(false, null, status switch
                 {
                     4 => "local.outputLimit",
                     -1 => "local.invalidResponse",
                     _ => "local.translationFailed",
                 });
-            // One answer line per request line keeps the reply aligned with the region's lines.
-            result = string.Join(' ', result.Split(['\r', '\n'],
-                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-            if (result.Length == 0)
-                return new(false, null, "local.invalidResponse");
-            translated[index] = result;
+            for (int item = 0; item < results.Length; item++)
+            {
+                // One answer line per request line keeps the reply aligned with the region's lines.
+                string result = string.Join(' ', results[item].Split(['\r', '\n'],
+                    StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+                if (result.Length == 0)
+                    return new(false, null, "local.invalidResponse");
+                translated[prompted[item]] = result;
+            }
         }
         string joined = string.Join('\n', translated);
         return joined.Length <= maximumOutputCharacters

@@ -15,6 +15,7 @@ Each release section below is also the release note on GitHub.
 - Translations are sized from the text they replace and no longer spill past it: a size measured from a button frame or an icon is replaced by the size of the lines around it, a single word is not drawn wider than its original, and a word in another colour (a link) is removed with the rest of its line.
 - Text read by the CPU while the graphics-card model was still loading is read again once that model is ready, also when the screen does not change.
 - A block of text that has not changed is no longer read again when something else on the screen changes, so its translation stays as it was.
+- After scrolling, the translation took 4 to 7 seconds to catch up. Lines that only moved are now recognised from their earlier reading instead of being read by the vision model again, and the lines that need translating are translated together on the graphics card instead of one after another; on the test pages the translation now catches up in about half the time.
 
 ### 简体中文
 
@@ -26,6 +27,7 @@ Each release section below is also the release note on GitHub.
 - 译文按所替换文字的大小排布，不再超出原文范围：从按钮边框或图标测出的字号会改用周围各行的字号，单个词不会画得比原文更宽，颜色不同的词（链接）会和所在行的其余文字一起被擦除。
 - 显卡上的识别模型还在加载时由 CPU 读取的文字，会在该模型就绪后重新读取一次，即使画面没有变化。
 - 画面其他地方变化时，没有变化的文字块不再被重新读取，它的译文保持不变。
+- 滚动页面后，译文要 4 到 7 秒才能跟上。现在只是移动了位置的行会沿用之前的识别结果，不再交给视觉模型重新读取；需要翻译的各行在显卡上一起翻译，而不是逐行依次翻译。在测试页面上，译文跟上所需的时间约减少一半。
 
 ## 0.3.5
 
