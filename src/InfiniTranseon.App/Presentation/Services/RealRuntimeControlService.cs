@@ -196,8 +196,10 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
     private void OnLocalModels(LocalModelReport report)
     {
         // The page's CPU notice says no usable graphics card was found, which is not true while the
-        // models still load onto one; only a report that settles where they run changes it.
-        if (report.VisionFallbackCode != PaddleOcrUnavailableException.VisionLoadingCode)
+        // models still load onto one, while a failed worker restarts or when one block was read on
+        // the CPU; only a report that settles where they run changes it.
+        if (report.VisionFallbackCode is not (PaddleOcrUnavailableException.VisionLoadingCode or
+            PaddleOcrUnavailableException.VisionWorkerFailedCode or PaddleOcrUnavailableException.VisionBlockFailedCode))
             _localModelsOnCpu = report.Ready is not { UsesGpu: true };
         if (report.WorkerFailure is not null) _localModelsError = report.WorkerFailure.Code;
         else if (report.Ready is not null) _localModelsError = null;
