@@ -59,7 +59,7 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
     private sealed record LoadedEngine(PaddleOcrEngine Engine, IDisposable? ModelLease);
 
     private readonly IPaddleOcrModelCatalog _catalog;
-    private readonly Func<PaddleOcrTier> _tier;
+    private readonly Func<string, PaddleOcrTier> _tier;
     private readonly Func<PaddleOcrModelSet, IDisposable>? _acquireModelLease;
     private readonly VisionBlockReader? _vision;
     private readonly Action<string>? _visionFallback;
@@ -76,7 +76,7 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
 
     public PaddleOcrProbe(
         IPaddleOcrModelCatalog catalog,
-        Func<PaddleOcrTier> tier,
+        Func<string, PaddleOcrTier> tier,
         Func<PaddleOcrModelSet, IDisposable>? acquireModelLease = null,
         VisionBlockReader? vision = null,
         Action<string>? visionFallback = null,
@@ -126,7 +126,7 @@ public sealed class PaddleOcrProbe : IOcrProbe, IDisposable
                 "account's display languages.");
         }
 
-        PaddleOcrTier tier = _tier();
+        PaddleOcrTier tier = _tier(request.LanguageTag);
         PaddleOcrEngine engine = await ResolveEngineAsync(request.LanguageTag, tier, cancellationToken)
             .ConfigureAwait(false);
         VisionBlockReader? vision = null;

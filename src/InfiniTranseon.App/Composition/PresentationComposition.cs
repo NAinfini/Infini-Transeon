@@ -148,10 +148,9 @@ public static class PresentationComposition
         services.AddSingleton<IStillFrameProbe, StillFrameProbe>();
         services.AddSingleton<IOverlayPreviewRenderer, OverlayPreviewRenderer>();
 
-        // OCR has two backends. Windows is the default and needs nothing installed; the PP-OCR
-        // models cover the languages this machine's Windows cannot read, and are the only path that
-        // keeps working with no connection. Which one runs is decided per recognition, because both
-        // sides change while the app is open.
+        // OCR has two backends: Windows, which needs nothing installed, and the local models, which
+        // read every language they cover, with PaddleOCR-VL where it can run. Which one runs is
+        // decided per recognition, because both sides change while the app is open.
         services.AddSingleton<IPaddleOcrModelCatalog>(provider => new ManagedPaddleOcrModelCatalog(
             options.ModelDirectory,
             provider.GetRequiredService<LocalModelManagementService>().SignedPackageProblem));
@@ -165,12 +164,17 @@ public static class PresentationComposition
         {
             OcrBackendPreferenceSource preference =
                 provider.GetRequiredService<OcrBackendPreferenceSource>();
+            IOcrLanguageAvailability availability = provider.GetRequiredService<IOcrLanguageAvailability>();
+            // The same rule as the runtime, so the test reads at the tier the runtime will.
+            Func<string, string?> accurateProblem = OcrRuntimeBackendResolver.AccurateProblem(
+                provider.GetRequiredService<IPaddleOcrModelCatalog>(), EngineRuntimeComposition.HasUsableGpu);
             return new SelectingOcrProbe(
                 new WindowsMediaOcrProbe(),
                 new PaddleOcrProbe(
                     provider.GetRequiredService<IPaddleOcrModelCatalog>(),
-                    () => OcrRuntimeBackendResolver.LocalTier(
-                        OcrRuntimeBackendResolver.ToPreference(preference.Current)),
+                    language => OcrRuntimeBackendResolver.Route(
+                        OcrRuntimeBackendResolver.ToPreference(preference.Current),
+                        availability, language, accurateProblem).Tier,
                     // The wizard's test starts no model worker, so the accurate tier's test reads
                     // with the CPU recognizer; the log says so once.
                     visionFallback: code => provider.GetRequiredService<AppStatusLog>().Record(new StatusEvent(
@@ -180,8 +184,9 @@ public static class PresentationComposition
                         "status.app.model",
                         StatusEventSeverity.Information,
                         new Dictionary<string, StatusArgument> { ["reason"] = StatusArgument.Id(code) }))),
-                provider.GetRequiredService<IOcrLanguageAvailability>(),
-                () => preference.Current);
+                availability,
+                () => preference.Current,
+                accurateProblem);
         });
         services.AddSingleton<ITranslationProbe>(provider => new CatalogTranslationProbe(
             provider.GetRequiredService<IBoundCredentialStore>(),

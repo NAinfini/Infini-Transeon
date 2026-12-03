@@ -55,6 +55,8 @@ public sealed class PostProcessingTests
             At("spam = 1 # and this is the second comment", 0.3, 0.25, 0.6),
             At("# ... and now a third", 0.3, 0.3, 0.3),
             At(">>> 2 + 2", 0.3, 0.35, 0.1),
+            // Boxed apart from its prompt line, with the space after '#' lost.
+            At("#2 to the power of 7", 0.45, 0.35, 0.2),
             At("4", 0.3, 0.4, 0.02),
             At("2024", 0.05, 0.45, 0.05),
             // Game menu choices with a key hint are text, not calls.
@@ -72,7 +74,7 @@ public sealed class PostProcessingTests
                 "The interpreter acts as a simple calculator: you can type in Python expressions and it will write the value.",
              "Origins", "Numbers", "2024", "はい(Y)", "No(N)"],
             result.Lines.Select(line => line.NormalizedText));
-        Assert.Equal(4, result.CodeLineCount);
+        Assert.Equal(5, result.CodeLineCount);
         ProcessedOcrLine paragraph = result.Lines[1];
         Assert.Equal(3, paragraph.LineCount);
         Assert.Equal(

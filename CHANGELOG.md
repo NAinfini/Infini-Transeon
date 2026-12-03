@@ -3,6 +3,20 @@
 Each release section below is also the release note on GitHub.
 以下每个版本小节同时作为 GitHub Release 的发布说明。
 
+## 0.3.7
+
+### English
+
+**Fixes**
+- With text recognition left on Automatic (the default), PaddleOCR-VL was never loaded, although step 3 showed the accurate tier with PaddleOCR-VL: Automatic read with the Windows recognizer, or with the CPU recognizer for a language Windows cannot read. Automatic now reads with PaddleOCR-VL on the graphics card wherever its models are installed and a usable graphics card is present, which is what step 3 shows. Without them it reads as before (Windows for a language Windows reads, the CPU recognizer for the rest), and Activity says once why.
+- Program code on English pages (Python examples, JavaScript functions) was translated with text recognition on Automatic: the Windows recognizer read it, split its lines and dropped `>>>` and `=`, so the lines no longer looked like code. Automatic reads these pages with PaddleOCR-VL now. A comment read as a box of its own beside a `>>>` line, without the space after `#` (`#2 to the power of 7`), and a JavaScript statement such as `let myFunc;` or `return result;`, are now left untranslated as code too.
+
+### 简体中文
+
+**修复**
+- 文字识别保持“自动”（默认）时，PaddleOCR-VL 从未加载，而第 3 步显示的是使用 PaddleOCR-VL 的精确档：“自动”实际用 Windows 识别器读取，Windows 读不了的语言则用 CPU 识别器。现在只要装好了 PaddleOCR-VL 的模型、并有可用的显卡，“自动”就在显卡上用 PaddleOCR-VL 读取，与第 3 步显示的一致；不满足时照旧读取（Windows 能读的语言用 Windows，其余用 CPU 识别器），并在“活动”中说明一次原因。
+- 文字识别为“自动”时，英文网页上的程序代码（Python 示例、JavaScript 函数）被翻译了：读取它的 Windows 识别器把代码行拆开，丢掉了 `>>>` 和 `=`，这些行看上去不再像代码。现在“自动”用 PaddleOCR-VL 读取这些页面。`>>>` 行旁边被单独读成一块、且 `#` 后的空格丢失的注释（`#2 to the power of 7`），以及 `let myFunc;`、`return result;` 这样的 JavaScript 语句，现在也作为代码保持原样不翻译。
+
 ## 0.3.6
 
 ### English
