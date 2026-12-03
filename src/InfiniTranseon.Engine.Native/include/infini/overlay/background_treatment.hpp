@@ -68,6 +68,7 @@ public:
         const identity& key,
         bool require_clean) noexcept;
     [[nodiscard]] std::size_t retained_bytes() const noexcept;
+    void erase(const identity& key) noexcept;
     void clear() noexcept;
 
 private:

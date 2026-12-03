@@ -324,6 +324,7 @@ public sealed class RuntimeTranslationPipeline :
 
         OverlayStateCoordinator coordinator;
         ActiveExecution[] cancelled;
+        var held = new HashSet<Guid>();
         lock (_gate)
         {
             if (!_targets.TryGetValue(
@@ -339,6 +340,13 @@ public sealed class RuntimeTranslationPipeline :
             {
                 throw new InvalidOperationException("pipeline.targetReplacementInvalid");
             }
+            // What is on screen stays there until the visible text, replayed under the new profile,
+            // is ready; a region the new profile no longer translates goes now.
+            foreach ((ExecutionKey key, OcrResultSnapshot snapshot) in _visibleOcr)
+                if (key.TargetInstanceId == target.TargetInstanceId.Value &&
+                    ResolveRegion(target.ProfileTarget, snapshot.ExecutionToken.Source.Area) is
+                        { Enabled: true, TranslationEnabled: true })
+                    held.Add(key.RegionId);
 
             ExecutionKey[] keys = _executions.Keys
                 .Where(key => key.TargetInstanceId == target.TargetInstanceId.Value)
@@ -376,8 +384,8 @@ public sealed class RuntimeTranslationPipeline :
         {
         }
 
-        if (coordinator.Clear(out OverlayDesiredState? cleared))
-            await ApplyOverlayAsync(cleared!, cancellationToken).ConfigureAwait(false);
+        if (coordinator.Hold(held.Contains, out OverlayDesiredState? removed))
+            await ApplyOverlayAsync(removed!, cancellationToken).ConfigureAwait(false);
     }
 
     public void Unregister(TargetInstanceId targetInstanceId)
