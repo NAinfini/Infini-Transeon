@@ -4,6 +4,7 @@
 #include "infini/overlay/overlay_window.hpp"
 #include "infini/overlay/overlay_compositor.hpp"
 #include "infini/diagnostics/performance_sampler.hpp"
+#include "restore_tuning_data.hpp"
 
 #include <cassert>
 #include <cmath>
@@ -215,7 +216,7 @@ int main(int argc, char** argv) {
             source[pixel + 3U] = std::byte{255};
         }
         const auto blank = make_background_frame(source, 64U, 32U, 256U, source.size());
-        assert(!sample_text_color(*blank, {100, 50, 128, 64}, {120, 70, 80, 24}));
+        assert(!sample_text_color(*blank, {100, 50, 128, 64}, {120, 70, 80, 24}, shipped_restore_tuning()));
         for (std::size_t y = 10; y < 22; ++y)
             for (std::size_t x = 12; x < 48; ++x)
                 if (x % 6U < 3U) {
@@ -225,7 +226,7 @@ int main(int argc, char** argv) {
                     source[pixel + 2U] = static_cast<std::byte>(std::lround(ink.red * 255));
                 }
         const auto captured = make_background_frame(source, 64U, 32U, 256U, source.size());
-        const auto sampled = sample_text_color(*captured, {100, 50, 128, 64}, {120, 70, 80, 24});
+        const auto sampled = sample_text_color(*captured, {100, 50, 128, 64}, {120, 70, 80, 24}, shipped_restore_tuning());
         assert(sampled && std::abs(sampled->red - ink.red) < .01F &&
             std::abs(sampled->green - ink.green) < .01F && std::abs(sampled->blue - ink.blue) < .01F);
         const auto text_crop = crop_background_frame(*captured, {120, 70, 80, 24},
@@ -255,7 +256,7 @@ int main(int argc, char** argv) {
                 else if (x % 6U == 3U) paint(x, y, 0, 0, 0);
             }
         const auto busy = make_background_frame(source, 64U, 32U, 256U, source.size());
-        const auto candidates = text_color_candidates(*busy, {100, 50, 128, 64}, {120, 70, 80, 24});
+        const auto candidates = text_color_candidates(*busy, {100, 50, 128, 64}, {120, 70, 80, 24}, shipped_restore_tuning());
         assert(candidates.size() == 2U);
         assert(candidates[0].red > .99F && candidates[0].green > .99F && candidates[0].blue > .99F);
         assert(candidates[1].red < .01F && candidates[1].green < .01F && candidates[1].blue < .01F);

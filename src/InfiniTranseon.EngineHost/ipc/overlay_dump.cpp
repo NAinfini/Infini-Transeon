@@ -232,7 +232,10 @@ void OverlayDump::write(
         }
         const ocr::bgra_image image{composed->width, composed->height, composed->stride, composed->pixels};
         const ocr::cloud_crop_encode_result encoded = ocr::encode_png(image, 256U * 1024U * 1024U);
-        if (encoded.status != ocr::cloud_crop_encode_status::succeeded)
+        const ocr::cloud_crop_encode_result original = ocr::encode_png(
+            ocr::bgra_image{frame.width, frame.height, frame.stride, frame.pixels}, 256U * 1024U * 1024U);
+        if (encoded.status != ocr::cloud_crop_encode_status::succeeded ||
+            original.status != ocr::cloud_crop_encode_status::succeeded)
         {
             OutputDebugStringA("InfiniTranseon overlay: dump skipped, PNG encoding failed\n");
             return;
@@ -293,6 +296,19 @@ void OverlayDump::write(
                     append_string(json, utf8(line.text));
                     json += ",\"bounds\":";
                     append_rect(json, line.bounds);
+                    json += ",\"sourceLineCount\":" + std::to_string(line.source_line_count);
+                    json += ",\"color\":";
+                    if (line.source_color)
+                    {
+                        json += "[";
+                        append_number(json, line.source_color->red);
+                        json.push_back(',');
+                        append_number(json, line.source_color->green);
+                        json.push_back(',');
+                        append_number(json, line.source_color->blue);
+                        json += "]";
+                    }
+                    else json += "null";
                     const overlay::restored_box* report = region_reports == reports.end()
                         ? nullptr : report_for(region, line, region_reports->second);
                     json += ",\"backgroundSource\":";
@@ -320,6 +336,7 @@ void OverlayDump::write(
         json += "]}\n";
 
         if (!write_bytes(directory_ / (stem + ".png"), encoded.bytes.data(), encoded.bytes.size()) ||
+            !write_bytes(directory_ / (stem + "-frame.png"), original.bytes.data(), original.bytes.size()) ||
             !write_bytes(directory_ / (stem + ".json"), json.data(), json.size()))
             OutputDebugStringA("InfiniTranseon overlay: writing an overlay dump failed\n");
         ++next_sequence_;

@@ -259,7 +259,7 @@ struct scenario_result final {
 
 [[nodiscard]] restore_box box_for(const background_frame& live, const rect_f bounds, const float line_height) {
     return {bounds, line_height, sample_text_color(live,
-        {0, 0, static_cast<float>(live.width), static_cast<float>(live.height)}, bounds)};
+        {0, 0, static_cast<float>(live.width), static_cast<float>(live.height)}, bounds, tuning)};
 }
 
 [[nodiscard]] scenario_result run(const background_fn& background, const styled_text& style, const bool with_clean) {
@@ -380,6 +380,57 @@ int core_algorithm() {
     assert(exact.report.source == restore_source::clean_frame);
     assert(exact.psnr >= 50.0);
 
+    // A caption right under a picture, its last word a link: the picture's edge in the
+    // surroundings is not the caption's background, so the link goes with the rest of the text and
+    // the picture is left as it is.
+    {
+        const int width = 640, height = 90;
+        const rect_f bounds{40.0F, 34.0F, 540.0F, 24.0F};
+        const image clean = make_background(width, height, [](const int x, const int y) {
+            return y < 29 ? busy_scene(x, y) : rgb8{248, 249, 250};
+        });
+        image live = clean;
+        const auto words = glyph_line(bounds.x, bounds.y, bounds.height, 20, 21);
+        const auto link = glyph_line(bounds.x + 20 * bounds.height * 0.78F, bounds.y, bounds.height, 8, 22);
+        auto ink = draw_text(live, words, {{32, 33, 34}});
+        const auto link_ink = draw_text(live, link, {{51, 102, 204}});
+        for (std::size_t index{}; index < ink.size(); ++index) ink[index] |= link_ink[index];
+        const auto live_frame = to_frame(live);
+        const restore_box box = box_for(*live_frame, bounds, bounds.height);
+        const restore_result result = restore_text_background(*live_frame, nullptr, {&box, 1U}, tuning, 64U * 1024U * 1024U);
+        assert(result.patch && result.boxes.size() == 1U);
+        const image restored = composite(*live_frame, *result.patch);
+        const scenario_result caption{result.boxes.front(), psnr(restored, clean, ink)};
+        print("caption under a picture, a link in it", caption);
+        assert(caption.report.source == restore_source::inpainted && caption.psnr >= 35.0);
+        std::vector<std::uint8_t> picture(ink.size());
+        std::fill(picture.begin(), picture.begin() + static_cast<std::ptrdiff_t>(29 * width), std::uint8_t{1});
+        assert(psnr(restored, clean, picture) >= 50.0);
+    }
+
+    // Small sub-pixel text (coloured fringes outnumber the solid core): the text colour is the
+    // glyphs' dark grey, not a fringe's orange or blue.
+    {
+        const int width = 400, height = 40;
+        image live = make_background(width, height, [](int, int) { return rgb8{255, 255, 255}; });
+        const auto strokes = glyph_line(10.0F, 12.0F, 14.0F, 18, 31);
+        const auto shifted = [&](const float by) {
+            std::vector<rect> moved = strokes;
+            for (rect& r : moved) { r.x0 += by; r.x1 += by; }
+            return coverage(live, moved, 0.0F, 0.0F);
+        };
+        const auto red = shifted(0.4F), green = shifted(0.0F), blue = shifted(-0.4F);
+        for (std::size_t index{}; index < live.pixels.size(); ++index)
+            live.pixels[index] = {255.0F - 223.0F * red[index], 255.0F - 222.0F * green[index], 255.0F - 221.0F * blue[index]};
+        const auto frame = to_frame(live);
+        const auto color = sample_text_color(*frame, {0, 0, static_cast<float>(width), static_cast<float>(height)},
+            {10.0F, 12.0F, 380.0F, 14.0F}, tuning);
+        assert(color.has_value());
+        std::cout << "sub-pixel text colour: " << color->red << ',' << color->green << ',' << color->blue << std::endl;
+        assert(color->red < 0.3F && color->green < 0.3F && color->blue < 0.3F &&
+            std::abs(color->red - color->blue) < 0.1F);
+    }
+
     // Detection: a busy scene cannot be restored convincingly, so it must fall back.
     const scenario_result busy = run(busy_scene, white_outlined, false);
     print("busy scene, white outlined text", busy);
@@ -417,7 +468,7 @@ struct scene_line final {
     slot item{};
     item.id[0] = std::byte{2};
     for (const scene_line& line : lines) {
-        item.lines.push_back({line.translation, line.bounds, 1U, sample_text_color(live, extent, line.bounds), {}, {}});
+        item.lines.push_back({line.translation, line.bounds, 1U, sample_text_color(live, extent, line.bounds, tuning), {}, {}});
         value.bounds.x = (std::min)(value.bounds.x, line.bounds.x);
         value.bounds.y = (std::min)(value.bounds.y, line.bounds.y);
         right = (std::max)(right, line.bounds.x + line.bounds.width);

@@ -5,6 +5,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -108,14 +109,14 @@ namespace {
 } // namespace
 
 std::optional<color_rgba> sample_text_color(
-    const background_frame& source, const rect_f extent, const rect_f bounds) noexcept {
-    const std::vector<color_rgba> candidates = text_color_candidates(source, extent, bounds);
+    const background_frame& source, const rect_f extent, const rect_f bounds, const restore_tuning& tuning) noexcept {
+    const std::vector<color_rgba> candidates = text_color_candidates(source, extent, bounds, tuning);
     if (candidates.empty()) return std::nullopt;
     return candidates.front();
 }
 
 std::vector<color_rgba> text_color_candidates(
-    const background_frame& source, const rect_f extent, const rect_f bounds) noexcept {
+    const background_frame& source, const rect_f extent, const rect_f bounds, const restore_tuning& tuning) noexcept {
     if (!valid_dimensions(source.width, source.height, source.stride, source.pixels.size(),
             source.pixels.size()) || !std::isfinite(extent.x) || !std::isfinite(extent.y) ||
         !std::isfinite(extent.width) || !std::isfinite(extent.height) ||
@@ -180,21 +181,60 @@ std::vector<color_rgba> text_color_candidates(
     };
     std::vector<color_rgba> result;
     try {
-        // Pass 0 picks the contrasting colour with the largest excess; pass 1 the largest of the
-        // other polarity.
+        // Ink of a colour C is every pixel between the background and C in each channel (thin
+        // glyphs are mostly anti-aliased edges, and sub-pixel text adds coloured fringes), weighted
+        // by how far toward C it lies. The text colour is the one that explains the most ink: a
+        // fringe or edge colour explains only itself, the glyph colour explains its edges too.
+        const std::array<float, 3> ground{static_cast<float>((background >> 8U) & 15U) * 16.0F + 8.0F,
+            static_cast<float>((background >> 4U) & 15U) * 16.0F + 8.0F, static_cast<float>(background & 15U) * 16.0F + 8.0F};
+        const auto channels = [](const color_rgba value) {
+            return std::array<float, 3>{value.red * 255.0F, value.green * 255.0F, value.blue * 255.0F};
+        };
+        std::vector<unsigned> inked;
+        for (unsigned key = 0; key < colors.size(); ++key)
+            if (colors[key].count != 0U && excess(key) > 0.0F) inked.push_back(key);
+        const auto ink = [&](const bin& candidate) {
+            const auto target = channels(color_of(candidate));
+            float span{}, total{};
+            for (std::size_t c{}; c < 3U; ++c) span += (target[c] - ground[c]) * (target[c] - ground[c]);
+            for (const unsigned key : inked) {
+                const auto value = channels(color_of(colors[key]));
+                float along{};
+                bool between = true;
+                for (std::size_t c{}; c < 3U && between; ++c) {
+                    // A quantisation step of slack on the background's side, none past C.
+                    const float low = target[c] < ground[c] ? target[c] : ground[c] - 16.0F;
+                    const float high = target[c] < ground[c] ? ground[c] + 16.0F : target[c];
+                    between = value[c] >= low && value[c] <= high;
+                    along += (value[c] - ground[c]) * (target[c] - ground[c]);
+                }
+                if (between) total += excess(key) * std::clamp(along / span, 0.0F, 1.0F);
+            }
+            return total;
+        };
+        // Pass 0 picks the contrasting colour, the other polarity's in pass 1. A colour far less
+        // common than the commonest candidate (a glyph's shadow or outline, scenery) is no rival;
+        // among the rest the one that explains the most ink wins.
         for (int pass{}; pass < 2; ++pass) {
-            const bin* best = nullptr;
-            float best_score{};
+            std::vector<unsigned> candidates;
+            float common{};
             for (unsigned key = 0; key < colors.size(); ++key) {
                 const auto& candidate = colors[key];
-                if (candidate.count < 3U) continue;
+                if (candidate.count < 3U || excess(key) <= 0.0F) continue;
                 if (pass == 1 && std::abs(luminance(color_of(candidate)) - luminance(result.front())) < 0.3F) continue;
                 const float dr = static_cast<float>((key >> 8U) & 15U) - static_cast<float>((background >> 8U) & 15U);
                 const float dg = static_cast<float>((key >> 4U) & 15U) - static_cast<float>((background >> 4U) & 15U);
                 const float db = static_cast<float>(key & 15U) - static_cast<float>(background & 15U);
-                const float distance = dr * dr + dg * dg + db * db;
-                const float score = excess(key);
-                if (distance >= 16.0F && score > best_score) { best = &candidate; best_score = score; }
+                if (dr * dr + dg * dg + db * db < 16.0F) continue;
+                candidates.push_back(key);
+                common = (std::max)(common, excess(key));
+            }
+            const bin* best = nullptr;
+            float best_score{};
+            for (const unsigned key : candidates) {
+                if (excess(key) < tuning.text_colour_rival_share * common) continue;
+                const float score = ink(colors[key]);
+                if (score > best_score) { best = &colors[key]; best_score = score; }
             }
             if (!best) break;
             result.push_back(color_of(*best));

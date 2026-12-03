@@ -19,10 +19,12 @@ namespace infini::overlay {
 // configuration.
 struct restore_tuning final {
     float plain_surroundings_texture{};
+    float quiet_surroundings_share{};
     float glyph_contrast_floor{};
     float glyph_contrast_base{};
     float glyph_contrast_per_texture{};
     float text_colour_closeness{};
+    float text_colour_rival_share{};
     float reach_per_line_height{};
     float reach_minimum{};
     float reach_maximum{};
