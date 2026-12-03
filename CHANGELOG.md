@@ -16,6 +16,7 @@ Each release section below is also the release note on GitHub.
 - Text read by the CPU while the graphics-card model was still loading is read again once that model is ready, also when the screen does not change.
 - A block of text that has not changed is no longer read again when something else on the screen changes, so its translation stays as it was.
 - When the EngineHost process died and releasing it also reported errors, it was not restarted and the app kept showing it as running while every command failed. It is now restarted (or shown as failed when it keeps dying), and Activity records both errors.
+- A downloaded update installer is checked again against the signed release once it is in place and then stays locked until the installer has finished with it, so the file cannot be swapped before it is installed; a changed file is refused and Activity says so.
 
 ### 简体中文
 
@@ -28,6 +29,7 @@ Each release section below is also the release note on GitHub.
 - 显卡上的识别模型还在加载时由 CPU 读取的文字，会在该模型就绪后重新读取一次，即使画面没有变化。
 - 画面其他地方变化时，没有变化的文字块不再被重新读取，它的译文保持不变。
 - EngineHost 进程意外退出、且释放它时也报错时，它不会被重启，应用仍显示运行中，而每个操作都失败。现在会重启它（反复退出时显示为故障），两个错误都记录在“活动”中。
+- 下载的更新安装程序放到位后会再次按签名发布信息核对，之后一直锁定到安装程序用完为止，安装前无法被替换；文件被改动时会拒绝安装，并记录在“活动”中。
 
 ## 0.3.5
 

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
 using InfiniTranseon.Contracts.Security;
 using InfiniTranseon.Core.Artifacts;
@@ -201,6 +202,35 @@ public sealed class GitHubReleaseUpdateService : IReleaseUpdateClient
         finally
         {
             File.Delete(temporary);
+        }
+    }
+
+    /// <summary>
+    /// Opens a downloaded installer and checks it again against the signed manifest. The returned
+    /// handle denies writing, renaming and deleting the file (and renaming its folders) and is
+    /// inheritable, so a process started while it is open keeps the checked bytes in place until
+    /// that process exits.
+    /// </summary>
+    public static FileStream OpenVerifiedInstaller(string path, UpdateArtifact artifact)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(artifact);
+        var stream = new FileStream(
+            path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Inheritable);
+        try
+        {
+            if (stream.Length != artifact.ByteSize ||
+                !Convert.ToHexString(SHA256.HashData(stream))
+                    .Equals(artifact.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Update installer changed after it was verified.");
+            if (artifact.CodeSigning == ArtifactCodeSigningPolicies.Authenticode)
+                AuthenticodeVerifier.Verify(stream.Name, artifact.AuthenticodePublisher!);
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
         }
     }
 

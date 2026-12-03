@@ -34,7 +34,7 @@ public sealed class AppUpdateServiceTests
         string root = CreateTemporaryDirectory();
         try
         {
-            var service = new RealAppUpdateService(
+            using var service = new RealAppUpdateService(
                 core,
                 settings,
                 new StoppedRuntimeControlService(),
@@ -82,7 +82,7 @@ public sealed class AppUpdateServiceTests
             foreach (bool accept in new[] { false, true })
             {
                 var core = new StubReleaseUpdateClient(Encoding.UTF8.GetBytes("signed msi fixture"));
-                var service = new RealAppUpdateService(
+                using var service = new RealAppUpdateService(
                     core,
                     new StubSettingsService(strictOffline: false),
                     new StoppedRuntimeControlService(),
@@ -240,7 +240,7 @@ public sealed class AppUpdateServiceTests
                     new Uri("https://github.com/NAinfini/Infini-Transeon/releases/download/v2.0.0/Infini-Transeon.msi"),
                     "Infini-Transeon.msi",
                     installer.Length,
-                    new string('a', 64),
+                    Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(installer)),
                     ArtifactCodeSigningPolicies.Unsigned,
                     null)],
                 "release-2026-b");
