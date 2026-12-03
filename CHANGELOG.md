@@ -27,6 +27,8 @@ Each release section below is also the release note on GitHub.
 - Local text recognition used the newest installed copy of each recognition model without checking it, so an unfinished newer copy hid a working older one, and a model file changed in place to other bytes of the same size was still loaded (and still shown as installed). Each model file is now checked against its recorded SHA-256 (once after it changes, not on every start); a copy that fails is not used, the newest intact one is, and the failing copy shows as damaged, with Activity saying once why. The check reads the files in the background, so the window stays responsive meanwhile.
 - PaddleOCR-VL sometimes answered a block holding a symbol it has no character for (an icon, a box) with bytes that are not text, such as a lone piece of a character; the block failed as an invalid answer and its area was read again on the CPU. The model now continues only with tokens that keep the text valid, so it gives its likeliest readable answer instead.
 - When the overlay kept rejecting the final translation of each batch, one error per batch was held in memory and the problem appeared only when translation stopped. It is now reported the first time it happens, repeats are counted under one entry, and stopping no longer reports it again.
+- A local model set as a fallback or refinement step was loaded when translation started and stayed in memory and on the graphics card the whole session, even when the first translator never failed. Only the translators that lines start with are loaded at start now; a fallback or refinement model loads the first time it is needed (that line takes a few seconds longer) and is unloaded after 60 s without use.
+- Local text recognition checked its model files only against the record written when they were installed, so a model whose files and record were both changed afterwards was still used. Its files are now checked against the signed model list; a model that does not match is not used, and Activity says once why.
 
 ### 简体中文
 
@@ -50,6 +52,8 @@ Each release section below is also the release note on GitHub.
 - 本地文字识别直接使用每个识别模型最新安装的副本而不做核对，因此未装完的新副本会遮住可用的旧副本，被原地改成同样大小、不同内容的模型文件也照常加载（并仍显示为已安装）。现在每个模型文件都按记录的 SHA-256 核对（文件改动后核对一次，而不是每次启动都核对）；核对不通过的副本不会被使用，改用最新的完好副本，该副本显示为已损坏，并在“活动”中记录一次原因。核对在后台读取文件，期间窗口保持响应。
 - PaddleOCR-VL 读到它没有对应字符的符号（图标、方框）时，有时会返回不是文字的字节，例如一个字符的残片；该文字块会被当作无效回答而失败，所在区域改由 CPU 重新读取。现在模型只会接着生成能保持文字有效的词元，因此会给出它认为最可能的可读结果。
 - 覆盖层持续拒收每批的最终译文时，每批的错误都会留在内存中，问题直到停止翻译时才显示。现在第一次出现时就会报告，重复出现只在同一条记录下计数，停止时不再重复报告。
+- 设为备用或润色步骤的本地模型在开始翻译时就被加载，整个会话一直占用内存和显存，即使首选翻译从未失败。现在开始时只加载各行首先使用的翻译；备用或润色模型在第一次需要时才加载（那一行会慢几秒），闲置 60 秒后卸载。
+- 本地文字识别只按安装时写下的记录核对模型文件，因此文件和记录在安装后都被改动的模型仍会被使用。现在模型文件按签名的模型列表核对；不符的模型不会被使用，并在“活动”中记录一次原因。
 
 ## 0.3.5
 
