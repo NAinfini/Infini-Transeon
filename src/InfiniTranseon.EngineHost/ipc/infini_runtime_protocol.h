@@ -1,5 +1,6 @@
 #pragma once
 
+#include <infini/overlay/background_restore.hpp>
 #include <infini/overlay/overlay_types.hpp>
 
 #include <array>
@@ -157,6 +158,7 @@ struct ProcessingConfigurationCommand final
     std::uint32_t confirmation_delay_milliseconds{};
     bool scan_remaining_area{};
     std::vector<ProcessingRegion> regions;
+    overlay::restore_tuning background_restore{};
 };
 
 struct OcrExecutionIdentity final

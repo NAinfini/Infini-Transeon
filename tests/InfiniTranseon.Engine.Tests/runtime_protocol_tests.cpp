@@ -13,6 +13,8 @@
 #include <infini_runtime_protocol.h>
 #include <runtime_capture_controller.h>
 
+#include "restore_tuning_data.hpp"
+
 namespace
 {
 using infini::runtime::BootstrapConfig;
@@ -248,7 +250,7 @@ std::vector<std::byte> valid_processing_configuration()
     std::vector<std::byte> payload(
         72U + 80U + provider.size() + language.size() + pipeline.size());
     const auto bytes = std::span<std::byte>(payload);
-    write_u32(bytes, 0U, 6U);
+    write_u32(bytes, 0U, 7U);
     write_u32(bytes, 4U, 1U);
     write_u64(bytes, 8U, 9U);
     write_u64(bytes, 16U, 4U);
@@ -280,6 +282,15 @@ std::vector<std::byte> valid_processing_configuration()
         std::ranges::transform(text, payload.begin() + offset,
             [](const char value) { return static_cast<std::byte>(value); });
         offset += text.size();
+    }
+    const auto tuning = restore_tuning_entries();
+    write_u16(bytes, 66U, static_cast<std::uint16_t>(tuning.size()));
+    for (const auto& [id, value] : tuning)
+    {
+        payload.push_back(static_cast<std::byte>(id.size()));
+        for (const char character : id) payload.push_back(static_cast<std::byte>(character));
+        for (std::size_t index{}; index < 4U; ++index)
+            payload.push_back(static_cast<std::byte>((std::bit_cast<std::uint32_t>(value) >> (index * 8U)) & 0xffU));
     }
     return payload;
 }
@@ -577,6 +588,7 @@ int main()
     require(processing->detection_long_edge == 1920U);
     require(processing->scan_remaining_area);
     require(processing->confirmation_delay_milliseconds == 150U);
+    require(processing->background_restore.em_ratio_tolerance == 0.15F);
     require(processing->regions.size() == 1U);
     require(processing->regions.front().ocr_provider_id == "ocr.windows.media");
     require(processing->regions.front().recognition_language == "ja-JP");
@@ -611,6 +623,12 @@ int main()
         processing_payload).has_value());
     processing_payload = valid_processing_configuration();
     processing_payload[65U] = std::byte{1};
+    require(!infini::runtime::parse_processing_configuration(
+        processing_payload).has_value());
+    // The restore cannot run without every tuning value: one missing rejects the configuration.
+    processing_payload = valid_processing_configuration();
+    write_u16(processing_payload, 66U, static_cast<std::uint16_t>(restore_tuning_entries().size() - 1U));
+    processing_payload.resize(processing_payload.size() - 1U - restore_tuning_entries().back().first.size() - 4U);
     require(!infini::runtime::parse_processing_configuration(
         processing_payload).has_value());
 

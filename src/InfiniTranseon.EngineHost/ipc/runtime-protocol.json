@@ -83,7 +83,7 @@
   "payloadSchemas": {
     "OverlayDesiredState": 5,
     "PolicyRevision": 2,
-    "ProcessingConfiguration": 5
+    "ProcessingConfiguration": 7
   },
   "backpressure": {
     "controlMaxItems": 64,

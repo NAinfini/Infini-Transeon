@@ -32,6 +32,8 @@ add_executable(infini_engine_runtime_protocol_tests
 
 target_compile_features(infini_engine_runtime_protocol_tests PRIVATE cxx_std_20)
 target_link_libraries(infini_engine_runtime_protocol_tests PRIVATE InfiniTranseon.EngineHost.Runtime)
+target_compile_definitions(infini_engine_runtime_protocol_tests PRIVATE
+    INFINI_BACKGROUND_RESTORE_JSON="${PROJECT_SOURCE_DIR}/src/InfiniTranseon.Core/Runtime/background-restore.json")
 
 if(MSVC)
     target_compile_options(infini_engine_runtime_protocol_tests PRIVATE
@@ -160,6 +162,8 @@ infini_configure_test_runtime(infini_window_target_inspector_tests)
 add_executable(infini_background_restore_tests background_restore_tests.cpp)
 target_compile_features(infini_background_restore_tests PRIVATE cxx_std_20)
 target_link_libraries(infini_background_restore_tests PRIVATE InfiniTranseon.Engine.Native)
+target_compile_definitions(infini_background_restore_tests PRIVATE
+    INFINI_BACKGROUND_RESTORE_JSON="${PROJECT_SOURCE_DIR}/src/InfiniTranseon.Core/Runtime/background-restore.json")
 if(MSVC)
     target_compile_options(infini_background_restore_tests PRIVATE /W4 /WX /permissive- /sdl)
 endif()
