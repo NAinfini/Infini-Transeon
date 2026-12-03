@@ -15,7 +15,7 @@ public static class LocalModelRuntimeAvailability
     public const string WorkerExecutableName = "InfiniTranseon.ModelWorker.exe";
     public const string NativeLibraryName = "InfiniTranseon.ModelRuntime.Native.dll";
     public const string OnnxRuntimeLibraryName = "onnxruntime.dll";
-    private const uint NativeAbiVersion = 4;
+    private const uint NativeAbiVersion = 5;
 
     private static readonly ConcurrentDictionary<string, Lazy<IntPtr?>> NativeLibraries =
         new(StringComparer.OrdinalIgnoreCase);

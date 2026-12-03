@@ -36,6 +36,8 @@ constexpr uint32_t kContextTokens = 4096;
 // down to about a megapixel, so a bigger image only costs the copy.
 constexpr uint32_t kMaximumImageSide = 8192;
 constexpr size_t kMebibyte = 1024 * 1024;
+// llama.cpp's own bound on the sequences of one context (LLAMA_MAX_SEQ, which it does not export).
+constexpr uint32_t kMaximumSequences = 256;
 
 void ignore_log(ggml_log_level, const char*, void*) {}
 
@@ -151,7 +153,7 @@ struct llama_runtime {
     }
 };
 
-bool open_model(llama_runtime& runtime, const char* path, bool gpu) {
+bool open_model(llama_runtime& runtime, const char* path, bool gpu, uint32_t sequences) {
     ggml_backend_dev_t devices[2] = {gpu ? chosen_device().device : nullptr, nullptr};
     llama_model_params model_params = llama_model_default_params();
     model_params.n_gpu_layers = gpu ? -1 : 0;
@@ -163,7 +165,10 @@ bool open_model(llama_runtime& runtime, const char* path, bool gpu) {
     llama_context_params context_params = llama_context_default_params();
     context_params.n_ctx = kContextTokens;
     context_params.n_batch = kContextTokens;
-    context_params.n_seq_max = 1;
+    // Several prompts decode side by side as separate sequences of one context; they share its
+    // tokens, so a single request still has the whole context.
+    context_params.n_seq_max = sequences;
+    context_params.kv_unified = sequences > 1;
     const auto threads = static_cast<int32_t>(decoding_threads());
     context_params.n_threads = threads;
     context_params.n_threads_batch = threads;
@@ -263,7 +268,7 @@ bool valid_output(const char* prompt_utf8, size_t maximum_output_tokens, char* o
 }  // namespace
 
 uint32_t INFINI_MODEL_CALL infini_model_runtime_abi_version(void) {
-    return 4;
+    return 5;
 }
 
 int32_t INFINI_MODEL_CALL infini_llama_runtime_device(
@@ -306,6 +311,7 @@ int32_t INFINI_MODEL_CALL infini_llama_runtime_create(
     const char* model_path_utf8,
     const char* projector_path_utf8,
     int32_t gpu_layers,
+    uint32_t sequences,
     void** runtime,
     int32_t* uses_gpu,
     char* error_utf8,
@@ -317,7 +323,8 @@ int32_t INFINI_MODEL_CALL infini_llama_runtime_create(
         *uses_gpu = 0;
     }
     if (model_path_utf8 == nullptr || model_path_utf8[0] == '\0' || runtime == nullptr ||
-        uses_gpu == nullptr || (projector_path_utf8 != nullptr && projector_path_utf8[0] == '\0')) {
+        uses_gpu == nullptr || (projector_path_utf8 != nullptr && projector_path_utf8[0] == '\0') ||
+        sequences == 0 || sequences > kMaximumSequences) {
         write_error(error_utf8, error_capacity, "invalid runtime paths");
         return INFINI_MODEL_INVALID_ARGUMENT;
     }
@@ -326,8 +333,8 @@ int32_t INFINI_MODEL_CALL infini_llama_runtime_create(
         auto created = std::make_unique<llama_runtime>();
         const bool gpu = gpu_layers != 0 && chosen_device().device != nullptr;
         // A GPU without room for the whole model fails the load; the CPU always has a way.
-        if (!open_model(*created, model_path_utf8, gpu) &&
-            (!gpu || !open_model(*created, model_path_utf8, false))) {
+        if (!open_model(*created, model_path_utf8, gpu, sequences) &&
+            (!gpu || !open_model(*created, model_path_utf8, false, sequences))) {
             write_error(error_utf8, error_capacity, "local model could not be loaded");
             return INFINI_MODEL_LOAD_FAILED;
         }
@@ -400,6 +407,183 @@ int32_t INFINI_MODEL_CALL infini_llama_runtime_generate(
         }
         return generate_from(*state, n_past, maximum_output_tokens, output_utf8, output_capacity,
             output_bytes, error_utf8, error_capacity);
+    } catch (const std::bad_alloc&) {
+        write_error(error_utf8, error_capacity, "local model memory limit exceeded");
+        return INFINI_MODEL_OUT_OF_MEMORY;
+    } catch (const std::exception&) {
+        write_error(error_utf8, error_capacity, "local model translation failed");
+        return INFINI_MODEL_TRANSLATION_FAILED;
+    }
+}
+
+int32_t INFINI_MODEL_CALL infini_llama_runtime_generate_batch(
+    void* runtime,
+    const char* prompts_utf8,
+    size_t prompt_count,
+    size_t maximum_output_tokens,
+    char* output_utf8,
+    size_t output_capacity,
+    size_t* output_bytes,
+    char* error_utf8,
+    size_t error_capacity) {
+    if (output_bytes != nullptr) {
+        *output_bytes = 0;
+    }
+    auto* state = static_cast<llama_runtime*>(runtime);
+    if (state == nullptr || prompts_utf8 == nullptr || prompt_count == 0 || maximum_output_tokens == 0 ||
+        output_utf8 == nullptr || output_capacity == 0 || output_bytes == nullptr) {
+        write_error(error_utf8, error_capacity, "invalid translation request");
+        return INFINI_MODEL_INVALID_ARGUMENT;
+    }
+    struct sequence {
+        std::vector<llama_token> prompt;
+        std::string text;
+        llama_pos n_past = 0;
+        size_t produced = 0;
+        llama_token next = 0;
+        int32_t output = -1;
+        llama_seq_id slot = -1;
+        bool started = false;
+    };
+    try {
+        const llama_vocab* vocab = llama_model_get_vocab(state->model);
+        const size_t context_tokens = llama_n_ctx(state->context);
+        const size_t batch_tokens = llama_n_batch(state->context);
+        std::vector<sequence> sequences(prompt_count);
+        const char* prompt = prompts_utf8;
+        for (sequence& item : sequences) {
+            const size_t length = std::strlen(prompt);
+            if (length == 0 || length > kMaximumPromptBytes) {
+                write_error(error_utf8, error_capacity, "invalid translation request");
+                return INFINI_MODEL_INVALID_ARGUMENT;
+            }
+            const int32_t needed = -llama_tokenize(vocab, prompt, static_cast<int32_t>(length), nullptr, 0, false, true);
+            if (needed <= 0 || static_cast<size_t>(needed) + maximum_output_tokens > context_tokens ||
+                static_cast<size_t>(needed) > batch_tokens) {
+                write_error(error_utf8, error_capacity, "translation request is too long");
+                return INFINI_MODEL_INVALID_ARGUMENT;
+            }
+            item.prompt.resize(static_cast<size_t>(needed));
+            if (llama_tokenize(vocab, prompt, static_cast<int32_t>(length), item.prompt.data(), needed, false, true) !=
+                needed) {
+                write_error(error_utf8, error_capacity, "source tokenization failed");
+                return INFINI_MODEL_TRANSLATION_FAILED;
+            }
+            prompt += length + 1;
+        }
+
+        llama_memory_t memory = llama_get_memory(state->context);
+        llama_memory_clear(memory, true);
+        llama_sampler_reset(state->sampler);
+        std::vector<llama_seq_id> slots;
+        for (llama_seq_id slot = static_cast<llama_seq_id>(llama_n_seq_max(state->context)); slot-- > 0;) {
+            slots.push_back(slot);
+        }
+        std::vector<size_t> waiting;
+        for (size_t index = prompt_count; index-- > 0;) {
+            waiting.push_back(index);  // back() is the next prompt in order
+        }
+        std::vector<size_t> active;
+        size_t used = 0;  // tokens the active sequences hold in the context
+        char piece[256];
+        while (!waiting.empty() || !active.empty()) {
+            // Admit prompts in order while the context and one batch hold them and a step of every sequence.
+            size_t step_tokens = active.size();
+            while (!waiting.empty() && !slots.empty()) {
+                const sequence& next = sequences[waiting.back()];
+                if (used + next.prompt.size() + active.size() + 1 > context_tokens ||
+                    step_tokens + next.prompt.size() > batch_tokens) {
+                    break;
+                }
+                sequence& admitted = sequences[waiting.back()];
+                waiting.pop_back();
+                admitted.slot = slots.back();
+                slots.pop_back();
+                used += admitted.prompt.size();
+                step_tokens += admitted.prompt.size();
+                active.push_back(static_cast<size_t>(&admitted - sequences.data()));
+            }
+            // A context too full for the next step of every sequence gives back the latest one, which
+            // starts again once there is room.
+            while (active.size() > 1 && used + active.size() > context_tokens) {
+                sequence& evicted = sequences[active.back()];
+                active.pop_back();
+                llama_memory_seq_rm(memory, evicted.slot, -1, -1);
+                used -= evicted.started ? static_cast<size_t>(evicted.n_past) : evicted.prompt.size();
+                slots.push_back(evicted.slot);
+                evicted = sequence{std::move(evicted.prompt)};
+                waiting.push_back(static_cast<size_t>(&evicted - sequences.data()));
+            }
+            llama_batch_ext_clear(state->batch);
+            for (const size_t index : active) {
+                sequence& item = sequences[index];
+                int32_t entry = -1;
+                if (!item.started) {
+                    for (const llama_token token : item.prompt) {
+                        entry = llama_batch_ext_add_token(state->batch, item.slot, token);
+                        if (entry < 0) {
+                            write_error(error_utf8, error_capacity, "local model translation failed");
+                            return INFINI_MODEL_TRANSLATION_FAILED;
+                        }
+                        const llama_pos position = item.n_past++;
+                        llama_batch_ext_set_pos(state->batch, entry, &position);
+                    }
+                    item.started = true;
+                } else {
+                    entry = llama_batch_ext_add_token(state->batch, item.slot, item.next);
+                    if (entry < 0) {
+                        write_error(error_utf8, error_capacity, "local model generation failed");
+                        return INFINI_MODEL_TRANSLATION_FAILED;
+                    }
+                    const llama_pos position = item.n_past++;
+                    llama_batch_ext_set_pos(state->batch, entry, &position);
+                    ++used;
+                }
+                llama_batch_ext_set_output_logits(state->batch, entry, true);
+                item.output = entry;
+            }
+            if (llama_process(state->context, LLAMA_PROCESS_TYPE_DECODE, state->batch) != 0) {
+                write_error(error_utf8, error_capacity, "local model generation failed");
+                return INFINI_MODEL_TRANSLATION_FAILED;
+            }
+            // Greedy, as one prompt alone: each sequence stops at an end-of-generation token or after
+            // maximum_output_tokens.
+            for (size_t position = active.size(); position-- > 0;) {
+                sequence& item = sequences[active[position]];
+                const llama_token token = llama_sampler_sample(state->sampler, state->context, item.output);
+                bool finished = llama_vocab_is_eog(vocab, token);
+                if (!finished) {
+                    const int32_t length = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
+                    if (length < 0) {
+                        write_error(error_utf8, error_capacity, "result detokenization failed");
+                        return INFINI_MODEL_TRANSLATION_FAILED;
+                    }
+                    item.text.append(piece, static_cast<size_t>(length));
+                    item.next = token;
+                    finished = ++item.produced == maximum_output_tokens;
+                }
+                if (finished) {
+                    llama_memory_seq_rm(memory, item.slot, -1, -1);
+                    used -= static_cast<size_t>(item.n_past);
+                    slots.push_back(item.slot);
+                    item.slot = -1;
+                    active.erase(active.begin() + static_cast<std::ptrdiff_t>(position));
+                }
+            }
+        }
+
+        size_t written = 0;
+        for (const sequence& item : sequences) {
+            if (written + item.text.size() + 1 > output_capacity) {
+                write_error(error_utf8, error_capacity, "output buffer is too small");
+                return INFINI_MODEL_OUTPUT_TOO_LARGE;
+            }
+            std::memcpy(output_utf8 + written, item.text.data(), item.text.size());
+            written += item.text.size();
+            output_utf8[written++] = '\0';
+        }
+        *output_bytes = written;
+        return INFINI_MODEL_OK;
     } catch (const std::bad_alloc&) {
         write_error(error_utf8, error_capacity, "local model memory limit exceeded");
         return INFINI_MODEL_OUT_OF_MEMORY;

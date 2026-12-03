@@ -16,6 +16,7 @@ Each release section below is also the release note on GitHub.
 - Text read by the CPU while the graphics-card model was still loading is read again once that model is ready, also when the screen does not change.
 - A block of text that has not changed is no longer read again when something else on the screen changes, so its translation stays as it was.
 - When the EngineHost process died and releasing it also reported errors, it was not restarted and the app kept showing it as running while every command failed. It is now restarted (or shown as failed when it keeps dying), and Activity records both errors.
+- After scrolling, the translation took 4 to 7 seconds to catch up. Lines that only moved are now recognised from their earlier reading instead of being read by the vision model again, and the lines that need translating are translated together on the graphics card instead of one after another; on the test pages the translation now catches up in about half the time.
 
 ### 简体中文
 
@@ -28,6 +29,7 @@ Each release section below is also the release note on GitHub.
 - 显卡上的识别模型还在加载时由 CPU 读取的文字，会在该模型就绪后重新读取一次，即使画面没有变化。
 - 画面其他地方变化时，没有变化的文字块不再被重新读取，它的译文保持不变。
 - EngineHost 进程意外退出、且释放它时也报错时，它不会被重启，应用仍显示运行中，而每个操作都失败。现在会重启它（反复退出时显示为故障），两个错误都记录在“活动”中。
+- 滚动页面后，译文要 4 到 7 秒才能跟上。现在只是移动了位置的行会沿用之前的识别结果，不再交给视觉模型重新读取；需要翻译的各行在显卡上一起翻译，而不是逐行依次翻译。在测试页面上，译文跟上所需的时间约减少一半。
 
 ## 0.3.5
 

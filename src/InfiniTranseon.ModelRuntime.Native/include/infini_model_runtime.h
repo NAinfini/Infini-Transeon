@@ -54,11 +54,13 @@ INFINI_MODEL_API int32_t INFINI_MODEL_CALL infini_llama_runtime_device(
 /* GGUF models on llama.cpp. projector_path_utf8 is the mmproj file of a vision model, or NULL for a
  * text model. gpu_layers < 0 offloads every layer to the chosen device (see above), 0 keeps the
  * model on the CPU. A model that does not fit the GPU is loaded on the CPU instead; uses_gpu
- * reports where it ended up. */
+ * reports where it ended up. sequences (1 to 256, llama.cpp's bound) is how many prompts
+ * infini_llama_runtime_generate_batch decodes side by side; they share the context's tokens. */
 INFINI_MODEL_API int32_t INFINI_MODEL_CALL infini_llama_runtime_create(
     const char* model_path_utf8,
     const char* projector_path_utf8,
     int32_t gpu_layers,
+    uint32_t sequences,
     void** runtime,
     int32_t* uses_gpu,
     char* error_utf8,
@@ -69,6 +71,21 @@ INFINI_MODEL_API int32_t INFINI_MODEL_CALL infini_llama_runtime_create(
 INFINI_MODEL_API int32_t INFINI_MODEL_CALL infini_llama_runtime_generate(
     void* runtime,
     const char* prompt_utf8,
+    size_t maximum_output_tokens,
+    char* output_utf8,
+    size_t output_capacity,
+    size_t* output_bytes,
+    char* error_utf8,
+    size_t error_capacity);
+
+/* As infini_llama_runtime_generate for each of prompt_count prompts, given back to back, each ended
+ * by a NUL byte. They are decoded together, as many at a time as the runtime's sequences and its
+ * context hold, and their texts are written in the same order, each ended by a NUL byte;
+ * output_bytes counts the NUL bytes too. */
+INFINI_MODEL_API int32_t INFINI_MODEL_CALL infini_llama_runtime_generate_batch(
+    void* runtime,
+    const char* prompts_utf8,
+    size_t prompt_count,
     size_t maximum_output_tokens,
     char* output_utf8,
     size_t output_capacity,

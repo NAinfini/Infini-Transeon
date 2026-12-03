@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using InfiniTranseon.Contracts.Runtime;
 using InfiniTranseon.Core.Ocr;
 using InfiniTranseon.Core.Profiles;
@@ -149,6 +150,61 @@ public sealed class PostProcessingTests
         Assert.True(forced.IsStable);
         Assert.True(forced.ForcedProgress);
         Assert.False(stabilizer.Observe("Hello", start.AddMilliseconds(700), generation: 2).IsStable);
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void ReadCacheKnowsAMovedLineButNotAChangedOne()
+    {
+        // A line of strokes about two pixels wide drawn at four times the size and box-filtered
+        // down, as the window's resampling does: the same line moved by a fraction of a pixel, cropped with other margins
+        // and with a sliver of the line above, is known; one more stroke (a comma) is not.
+        var cache = new PaddleOcrEngine.VisionReadCache(16, 32);
+        cache.Store(PaddleOcrEngine.Ink.Of(LineCrop(0, 0, 8, comma: false, sliver: false)), "known");
+
+        Assert.Equal("known", cache.Find(PaddleOcrEngine.Ink.Of(LineCrop(2, 1, 6, comma: false, sliver: false))));
+        Assert.Equal("known", cache.Find(PaddleOcrEngine.Ink.Of(LineCrop(3, 2, 8, comma: false, sliver: true))));
+        Assert.Null(cache.Find(PaddleOcrEngine.Ink.Of(LineCrop(2, 1, 8, comma: true, sliver: false))));
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static RgbImage LineCrop(int shiftX, int shiftY, int margin, bool comma, bool sliver)
+    {
+        const int scale = 4, width = 240, height = 24;
+        int cropWidth = width + 2 * margin, cropHeight = height + 2 * margin;
+        bool[,] dark = new bool[cropWidth * scale, cropHeight * scale];
+        void Fill(int x, int y, int w, int h)
+        {
+            for (int yy = y; yy < y + h; yy++)
+                for (int xx = x; xx < x + w; xx++)
+                    if (xx >= 0 && yy >= 0 && xx < dark.GetLength(0) && yy < dark.GetLength(1)) dark[xx, yy] = true;
+        }
+
+        int left = margin * scale + shiftX, top = margin * scale + shiftY;
+        var random = new Random(7);
+        for (int x = 0; x < (width - 8) * scale; x += 6 * scale)
+        {
+            int stem = 7 + random.Next(3), rise = random.Next(2) == 0 ? 0 : 6 * scale;
+            Fill(left + x, top + 6 * scale - rise, stem, (12 * scale) + rise);
+            Fill(left + x, top + 6 * scale, 4 * scale, 7);
+        }
+        if (comma) Fill(left + (20 * 6 * scale) + 16, top + 14 * scale, 7, 4 * scale);
+        if (sliver) Fill(0, 0, cropWidth * scale, 2 * scale);
+
+        var image = new RgbImage(cropWidth, cropHeight);
+        for (int y = 0; y < cropHeight; y++)
+            for (int x = 0; x < cropWidth; x++)
+            {
+                int count = 0;
+                for (int yy = 0; yy < scale; yy++)
+                    for (int xx = 0; xx < scale; xx++)
+                        count += dark[x * scale + xx, y * scale + yy] ? 1 : 0;
+                byte shade = (byte)(250 - (220 * count / (scale * scale)));
+                image.Pixels[(y * cropWidth + x) * 3] = shade;
+                image.Pixels[(y * cropWidth + x) * 3 + 1] = shade;
+                image.Pixels[(y * cropWidth + x) * 3 + 2] = shade;
+            }
+        return image;
     }
 
     private static TextLine Line(string text, double top) =>
