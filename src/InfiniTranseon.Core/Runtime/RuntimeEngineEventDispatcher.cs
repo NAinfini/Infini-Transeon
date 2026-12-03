@@ -1,6 +1,19 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using InfiniTranseon.Contracts.Runtime;
 
 namespace InfiniTranseon.Core.Runtime;
+
+/// <summary>
+/// OCR work that no longer applies: its crop outlived its deadline, or EngineHost rejected its
+/// result because the profile, region or generation it belonged to has moved on. The work is
+/// dropped where it happened; the event pump keeps running.
+/// </summary>
+public sealed class RuntimeOcrWorkDroppedException(string code)
+    : Exception($"OCR work dropped: {code}.")
+{
+    public string Code { get; } = code;
+}
 
 public delegate ValueTask RuntimeCloudOcrEventHandler(
     RuntimeEngineEvent runtimeEvent,
@@ -18,6 +31,7 @@ public sealed class RuntimeEngineEventDispatcher
     private readonly Func<RuntimeBudgetSnapshot, CancellationToken, ValueTask>? _budgetSnapshot;
     private readonly int _maximumConcurrentCloudOcr;
     private readonly RuntimeLocalOcrEventHandler? _localOcr;
+    private readonly ConcurrentDictionary<string, byte> _droppedCodes = new(StringComparer.Ordinal);
 
     public RuntimeEngineEventDispatcher(
         RuntimeCloudOcrEventHandler cloudOcr,
@@ -52,7 +66,11 @@ public sealed class RuntimeEngineEventDispatcher
         if (runtimeEvent.RuntimeEpoch == Guid.Empty)
             throw new RuntimeProtocolException(RuntimeProtocolError.InvalidRuntimeEpoch);
         if (runtimeEvent.DeadlineUtc <= DateTimeOffset.UtcNow)
+        {
+            if (IsOcrCrop(runtimeEvent.MessageKind))
+                throw new RuntimeOcrWorkDroppedException("ocr.deadline.expired");
             throw new RuntimeProtocolException(RuntimeProtocolError.DeadlineExpired);
+        }
 
         try
         {
@@ -111,13 +129,19 @@ public sealed class RuntimeEngineEventDispatcher
         }
     }
 
+    /// <summary>
+    /// Reads events without waiting for OCR capacity: lifecycle events, budget snapshots and OCR
+    /// results are handled as they arrive, and crops beyond the concurrency limit wait in arrival
+    /// order. EngineHost keeps at most one crop outstanding per region, which bounds that queue.
+    /// </summary>
     public async Task PumpAsync(
         IAsyncEnumerable<RuntimeEngineEvent> events,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(events);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var cloudOcr = new HashSet<Task>();
+        var ocr = new HashSet<Task>();
+        var waiting = new Queue<RuntimeEngineEvent>();
         IAsyncEnumerator<RuntimeEngineEvent> enumerator =
             events.GetAsyncEnumerator(stop.Token);
         Task<bool>? moveNext = null;
@@ -127,14 +151,15 @@ public sealed class RuntimeEngineEventDispatcher
             moveNext = enumerator.MoveNextAsync().AsTask();
             while (true)
             {
-                await ObserveCompletedCloudOcrAsync(cloudOcr).ConfigureAwait(false);
-                if (cloudOcr.Count > 0)
+                await ObserveCompletedCloudOcrAsync(ocr).ConfigureAwait(false);
+                StartWaitingOcr(ocr, waiting, stop.Token);
+                if (ocr.Count > 0)
                 {
                     Task completed = await Task.WhenAny(
-                        cloudOcr.Append(moveNext)).ConfigureAwait(false);
+                        ocr.Append(moveNext)).ConfigureAwait(false);
                     if (!ReferenceEquals(completed, moveNext))
                     {
-                        cloudOcr.Remove(completed);
+                        ocr.Remove(completed);
                         await completed.ConfigureAwait(false);
                         continue;
                     }
@@ -146,13 +171,9 @@ public sealed class RuntimeEngineEventDispatcher
                 }
 
                 current = enumerator.Current;
-                if (current.MessageKind is RuntimeMessageKind.CloudOcrCropRequest or
-                    RuntimeMessageKind.LocalOcrCropRequest)
+                if (IsOcrCrop(current.MessageKind))
                 {
-                    while (cloudOcr.Count >= _maximumConcurrentCloudOcr)
-                        await ObserveOneCloudOcrAsync(cloudOcr).ConfigureAwait(false);
-                    cloudOcr.Add(DispatchOwnedOcrAsync(current, stop.Token));
-                    current = null;
+                    waiting.Enqueue(current);
                 }
                 else
                 {
@@ -160,22 +181,27 @@ public sealed class RuntimeEngineEventDispatcher
                     {
                         await DispatchAsync(current, stop.Token).ConfigureAwait(false);
                     }
-                    current = null;
                 }
+                current = null;
                 moveNext = enumerator.MoveNextAsync().AsTask();
             }
-            await Task.WhenAll(cloudOcr).ConfigureAwait(false);
+            while (waiting.Count > 0 || ocr.Count > 0)
+            {
+                StartWaitingOcr(ocr, waiting, stop.Token);
+                await ObserveOneCloudOcrAsync(ocr).ConfigureAwait(false);
+            }
         }
         catch
         {
             current?.Dispose();
+            while (waiting.TryDequeue(out RuntimeEngineEvent? queued)) queued.Dispose();
             stop.Cancel();
             if (moveNext is not null)
             {
                 try { await moveNext.ConfigureAwait(false); }
                 catch { }
             }
-            try { await Task.WhenAll(cloudOcr).ConfigureAwait(false); }
+            try { await Task.WhenAll(ocr).ConfigureAwait(false); }
             catch { }
             throw;
         }
@@ -186,13 +212,36 @@ public sealed class RuntimeEngineEventDispatcher
         }
     }
 
+    private static bool IsOcrCrop(RuntimeMessageKind kind) =>
+        kind is RuntimeMessageKind.CloudOcrCropRequest or RuntimeMessageKind.LocalOcrCropRequest;
+
+    private void StartWaitingOcr(
+        HashSet<Task> ocr,
+        Queue<RuntimeEngineEvent> waiting,
+        CancellationToken cancellationToken)
+    {
+        while (ocr.Count < _maximumConcurrentCloudOcr &&
+               waiting.TryDequeue(out RuntimeEngineEvent? next))
+            ocr.Add(DispatchOwnedOcrAsync(next, cancellationToken));
+    }
+
     private async Task DispatchOwnedOcrAsync(
         RuntimeEngineEvent runtimeEvent,
         CancellationToken cancellationToken)
     {
         using (runtimeEvent)
         {
-            await DispatchAsync(runtimeEvent, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await DispatchAsync(runtimeEvent, cancellationToken).ConfigureAwait(false);
+            }
+            catch (RuntimeOcrWorkDroppedException dropped)
+            {
+                if (_droppedCodes.TryAdd(dropped.Code, 0))
+                    Trace.TraceWarning(
+                        $"InfiniTranseon OCR: work dropped ({dropped.Code}); later drops with " +
+                        "this code are not logged again.");
+            }
         }
     }
 

@@ -17,6 +17,7 @@ Each release section below is also the release note on GitHub.
 - A block of text that has not changed is no longer read again when something else on the screen changes, so its translation stays as it was.
 - When the EngineHost process died and releasing it also reported errors, it was not restarted and the app kept showing it as running while every command failed. It is now restarted (or shown as failed when it keeps dying), and Activity records both errors.
 - After scrolling, the translation took 4 to 7 seconds to catch up. Lines that only moved are now recognised from their earlier reading instead of being read by the vision model again, and the lines that need translating are translated together on the graphics card instead of one after another; on the test pages the translation now catches up in about half the time.
+- Switching the profile while translating, or text recognition falling behind, restarted EngineHost and blanked the translations for a few seconds: a recognition result that no longer matched the current profile, or a crop that waited past its deadline, ended the event loop. Such work is now dropped and logged once per reason, and window and recognition events keep flowing while all recognition slots are busy.
 
 ### 简体中文
 
@@ -30,6 +31,7 @@ Each release section below is also the release note on GitHub.
 - 画面其他地方变化时，没有变化的文字块不再被重新读取，它的译文保持不变。
 - EngineHost 进程意外退出、且释放它时也报错时，它不会被重启，应用仍显示运行中，而每个操作都失败。现在会重启它（反复退出时显示为故障），两个错误都记录在“活动”中。
 - 滚动页面后，译文要 4 到 7 秒才能跟上。现在只是移动了位置的行会沿用之前的识别结果，不再交给视觉模型重新读取；需要翻译的各行在显卡上一起翻译，而不是逐行依次翻译。在测试页面上，译文跟上所需的时间约减少一半。
+- 翻译时切换配置，或文字识别跟不上时，EngineHost 会被重启，译文消失几秒：与当前配置不再对应的识别结果，或等待超过时限的截图，会结束事件循环。现在这类工作会被丢弃，每种原因记录一次；所有识别槽都在忙时，窗口和识别事件也照常处理。
 
 ## 0.3.5
 

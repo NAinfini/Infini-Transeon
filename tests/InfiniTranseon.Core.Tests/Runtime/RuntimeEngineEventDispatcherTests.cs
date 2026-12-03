@@ -136,7 +136,7 @@ public sealed class RuntimeEngineEventDispatcherTests
     }
 
     [Fact]
-    public async Task SlowCloudOcrDoesNotBlockNativeOcrAndLifecycleEvents()
+    public async Task FullOcrSlotsAndStaleCropsDoNotBlockOrEndThePump()
     {
         Guid epoch = Guid.NewGuid();
         var cloudStarted = new TaskCompletionSource(
@@ -145,44 +145,57 @@ public sealed class RuntimeEngineEventDispatcherTests
             TaskCreationOptions.RunContinuationsAsynchronously);
         var nativeOcrReceived = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously);
+        int cloudCalls = 0;
         var dispatcher = new RuntimeEngineEventDispatcher(
-            async (_, cancellationToken) =>
+            async (runtimeEvent, cancellationToken) =>
             {
-                cloudStarted.TrySetResult();
-                await releaseCloud.Task.WaitAsync(cancellationToken);
+                if (Interlocked.Increment(ref cloudCalls) == 1)
+                {
+                    cloudStarted.TrySetResult();
+                    await releaseCloud.Task.WaitAsync(cancellationToken);
+                    return;
+                }
+                // EngineHost answered ocr.result.staleProfile after a profile change.
+                throw new RuntimeOcrWorkDroppedException("ocr.result.staleProfile");
             },
             (_, _) =>
             {
                 nativeOcrReceived.TrySetResult();
                 return ValueTask.CompletedTask;
             },
-            (_, _) => ValueTask.CompletedTask);
-        var cloudEvent = new RuntimeEngineEvent(
-            RuntimeMessageKind.CloudOcrCropRequest,
-            Guid.NewGuid(),
-            epoch,
-            DateTimeOffset.UtcNow.AddSeconds(10),
-            [1]);
-        var nativeEvent = new RuntimeEngineEvent(
-            RuntimeMessageKind.OcrResult,
-            Guid.NewGuid(),
-            epoch,
-            DateTimeOffset.UtcNow.AddSeconds(10),
-            RuntimeOcrResultPayloadCodec.Encode(Result(epoch)));
+            (_, _) => ValueTask.CompletedTask,
+            maximumConcurrentCloudOcr: 1);
+        RuntimeEngineEvent Crop(DateTimeOffset deadline) => new(
+            RuntimeMessageKind.CloudOcrCropRequest, Guid.NewGuid(), epoch, deadline, [1]);
+        RuntimeEngineEvent[] runtimeEvents =
+        [
+            Crop(DateTimeOffset.UtcNow.AddSeconds(10)),
+            Crop(DateTimeOffset.UtcNow.AddSeconds(10)),
+            Crop(DateTimeOffset.UtcNow.AddMilliseconds(100)),
+            new RuntimeEngineEvent(
+                RuntimeMessageKind.OcrResult,
+                Guid.NewGuid(),
+                epoch,
+                DateTimeOffset.UtcNow.AddSeconds(10),
+                RuntimeOcrResultPayloadCodec.Encode(Result(epoch))),
+        ];
 
         Task pump = dispatcher.PumpAsync(
-            Two(cloudEvent, nativeEvent),
+            Many(runtimeEvents),
             TestContext.Current.CancellationToken);
         await cloudStarted.Task.WaitAsync(TestContext.Current.CancellationToken);
+        // The only OCR slot is busy and two crops wait behind it; the result still arrives.
         Task first = await Task.WhenAny(
             nativeOcrReceived.Task,
             Task.Delay(TimeSpan.FromMilliseconds(250), TestContext.Current.CancellationToken));
+        // The third crop's deadline passes while it waits.
+        await Task.Delay(TimeSpan.FromMilliseconds(150), TestContext.Current.CancellationToken);
         releaseCloud.TrySetResult();
         await pump;
 
         Assert.Same(nativeOcrReceived.Task, first);
-        Assert.True(cloudEvent.IsDisposed);
-        Assert.True(nativeEvent.IsDisposed);
+        Assert.Equal(2, cloudCalls);
+        Assert.All(runtimeEvents, runtimeEvent => Assert.True(runtimeEvent.IsDisposed));
     }
 
     [Theory]
