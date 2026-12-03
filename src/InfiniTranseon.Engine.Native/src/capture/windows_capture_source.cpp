@@ -1,4 +1,5 @@
 #include "infini/capture/windows_capture_source.hpp"
+#include "infini/capture/window_target_inspector.hpp"
 #include "infini/imaging/device_runtime.hpp"
 
 #ifdef _WIN32
@@ -12,6 +13,7 @@
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <winrt/base.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -109,6 +111,7 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
     std::thread watcher;
     std::atomic<bool> is_running{};
     std::atomic<bool> recreating{};
+    std::atomic<bool> client_area_missing_reported{};
     std::atomic<std::uint64_t> latest_requested_sequence{};
     std::atomic<std::uint64_t> sequence{};
     std::atomic<std::uint64_t> lease_sequence{};
@@ -316,13 +319,40 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
                 }
                 return;
             }
+            // A window's frame carries its title bar and borders; only the client area is kept, so
+            // OCR, change detection and the overlay (which covers the client area) share one origin.
+            D3D11_BOX box{0U, 0U, 0U, static_cast<UINT>(size.Width), static_cast<UINT>(size.Height), 1U};
+            if (descriptor.kind == capture_source_kind::window) {
+                const auto area = window_capture_area_of(descriptor.window);
+                if (area) {
+                    const auto clamp = [](const LONG value, const LONG limit) {
+                        return static_cast<UINT>(std::clamp<LONG>(value, 0, limit));
+                    };
+                    box.left = clamp(area->client.left - area->frame.left, size.Width);
+                    box.top = clamp(area->client.top - area->frame.top, size.Height);
+                    box.right = clamp(area->client.right - area->frame.left, size.Width);
+                    box.bottom = clamp(area->client.bottom - area->frame.top, size.Height);
+                }
+                if (!area || box.right <= box.left || box.bottom <= box.top) {
+                    if (!client_area_missing_reported.exchange(true))
+                        OutputDebugStringA("InfiniTranseon capture: frame dropped, the window has no client area\n");
+                    frame.Close();
+                    if (copy_acquired) {
+                        std::scoped_lock lock(gate);
+                        copy_admission.complete();
+                        copy_acquired = false;
+                    }
+                    return;
+                }
+            }
+            const auto crop_width = box.right - box.left, crop_height = box.bottom - box.top;
             Microsoft::WRL::ComPtr<ID3D11Texture2D> source_texture;
             const auto access = frame.Surface().as<dxgi_interface_access>();
             winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(&source_texture)));
             D3D11_TEXTURE2D_DESC texture_description{};
             source_texture->GetDesc(&texture_description);
-            texture_description.Width = static_cast<UINT>(size.Width);
-            texture_description.Height = static_cast<UINT>(size.Height);
+            texture_description.Width = crop_width;
+            texture_description.Height = crop_height;
             texture_description.MipLevels = 1;
             texture_description.ArraySize = 1;
             texture_description.Usage = D3D11_USAGE_DEFAULT;
@@ -345,11 +375,11 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
             const auto weak_state = weak_from_this();
             const bool queued = device_runtime->enqueue(
                 std::move(copy_ticket),
-                [source_texture, texture](ID3D11DeviceContext* context) {
-                    context->CopyResource(texture.Get(), source_texture.Get());
+                [source_texture, texture, box](ID3D11DeviceContext* context) {
+                    context->CopySubresourceRegion(texture.Get(), 0U, 0U, 0U, 0U, source_texture.Get(), 0U, &box);
                     return S_OK;
                 },
-                [weak_state, copy_lease, identity, size, dpi, timestamp, texture]
+                [weak_state, copy_lease, identity, crop_width, crop_height, dpi, timestamp, texture]
                 (const imaging::device_submission_result result) {
                     copy_lease->release_root();
                     const auto state = weak_state.lock();
@@ -371,8 +401,8 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
                     auto output_lease = std::make_shared<frame_lease>(identity, [] {});
                     auto output = std::make_shared<captured_frame>(captured_frame{
                         identity,
-                        static_cast<std::uint32_t>(size.Width),
-                        static_cast<std::uint32_t>(size.Height),
+                        crop_width,
+                        crop_height,
                         dpi,
                         timestamp,
                         state->luid,

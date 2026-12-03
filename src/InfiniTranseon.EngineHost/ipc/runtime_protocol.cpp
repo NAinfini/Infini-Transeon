@@ -58,6 +58,12 @@ double read_f64(const std::span<const std::byte> bytes,
     return std::bit_cast<double>(read_u64(bytes, offset));
 }
 
+float read_f32(const std::span<const std::byte> bytes,
+    const std::size_t offset) noexcept
+{
+    return std::bit_cast<float>(read_u32(bytes, offset));
+}
+
 void write_u16(const std::span<std::byte> bytes, const std::size_t offset,
     const std::uint16_t value) noexcept
 {
@@ -656,9 +662,9 @@ std::optional<ProcessingConfigurationCommand> parse_processing_configuration(
     constexpr std::size_t header_bytes = 72U;
     constexpr std::size_t region_bytes = 80U;
     constexpr std::uint32_t maximum_regions = 256U;
-    if (bytes.size() < header_bytes || read_u32(bytes, 0U) != 6U ||
+    if (bytes.size() < header_bytes || read_u32(bytes, 0U) != 7U ||
         std::to_integer<std::uint8_t>(bytes[64U]) > 1U ||
-        !reserved_zero(bytes.subspan(65U, 3U)))
+        !reserved_zero(bytes.subspan(65U, 1U)))
         return std::nullopt;
 
     const std::uint32_t region_count = read_u32(bytes, 4U);
@@ -765,9 +771,24 @@ std::optional<ProcessingConfigurationCommand> parse_processing_configuration(
         result.regions.push_back(std::move(region));
         offset += region_bytes + variable_bytes;
     }
-    return offset == bytes.size()
-        ? std::optional<ProcessingConfigurationCommand>(std::move(result))
-        : std::nullopt;
+    // The restore's tuning follows the regions: id length (1 byte), ASCII id, float32 value.
+    const std::uint16_t tuning_count = read_u16(bytes, 66U);
+    std::vector<overlay::restore_tuning_value> tuning;
+    tuning.reserve(tuning_count);
+    for (std::uint16_t index{}; index < tuning_count; ++index)
+    {
+        if (offset >= bytes.size()) return std::nullopt;
+        const std::size_t id_bytes = std::to_integer<std::uint8_t>(bytes[offset]);
+        if (id_bytes + 4U > bytes.size() - offset - 1U) return std::nullopt;
+        tuning.push_back({
+            std::string_view(reinterpret_cast<const char*>(bytes.data() + offset + 1U), id_bytes),
+            read_f32(bytes, offset + 1U + id_bytes)});
+        offset += 1U + id_bytes + 4U;
+    }
+    const auto background_restore = overlay::make_restore_tuning(tuning);
+    if (!background_restore || offset != bytes.size()) return std::nullopt;
+    result.background_restore = *background_restore;
+    return result;
 }
 
 std::optional<ThumbnailRequest> parse_thumbnail_request(

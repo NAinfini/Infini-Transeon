@@ -11,19 +11,6 @@
 namespace infini::overlay {
 namespace {
 
-// Mean neighbour difference (0-255) of a box's surroundings below which they count as plain: a page,
-// a flat dialogue box or a lightly grained panel. The restore trusts its inpainting only below 22,
-// and its confidence starts to fall at 8.
-constexpr float kPlainSurroundingsTexture = 10.0F;
-
-// How far a line's measured em over its line height may stray from the region's median before the
-// measurement is taken to have caught something other than the glyphs (a button frame, an icon, a
-// line in two colours) and the median's em is used instead. The ratio is the same for every line one
-// OCR engine boxed, whatever the font size. In the 0.3.5 test of three web pages only 58 of 155
-// measured lines lay within 15 % of their region's median; the others (button frames, icons, lines in
-// two colours among them) were drawn at up to twice or half the size of their text.
-constexpr float kEmRatioTolerance = 0.15F;
-
 struct rgb final {
     float r{};
     float g{};
@@ -239,7 +226,7 @@ private:
 // x-height. Descenders are ignored, so lines with and without them measure alike. Stem width over
 // em is the weight; stems much thicker than horizontal strokes are a serif (or Song/Ming) face.
 [[nodiscard]] glyph_metrics measure_glyphs(const std::vector<float>& ink, const box_i area, const box_i zone,
-    const box_i text, const std::uint32_t line_count) {
+    const box_i text, const std::uint32_t line_count, const restore_tuning& tuning) {
     const int lines = static_cast<int>((std::max)(1U, line_count));
     std::vector<float> ems;
     float middle{};
@@ -278,12 +265,74 @@ private:
     if (stem > 0.5F * result.em) return result;
     result.stroke = stem / result.em;
     result.modulation = bar > 0.0F ? stem / bar : 0.0F;
-    result.serif = result.modulation >= 1.35F;
-    result.bold = result.stroke >= 0.15F;
+    result.serif = result.modulation >= tuning.serif_modulation;
+    result.bold = result.stroke >= tuning.bold_stroke;
     return result;
 }
 
+struct tuning_field final {
+    std::string_view id;
+    float restore_tuning::*member;
+};
+
+constexpr std::array tuning_fields{
+    tuning_field{"plainSurroundingsTexture", &restore_tuning::plain_surroundings_texture},
+    tuning_field{"glyphContrastFloor", &restore_tuning::glyph_contrast_floor},
+    tuning_field{"glyphContrastBase", &restore_tuning::glyph_contrast_base},
+    tuning_field{"glyphContrastPerTexture", &restore_tuning::glyph_contrast_per_texture},
+    tuning_field{"textColourCloseness", &restore_tuning::text_colour_closeness},
+    tuning_field{"reachPerLineHeight", &restore_tuning::reach_per_line_height},
+    tuning_field{"reachMinimum", &restore_tuning::reach_minimum},
+    tuning_field{"reachMaximum", &restore_tuning::reach_maximum},
+    tuning_field{"dilationLineHeight", &restore_tuning::dilation_line_height},
+    tuning_field{"dilationMinimum", &restore_tuning::dilation_minimum},
+    tuning_field{"dilationMaximum", &restore_tuning::dilation_maximum},
+    tuning_field{"decorationMinimumScore", &restore_tuning::decoration_minimum_score},
+    tuning_field{"decorationStrongShare", &restore_tuning::decoration_strong_share},
+    tuning_field{"decorationDepartedShare", &restore_tuning::decoration_departed_share},
+    tuning_field{"outlineWidthMinimum", &restore_tuning::outline_width_minimum},
+    tuning_field{"outlineWidthMaximum", &restore_tuning::outline_width_maximum},
+    tuning_field{"cleanFrameDifference", &restore_tuning::clean_frame_difference},
+    tuning_field{"textureLimit", &restore_tuning::texture_limit},
+    tuning_field{"textureSpan", &restore_tuning::texture_span},
+    tuning_field{"maskedLimit", &restore_tuning::masked_limit},
+    tuning_field{"maskedSpan", &restore_tuning::masked_span},
+    tuning_field{"minimumConfidence", &restore_tuning::minimum_confidence},
+    tuning_field{"translucentBlurLineHeight", &restore_tuning::translucent_blur_line_height},
+    tuning_field{"translucentBlurMinimum", &restore_tuning::translucent_blur_minimum},
+    tuning_field{"translucentAlpha", &restore_tuning::translucent_alpha},
+    tuning_field{"grainBlurLineHeight", &restore_tuning::grain_blur_line_height},
+    tuning_field{"grainBlurMinimum", &restore_tuning::grain_blur_minimum},
+    tuning_field{"grainBlurMaximum", &restore_tuning::grain_blur_maximum},
+    tuning_field{"grainEdgeLimit", &restore_tuning::grain_edge_limit},
+    tuning_field{"grainTileLineHeight", &restore_tuning::grain_tile_line_height},
+    tuning_field{"grainTileMinimum", &restore_tuning::grain_tile_minimum},
+    tuning_field{"grainTileMaximum", &restore_tuning::grain_tile_maximum},
+    tuning_field{"grainReach", &restore_tuning::grain_reach},
+    tuning_field{"grainAttempts", &restore_tuning::grain_attempts},
+    tuning_field{"serifModulation", &restore_tuning::serif_modulation},
+    tuning_field{"boldStroke", &restore_tuning::bold_stroke},
+    tuning_field{"emRatioTolerance", &restore_tuning::em_ratio_tolerance},
+    tuning_field{"blockEmSimilarity", &restore_tuning::block_em_similarity},
+    tuning_field{"regionPadLineHeights", &restore_tuning::region_pad_line_heights},
+    tuning_field{"regionPadPixels", &restore_tuning::region_pad_pixels},
+};
+
 } // namespace
+
+std::optional<restore_tuning> make_restore_tuning(const std::span<const restore_tuning_value> values) noexcept {
+    restore_tuning result{};
+    std::array<bool, tuning_fields.size()> seen{};
+    for (const restore_tuning_value& item : values) {
+        const auto field = std::ranges::find(tuning_fields, item.id, &tuning_field::id);
+        if (field == tuning_fields.end()) return std::nullopt;
+        const auto index = static_cast<std::size_t>(field - tuning_fields.begin());
+        if (std::exchange(seen[index], true)) return std::nullopt;
+        result.*(field->member) = item.value;
+    }
+    if (values.size() != tuning_fields.size()) return std::nullopt;
+    return result;
+}
 
 float stem_width(const std::span<const float> ink, const int width, const int height) noexcept {
     try {
@@ -300,6 +349,7 @@ restore_result restore_text_background(
     const background_frame& live,
     const background_frame* const clean,
     const std::span<const restore_box> boxes,
+    const restore_tuning& tuning,
     const std::size_t maximum_bytes) noexcept {
     try {
         const std::size_t frame_bytes = static_cast<std::size_t>(live.stride) * live.height;
@@ -345,7 +395,8 @@ restore_result restore_text_background(
             // OCR boxes are tight around the glyph fill; an outline or a soft drop shadow reaches
             // this far past it, so the zone that may be masked includes it and the ring beyond
             // stays real surroundings.
-            const int reach = std::clamp(static_cast<int>(std::lround(line_height * 0.2F)), 2, 12);
+            const int reach = std::clamp(static_cast<int>(std::lround(line_height * tuning.reach_per_line_height)),
+                static_cast<int>(tuning.reach_minimum), static_cast<int>(tuning.reach_maximum));
             const int margin = reach;
             const box_i zone = expand(text, margin, width, height);
             const box_i area = expand(text, 2 * margin, width, height);
@@ -393,7 +444,8 @@ restore_result restore_text_background(
             }
             const float texture = texture_pairs == 0U ? 0.0F : static_cast<float>(texture_sum / texture_pairs);
             report.texture = texture;
-            const float core_threshold = (std::max)(40.0F, 24.0F + 3.0F * texture);
+            const float core_threshold = (std::max)(tuning.glyph_contrast_floor,
+                tuning.glyph_contrast_base + tuning.glyph_contrast_per_texture * texture);
             const std::optional<rgb> glyph = box.text_color.has_value()
                 ? std::optional<rgb>{rgb{box.text_color->red * 255.0F, box.text_color->green * 255.0F,
                     box.text_color->blue * 255.0F}} : std::nullopt;
@@ -403,7 +455,7 @@ restore_result restore_text_background(
             const auto certain = [&](const std::size_t index, const std::vector<rgb>& base) {
                 if (in_zone[index] == 0U) return false;
                 return distance(source[index], base[index]) > core_threshold &&
-                    (!glyph || distance(source[index], *glyph) <= 0.4F * distance(*glyph, base[index]));
+                    (!glyph || distance(source[index], *glyph) <= tuning.text_colour_closeness * distance(*glyph, base[index]));
             };
 
             // Pass 1: the zone interpolated from its ring alone estimates the local background,
@@ -470,11 +522,11 @@ restore_result restore_text_background(
                 for (int sy = -reach; sy <= reach; ++sy)
                     for (int sx = -reach; sx <= reach; ++sx)
                         if (score(sx, sy) > peak) { peak = score(sx, sy); best_x = sx; best_y = sy; }
-                if (peak - typical >= (std::max)(12.0F, texture)) {
+                if (peak - typical >= (std::max)(tuning.decoration_minimum_score, texture)) {
                     // The decoration's footprint: glyph pixels moved by every offset scoring at
                     // least half the peak, where the pixel itself departed away from the text colour.
-                    const float strong = typical + 0.5F * (peak - typical);
-                    const float departed = typical + 0.1F * (peak - typical);
+                    const float strong = typical + tuning.decoration_strong_share * (peak - typical);
+                    const float departed = typical + tuning.decoration_departed_share * (peak - typical);
                     double red{}, green{}, blue{};
                     std::size_t toned{};
                     int width_reached{};
@@ -506,7 +558,8 @@ restore_result restore_text_background(
                         report.decoration.shadow_offset = {static_cast<float>(best_x), static_cast<float>(best_y)};
                     } else {
                         report.decoration.outline = tone;
-                        report.decoration.outline_width = std::clamp(static_cast<float>(width_reached), 0.5F, 4.0F);
+                        report.decoration.outline_width = std::clamp(static_cast<float>(width_reached),
+                            tuning.outline_width_minimum, tuning.outline_width_maximum);
                     }
                 }
             }
@@ -525,19 +578,20 @@ restore_result restore_text_background(
                         (value.g - base.g) * span.g + (value.b - base.b) * span.b) / length, 0.0F, 1.0F);
                 }
                 report.glyphs = measure_glyphs(ink, area, zone, text,
-                    static_cast<std::uint32_t>((std::max)(1L, std::lround(bounds.height / line_height))));
+                    static_cast<std::uint32_t>((std::max)(1L, std::lround(bounds.height / line_height))), tuning);
             }
 
             // On plain surroundings whatever stands out in the zone is text: a link or a marked word
             // drawn in another colour than the line's sampled one is removed with the rest, instead
             // of staying on screen beside the translation. Over a busy scene only the text colour
             // counts, since scenery contrasts as much as the glyphs do.
-            if (glyph && texture < kPlainSurroundingsTexture)
+            if (glyph && texture < tuning.plain_surroundings_texture)
                 for (std::size_t index{}; index < count; ++index)
                     if (in_zone[index] != 0U && distance(source[index], surroundings[index]) > core_threshold)
                         mask[index] = 1U;
 
-            const int dilation = std::clamp(static_cast<int>(std::lround(line_height / 24.0F)), 1, 3);
+            const int dilation = std::clamp(static_cast<int>(std::lround(line_height / tuning.dilation_line_height)),
+                static_cast<int>(tuning.dilation_minimum), static_cast<int>(tuning.dilation_maximum));
             std::vector<std::uint8_t> next;
             for (int step{}; step < dilation; ++step) {
                 next = mask;
@@ -575,7 +629,7 @@ restore_result restore_text_background(
                         difference += (std::abs(a.r - b.r) + std::abs(a.g - b.g) + std::abs(a.b - b.b)) / 3.0;
                         ++compared;
                     }
-                if (compared != 0U && difference / compared < 6.0) {
+                if (compared != 0U && difference / compared < tuning.clean_frame_difference) {
                     report.source = restore_source::clean_frame;
                     report.confidence = 1.0F;
                     for (int y = area.top; y < area.bottom; ++y)
@@ -589,11 +643,13 @@ restore_result restore_text_background(
                     report.source = restore_source::translucent;
                     report.fallback_reason = "no unmasked pixel to restore from";
                 }
-                const float texture_confidence = std::clamp((22.0F - texture) / 14.0F, 0.0F, 1.0F);
-                const float mask_confidence = std::clamp((0.75F - report.masked_fraction) / 0.3F, 0.0F, 1.0F);
+                const float texture_confidence =
+                    std::clamp((tuning.texture_limit - texture) / tuning.texture_span, 0.0F, 1.0F);
+                const float mask_confidence =
+                    std::clamp((tuning.masked_limit - report.masked_fraction) / tuning.masked_span, 0.0F, 1.0F);
                 report.confidence = report.source == restore_source::translucent ? 0.0F
                     : (std::min)(texture_confidence, mask_confidence);
-                if (report.source != restore_source::translucent && report.confidence < 0.5F) {
+                if (report.source != restore_source::translucent && report.confidence < tuning.minimum_confidence) {
                     report.source = restore_source::translucent;
                     report.fallback_reason = texture_confidence < mask_confidence
                         ? "surroundings too textured to restore"
@@ -609,12 +665,13 @@ restore_result restore_text_background(
             if (report.source == restore_source::translucent) {
                 // Translucent blurred backing over the whole box, fading out across the ring.
                 source = blurred(source, pw, ph,
-                    static_cast<std::uint32_t>((std::max)(2L, std::lround(line_height / 6.0F))), maximum_bytes);
+                    static_cast<std::uint32_t>((std::max)(static_cast<long>(tuning.translucent_blur_minimum),
+                        std::lround(line_height / tuning.translucent_blur_line_height))), maximum_bytes);
                 for (int y = area.top; y < area.bottom; ++y)
                     for (int x = area.left; x < area.right; ++x) {
                         const int outside = (std::max)({zone.left - x, x - (zone.right - 1),
                             zone.top - y, y - (zone.bottom - 1), 0});
-                        alpha[local(x, y)] = 0.85F * (1.0F - static_cast<float>(outside) /
+                        alpha[local(x, y)] = tuning.translucent_alpha * (1.0F - static_cast<float>(outside) /
                             static_cast<float>(margin + 1));
                     }
             } else {
@@ -625,7 +682,9 @@ restore_result restore_text_background(
                     // A residual stronger than the grain's typical one is an edge, not grain, and is
                     // not copied.
                     const std::vector<rgb> smooth = blurred(source, pw, ph,
-                        static_cast<std::uint32_t>(std::clamp(std::lround(line_height / 16.0F), 1L, 4L)), maximum_bytes);
+                        static_cast<std::uint32_t>(std::clamp(std::lround(line_height / tuning.grain_blur_line_height),
+                            static_cast<long>(tuning.grain_blur_minimum), static_cast<long>(tuning.grain_blur_maximum))),
+                        maximum_bytes);
                     double deviation{};
                     std::size_t samples{};
                     for (std::size_t index{}; index < count; ++index)
@@ -634,16 +693,18 @@ restore_result restore_text_background(
                                 std::abs(source[index].g - smooth[index].g) + std::abs(source[index].b - smooth[index].b)) / 3.0;
                             ++samples;
                         }
-                    const float limit = samples == 0U ? 0.0F : 2.5F * static_cast<float>(deviation / samples);
-                    const int tile = std::clamp(static_cast<int>(std::lround(line_height / 4.0F)), 4, 16);
-                    const float grain_reach = (std::max)(static_cast<float>(tile), line_height * 0.6F);
+                    const float limit = samples == 0U ? 0.0F : tuning.grain_edge_limit * static_cast<float>(deviation / samples);
+                    const int tile = std::clamp(static_cast<int>(std::lround(line_height / tuning.grain_tile_line_height)),
+                        static_cast<int>(tuning.grain_tile_minimum), static_cast<int>(tuning.grain_tile_maximum));
+                    const float grain_reach = (std::max)(static_cast<float>(tile), line_height * tuning.grain_reach);
+                    const int attempts = static_cast<int>(tuning.grain_attempts);
                     for (int y = area.top; y < area.bottom; ++y)
                         for (int x = area.left; x < area.right; ++x) {
                             const std::size_t index = local(x, y);
                             if (mask[index] == 0U) continue;
                             rgb grain{};
                             const int tx = (x - area.left) / tile, ty = (y - area.top) / tile;
-                            for (int attempt{}; attempt < 8 && limit > 0.0F; ++attempt) {
+                            for (int attempt{}; attempt < attempts && limit > 0.0F; ++attempt) {
                                 const int sx = x + static_cast<int>(std::lround((hash01(tx, ty, 2 * attempt) * 2.0F - 1.0F) * grain_reach));
                                 const int sy = y + static_cast<int>(std::lround((hash01(tx, ty, 2 * attempt + 1) * 2.0F - 1.0F) * grain_reach));
                                 if (!area.contains(sx, sy) || mask[local(sx, sy)] != 0U) continue;
@@ -704,6 +765,7 @@ std::vector<restored_box> restore_region_background(
     const rect_f live_extent,
     const background_frame* const clean,
     const rect_f clean_extent,
+    const restore_tuning& tuning,
     const std::size_t maximum_bytes) noexcept {
     try {
         if (live.width == 0U || live.height == 0U || live_extent.width <= 0.0F ||
@@ -723,7 +785,7 @@ std::vector<restored_box> restore_region_background(
                     line.bounds.height / static_cast<float>((std::max)(1U, line.source_line_count)));
             }
         // Reach past the region so lines on its edge keep a ring of real surroundings.
-        const float pad = tallest > 0.0F ? tallest * 0.35F + 2.0F : 0.0F;
+        const float pad = tallest > 0.0F ? tallest * tuning.region_pad_line_heights + tuning.region_pad_pixels : 0.0F;
         const float scale_x = static_cast<float>(live.width) / live_extent.width;
         const float scale_y = static_cast<float>(live.height) / live_extent.height;
         const auto pixel_x = [&](const float x) {
@@ -759,7 +821,7 @@ std::vector<restored_box> restore_region_background(
                 bounds.height * scale_y / static_cast<float>((std::max)(1U, (*owner)->source_line_count)),
                 (*owner)->source_color});
         }
-        restore_result restored = restore_text_background(*live_crop, clean_crop.get(), boxes, maximum_bytes);
+        restore_result restored = restore_text_background(*live_crop, clean_crop.get(), boxes, tuning, maximum_bytes);
         if (!restored.patch || restored.boxes.size() != unique.size()) return {};
         value.background_pixels = std::move(restored.patch);
         value.background_extent = crop;
@@ -771,7 +833,9 @@ std::vector<restored_box> restore_region_background(
             glyphs.push_back(item);
         }
         // A measured em is checked against its box: a line whose em over its line height strays
-        // too far from the region's median ratio takes the median's em for its line height.
+        // too far from the region's median ratio takes the median's em for its line height. The ratio
+        // is the same for every line one OCR engine boxed, whatever the font size; one that strays has
+        // caught something other than the glyphs (a button frame, an icon, a line in two colours).
         {
             std::vector<float> ratios;
             for (std::size_t index{}; index < unique.size(); ++index)
@@ -783,7 +847,7 @@ std::vector<restored_box> restore_region_background(
                     const float line_height = boxes[index].line_height / scale_y;
                     const float ratio = glyphs[index].em / line_height;
                     if (glyphs[index].em > 0.0F &&
-                        (ratio > median * (1.0F + kEmRatioTolerance) || ratio * (1.0F + kEmRatioTolerance) < median))
+                        (ratio > median * (1.0F + tuning.em_ratio_tolerance) || ratio * (1.0F + tuning.em_ratio_tolerance) < median))
                         glyphs[index].em = median * line_height;
                 }
             }
@@ -801,7 +865,7 @@ std::vector<restored_box> restore_region_background(
                 const std::size_t last = blocks.back().back();
                 const rect_f &above = unique[last], &below = unique[index];
                 const float larger = (std::max)(glyphs[index].em, glyphs[last].em);
-                if (std::abs(glyphs[index].em - glyphs[last].em) <= 0.2F * larger &&
+                if (std::abs(glyphs[index].em - glyphs[last].em) <= tuning.block_em_similarity * larger &&
                     below.y - (above.y + above.height) < larger &&
                     below.x < above.x + above.width && above.x < below.x + below.width) {
                     blocks.back().push_back(index);
@@ -849,6 +913,7 @@ std::vector<restored_box> background_restore_cache::apply(
     const rect_f live_extent,
     const std::shared_ptr<const background_frame>& clean,
     const rect_f clean_extent,
+    const restore_tuning& tuning,
     const std::size_t maximum_bytes) noexcept {
     try {
         if (!live) return {};
@@ -884,7 +949,7 @@ std::vector<restored_box> background_restore_cache::apply(
             }
         }
         std::vector<restored_box> reports = restore_region_background(
-            value, *live, live_extent, clean.get(), clean_extent, maximum_bytes);
+            value, *live, live_extent, clean.get(), clean_extent, tuning, maximum_bytes);
         if (!value.background_pixels) return reports;
         entry stored{live, clean, geometry, std::move(sources), value.background_pixels, value.background_extent, {}, reports};
         for (const slot& item : value.ordered_slots)

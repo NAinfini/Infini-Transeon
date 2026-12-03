@@ -4,6 +4,7 @@
 #include <infini/capture/capture_session_manager.hpp>
 #include <infini/capture/capture_targets.hpp>
 #include <infini/capture/windows_capture_source.hpp>
+#include <infini/capture/window_target_inspector.hpp>
 #include <infini/imaging/device_runtime.hpp>
 #include <infini/imaging/change_detector.hpp>
 #include <infini/overlay/background_restore.hpp>
@@ -404,19 +405,13 @@ struct AdapterAndMonitor final
     return outputs;
 }
 
-// Window capture delivers the window's visible bounds (the DWM extended frame: title bar included,
-// invisible resize borders excluded), not its client area. The overlay covers exactly that
-// rectangle, so overlay pixels are captured-frame pixels.
+// Window capture keeps the client area of the captured frame (the title bar and borders are not
+// the game). The overlay covers exactly that rectangle, so overlay pixels are captured-frame pixels.
 [[nodiscard]] std::optional<RECT> captured_window_bounds(const HWND window) noexcept
 {
-    RECT client{};
-    RECT bounds{};
-    if (GetClientRect(window, &client) == FALSE ||
-        client.right <= client.left || client.bottom <= client.top ||
-        FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) ||
-        bounds.right <= bounds.left || bounds.bottom <= bounds.top)
-        return std::nullopt;
-    return bounds;
+    const auto area = capture::window_capture_area_of(window);
+    if (!area) return std::nullopt;
+    return area->client;
 }
 
 [[nodiscard]] std::optional<overlay::overlay_target_state> observe_window_target(
@@ -2077,8 +2072,11 @@ struct RuntimeCaptureController::Implementation final
                     return {false, status_background_unavailable, "overlay.capturedBackgroundUnavailable"};
                 const auto clean = value.processing_state->background_for(
                     region.id, true, value.status->pixel_width.load(), value.status->pixel_height.load());
+                if (!value.processing_configuration)
+                    return {false, status_background_unavailable, "overlay.backgroundRestoreFailed"};
                 const auto reports = value.processing_state->background_restores.apply(region, original.frame,
-                    original.extent, clean.frame, clean.extent, ProcessingState::background_frame_bytes);
+                    original.extent, clean.frame, clean.extent, value.processing_configuration->background_restore,
+                    ProcessingState::background_frame_bytes);
                 if (!region.background_pixels)
                     return {false, status_background_unavailable, "overlay.backgroundRestoreFailed"};
                 if (dump != nullptr) dump_reports[region.id] = reports;

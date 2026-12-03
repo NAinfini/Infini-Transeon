@@ -174,6 +174,12 @@ public sealed record RuntimeProcessingConfiguration
     /// </summary>
     public int ConfirmationDelayMilliseconds { get; }
     public IReadOnlyList<RuntimeProcessingRegion> Regions { get; }
+
+    /// <summary>
+    /// The Restore background's tuning values by id (background-restore.json in InfiniTranseon.Core,
+    /// which gives each one's unit, range and meaning). The engine needs every id it knows, once.
+    /// </summary>
+    public IReadOnlyList<KeyValuePair<string, float>> BackgroundRestoreTuning { get; init; } = [];
 }
 
 public enum RuntimeProcessingConfigurationStatus : byte
@@ -216,7 +222,7 @@ public sealed record RuntimeProcessingConfigurationAcknowledgement
 
 public static class RuntimeProcessingConfigurationPayloadCodec
 {
-    public const int SchemaVersion = 6;
+    public const int SchemaVersion = 7;
     public const int FixedPayloadBytes = 72;
     public const int FixedRegionBytes = 80;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
@@ -229,8 +235,10 @@ public static class RuntimeProcessingConfigurationPayloadCodec
             Provider: StrictUtf8.GetBytes(region.OcrProviderId),
             Language: StrictUtf8.GetBytes(region.RecognitionLanguage),
             Pipeline: StrictUtf8.GetBytes(region.PreprocessingPipeline))).ToArray();
+        byte[][] tuningIds = value.BackgroundRestoreTuning.Select(item => Encoding.ASCII.GetBytes(item.Key)).ToArray();
         int length = entries.Aggregate(FixedPayloadBytes, (total, entry) => checked(
             total + FixedRegionBytes + entry.Provider.Length + entry.Language.Length + entry.Pipeline.Length));
+        length = tuningIds.Aggregate(length, (total, id) => checked(total + 1 + id.Length + 4));
         if (length > RuntimeProtocol.MaxPayloadBytes) throw new ArgumentOutOfRangeException(nameof(value));
 
         byte[] payload = new byte[length];
@@ -244,6 +252,7 @@ public static class RuntimeProcessingConfigurationPayloadCodec
         BinaryPrimitives.WriteInt32LittleEndian(bytes[56..], value.DetectionLongEdge);
         BinaryPrimitives.WriteInt32LittleEndian(bytes[60..], value.RemainingAreaIntervalMilliseconds);
         bytes[64] = value.ScanRemainingArea ? (byte)1 : (byte)0;
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes[66..], checked((ushort)tuningIds.Length));
         BinaryPrimitives.WriteInt32LittleEndian(bytes[68..], value.ConfirmationDelayMilliseconds);
         int offset = FixedPayloadBytes;
         foreach (var entry in entries)
@@ -275,6 +284,15 @@ public static class RuntimeProcessingConfigurationPayloadCodec
             entry.Pipeline.CopyTo(bytes[offset..]);
             offset += entry.Pipeline.Length;
         }
+        // Tuning entries follow the regions: id length (1 byte), ASCII id, float32 value.
+        for (int index = 0; index < tuningIds.Length; index++)
+        {
+            bytes[offset] = checked((byte)tuningIds[index].Length);
+            tuningIds[index].CopyTo(bytes[(offset + 1)..]);
+            offset += 1 + tuningIds[index].Length;
+            BinaryPrimitives.WriteSingleLittleEndian(bytes[offset..], value.BackgroundRestoreTuning[index].Value);
+            offset += 4;
+        }
         return payload;
     }
 
@@ -283,7 +301,7 @@ public static class RuntimeProcessingConfigurationPayloadCodec
         int count = payload.Length >= 8 ? BinaryPrimitives.ReadInt32LittleEndian(payload[4..]) : -1;
         if (payload.Length < FixedPayloadBytes || BinaryPrimitives.ReadInt32LittleEndian(payload) != SchemaVersion ||
             count < 0 || count > RuntimeCapabilities.VersionOne.MaxRegionsPerTarget ||
-            payload[64] > 1 || payload[65..68].IndexOfAnyExcept((byte)0) >= 0)
+            payload[64] > 1 || payload[65] != 0)
             throw new InvalidDataException("Processing configuration header is invalid.");
         int offset = FixedPayloadBytes;
         var regions = new List<RuntimeProcessingRegion>(count);
@@ -328,6 +346,18 @@ public static class RuntimeProcessingConfigurationPayloadCodec
                     (payload[offset + 51] & 4) != 0));
                 offset = checked(offset + FixedRegionBytes + variableBytes);
             }
+            int tuningCount = BinaryPrimitives.ReadUInt16LittleEndian(payload[66..]);
+            var tuning = new KeyValuePair<string, float>[tuningCount];
+            for (int index = 0; index < tuningCount; index++)
+            {
+                Require(payload, offset, 1);
+                int idBytes = payload[offset];
+                Require(payload, offset + 1, idBytes + 4);
+                tuning[index] = KeyValuePair.Create(
+                    Encoding.ASCII.GetString(payload.Slice(offset + 1, idBytes)),
+                    BinaryPrimitives.ReadSingleLittleEndian(payload[(offset + 1 + idBytes)..]));
+                offset += 1 + idBytes + 4;
+            }
             if (offset != payload.Length) throw new InvalidDataException("Processing configuration has trailing data.");
             return new RuntimeProcessingConfiguration(
                 new TargetInstanceId(new Guid(payload[24..40])),
@@ -338,7 +368,10 @@ public static class RuntimeProcessingConfigurationPayloadCodec
                 payload[64] == 1,
                 BinaryPrimitives.ReadInt32LittleEndian(payload[60..]),
                 BinaryPrimitives.ReadInt32LittleEndian(payload[68..]),
-                regions);
+                regions)
+            {
+                BackgroundRestoreTuning = tuning,
+            };
         }
         catch (Exception exception) when (exception is ArgumentException or OverflowException or DecoderFallbackException)
         {

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using InfiniTranseon.Contracts.Runtime;
+using InfiniTranseon.Core.Ocr;
 
 namespace InfiniTranseon.Core.Profiles;
 
@@ -46,8 +47,16 @@ public static class ProfileRuntimeConfigurationFactory
             target.ScanRemainingArea,
             ToMilliseconds(target.RemainingAreaInterval, 100, nameof(target.RemainingAreaInterval)),
             ToMilliseconds(confirmationDelay, 0, nameof(confirmationDelay)),
-            regions);
+            regions)
+        {
+            BackgroundRestoreTuning = RestoreTuning,
+        };
     }
+
+    private static readonly KeyValuePair<string, float>[] RestoreTuning =
+        OcrTuningData.Read("InfiniTranseon.Core.Runtime.background-restore.json")
+            .Select(item => KeyValuePair.Create(item.Key, (float)item.Value))
+            .ToArray();
 
     private static RuntimeProcessingRegion CreateRegion(
         ProfileRegion region,
