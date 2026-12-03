@@ -354,7 +354,7 @@ public sealed class UpdateTests
     }
 
     [Fact]
-    public async Task ExplicitlyUnsignedInstallerUsesSignedManifestHashAndPublishesAtomically()
+    public async Task ExplicitlyUnsignedInstallerUsesSignedManifestHashAndIsCheckedAgainBeforeLaunch()
     {
         byte[] payload = "release"u8.ToArray();
         var artifact = new UpdateArtifact(
@@ -380,6 +380,13 @@ public sealed class UpdateTests
             Assert.Equal(Path.GetFullPath(destination), result);
             Assert.Equal(payload, await File.ReadAllBytesAsync(
                 destination, TestContext.Current.CancellationToken));
+
+            // While the checked installer is held open for launch, its bytes cannot be replaced.
+            using (GitHubReleaseUpdateService.OpenVerifiedInstaller(result, artifact))
+                Assert.Throws<IOException>(() => File.WriteAllBytes(result, "relea5e"u8.ToArray()));
+            // An installer replaced after the download was verified is refused at launch.
+            await File.WriteAllBytesAsync(result, "relea5e"u8.ToArray(), TestContext.Current.CancellationToken);
+            Assert.Throws<InvalidDataException>(() => GitHubReleaseUpdateService.OpenVerifiedInstaller(result, artifact));
         }
         finally
         {

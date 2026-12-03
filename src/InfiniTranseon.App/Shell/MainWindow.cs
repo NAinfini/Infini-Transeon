@@ -191,7 +191,14 @@ public sealed class MainWindow : Window, IAppHost
     {
         try
         {
-            Process.Start(new ProcessStartInfo(installerPath) { UseShellExecute = true });
+            // Started directly (not through the shell) so msiexec inherits the handle that keeps the
+            // verified installer from being changed until it has finished with it.
+            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "msiexec.exe"))
+            {
+                UseShellExecute = false,
+                ArgumentList = { "/i", installerPath },
+            };
+            Process.Start(start)?.Dispose();
             Record("update.installer.launched", StatusEventSeverity.Information, Path.GetFileName(installerPath));
             return true;
         }
