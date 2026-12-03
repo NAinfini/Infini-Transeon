@@ -236,7 +236,8 @@ constexpr std::uint64_t ocr_request_lifetime_ticks = 150'000'000ULL;
 [[nodiscard]] ocr::windows_media_ocr_result recognize_game_text(
     const ocr::bgra_image& image,
     const std::string_view language,
-    const overlay::background_frame* const colors) noexcept
+    const overlay::background_frame* const colors,
+    const overlay::restore_tuning& tuning) noexcept
 {
     ocr::windows_media_ocr_result recognized = ocr::windows_media_ocr{}.recognize(image, language);
     if (recognized.status != ocr::windows_media_ocr_status::succeeded) return recognized;
@@ -258,7 +259,7 @@ constexpr std::uint64_t ocr_request_lifetime_ticks = 150'000'000ULL;
                 : overlay::rect_f{0.0F, 0.0F, width, height};
             std::size_t best = readable_characters(recognized);
             for (const overlay::color_rgba color :
-                overlay::text_color_candidates(*colors, {0.0F, 0.0F, width, height}, sampled))
+                overlay::text_color_candidates(*colors, {0.0F, 0.0F, width, height}, sampled, tuning))
             {
                 const auto channel = [](const float value)
                 {
@@ -1369,7 +1370,8 @@ struct RuntimeCaptureController::Implementation final
                     // A player's own preprocessing replaced the colours the isolated reads need.
                     const ocr::windows_media_ocr_result recognized = recognize_game_text(
                         scaled, work.region.recognition_language,
-                        preprocessing.enabled ? nullptr : background.get());
+                        preprocessing.enabled ? nullptr : background.get(),
+                        active_configuration->background_restore);
                     if (recognized.status == ocr::windows_media_ocr_status::succeeded &&
                         recognized.lines.empty())
                         store_background(work.region, background, true);
@@ -2062,10 +2064,12 @@ struct RuntimeCaptureController::Implementation final
                 false,
                 value.status->pixel_width.load(),
                 value.status->pixel_height.load());
-            if (original.frame)
+            // A captured frame exists only once a processing configuration has arrived.
+            if (original.frame && value.processing_configuration)
                 for (auto& slot : region.ordered_slots)
                     for (auto& line : slot.lines)
-                        line.source_color = overlay::sample_text_color(*original.frame, original.extent, line.bounds);
+                        line.source_color = overlay::sample_text_color(*original.frame, original.extent, line.bounds,
+                            value.processing_configuration->background_restore);
             if (region.style.background == overlay::background_mode::restore)
             {
                 if (!original.frame)

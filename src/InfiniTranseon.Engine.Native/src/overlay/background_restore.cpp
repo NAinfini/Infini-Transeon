@@ -284,6 +284,7 @@ constexpr std::array tuning_fields{
     tuning_field{"glyphContrastBase", &restore_tuning::glyph_contrast_base},
     tuning_field{"glyphContrastPerTexture", &restore_tuning::glyph_contrast_per_texture},
     tuning_field{"textColourCloseness", &restore_tuning::text_colour_closeness},
+    tuning_field{"textColourRivalShare", &restore_tuning::text_colour_rival_share},
     tuning_field{"reachPerLineHeight", &restore_tuning::reach_per_line_height},
     tuning_field{"reachMinimum", &restore_tuning::reach_minimum},
     tuning_field{"reachMaximum", &restore_tuning::reach_maximum},

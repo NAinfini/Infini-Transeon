@@ -110,6 +110,8 @@ add_executable(infini_overlay_layout_tests
 
 target_compile_features(infini_overlay_layout_tests PRIVATE cxx_std_20)
 target_link_libraries(infini_overlay_layout_tests PRIVATE InfiniTranseon.Engine.Native)
+target_compile_definitions(infini_overlay_layout_tests PRIVATE
+    INFINI_BACKGROUND_RESTORE_JSON="${PROJECT_SOURCE_DIR}/src/InfiniTranseon.Core/Runtime/background-restore.json")
 
 if(MSVC)
     target_compile_options(infini_overlay_layout_tests PRIVATE

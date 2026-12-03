@@ -109,14 +109,14 @@ namespace {
 } // namespace
 
 std::optional<color_rgba> sample_text_color(
-    const background_frame& source, const rect_f extent, const rect_f bounds) noexcept {
-    const std::vector<color_rgba> candidates = text_color_candidates(source, extent, bounds);
+    const background_frame& source, const rect_f extent, const rect_f bounds, const restore_tuning& tuning) noexcept {
+    const std::vector<color_rgba> candidates = text_color_candidates(source, extent, bounds, tuning);
     if (candidates.empty()) return std::nullopt;
     return candidates.front();
 }
 
 std::vector<color_rgba> text_color_candidates(
-    const background_frame& source, const rect_f extent, const rect_f bounds) noexcept {
+    const background_frame& source, const rect_f extent, const rect_f bounds, const restore_tuning& tuning) noexcept {
     if (!valid_dimensions(source.width, source.height, source.stride, source.pixels.size(),
             source.pixels.size()) || !std::isfinite(extent.x) || !std::isfinite(extent.y) ||
         !std::isfinite(extent.width) || !std::isfinite(extent.height) ||
@@ -215,7 +215,6 @@ std::vector<color_rgba> text_color_candidates(
         // Pass 0 picks the contrasting colour, the other polarity's in pass 1. A colour far less
         // common than the commonest candidate (a glyph's shadow or outline, scenery) is no rival;
         // among the rest the one that explains the most ink wins.
-        constexpr float rival_share = 0.5F;
         for (int pass{}; pass < 2; ++pass) {
             std::vector<unsigned> candidates;
             float common{};
@@ -233,7 +232,7 @@ std::vector<color_rgba> text_color_candidates(
             const bin* best = nullptr;
             float best_score{};
             for (const unsigned key : candidates) {
-                if (excess(key) < rival_share * common) continue;
+                if (excess(key) < tuning.text_colour_rival_share * common) continue;
                 const float score = ink(colors[key]);
                 if (score > best_score) { best = &colors[key]; best_score = score; }
             }

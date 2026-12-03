@@ -259,7 +259,7 @@ struct scenario_result final {
 
 [[nodiscard]] restore_box box_for(const background_frame& live, const rect_f bounds, const float line_height) {
     return {bounds, line_height, sample_text_color(live,
-        {0, 0, static_cast<float>(live.width), static_cast<float>(live.height)}, bounds)};
+        {0, 0, static_cast<float>(live.width), static_cast<float>(live.height)}, bounds, tuning)};
 }
 
 [[nodiscard]] scenario_result run(const background_fn& background, const styled_text& style, const bool with_clean) {
@@ -424,7 +424,7 @@ int core_algorithm() {
             live.pixels[index] = {255.0F - 223.0F * red[index], 255.0F - 222.0F * green[index], 255.0F - 221.0F * blue[index]};
         const auto frame = to_frame(live);
         const auto color = sample_text_color(*frame, {0, 0, static_cast<float>(width), static_cast<float>(height)},
-            {10.0F, 12.0F, 380.0F, 14.0F});
+            {10.0F, 12.0F, 380.0F, 14.0F}, tuning);
         assert(color.has_value());
         std::cout << "sub-pixel text colour: " << color->red << ',' << color->green << ',' << color->blue << std::endl;
         assert(color->red < 0.3F && color->green < 0.3F && color->blue < 0.3F &&
@@ -468,7 +468,7 @@ struct scene_line final {
     slot item{};
     item.id[0] = std::byte{2};
     for (const scene_line& line : lines) {
-        item.lines.push_back({line.translation, line.bounds, 1U, sample_text_color(live, extent, line.bounds), {}, {}});
+        item.lines.push_back({line.translation, line.bounds, 1U, sample_text_color(live, extent, line.bounds, tuning), {}, {}});
         value.bounds.x = (std::min)(value.bounds.x, line.bounds.x);
         value.bounds.y = (std::min)(value.bounds.y, line.bounds.y);
         right = (std::max)(right, line.bounds.x + line.bounds.width);
