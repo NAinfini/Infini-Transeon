@@ -169,8 +169,8 @@ public sealed record RuntimeProcessingConfiguration
 
     /// <summary>
     /// The least time between a changed crop and the look that confirms it. Change detection
-    /// stops reading an image once a second look found it unchanged, so this is what keeps a
-    /// half-drawn line from being confirmed by a look taken while it was still being drawn.
+    /// stops reading an image once a second look found it unchanged, so the confirming look is
+    /// the one that decides whether a changed text has settled.
     /// </summary>
     public int ConfirmationDelayMilliseconds { get; }
     public IReadOnlyList<RuntimeProcessingRegion> Regions { get; }

@@ -34,8 +34,8 @@ namespace infini::runtime
     std::size_t automatic_observations) noexcept;
 // When a region looks again after a send. A changed image sent once (one automatic observation)
 // is confirmed by the next look, and suppressed from the look after; that confirming look is
-// taken at least the confirmation delay after the change, so a line still being drawn cannot be
-// confirmed.
+// taken at least the confirmation delay after the change. It reads the newest frame capture has
+// delivered, which is the changed frame itself when no newer one arrived in between.
 [[nodiscard]] std::chrono::milliseconds ocr_next_look_delay(
     std::chrono::milliseconds interval,
     std::chrono::milliseconds confirmation_delay,

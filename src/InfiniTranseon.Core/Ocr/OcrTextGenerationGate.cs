@@ -128,7 +128,7 @@ public sealed class OcrTextGenerationGate
             // Two equal reads settle a change. EngineHost takes the read that confirms a changed
             // crop no sooner than the minimum delay after it (the configuration's confirmation
             // delay) and stops reading an image once it was confirmed, so a time check here could
-            // only reject the confirmation no further read would follow.
+            // only reject a confirmation that no further read would follow.
             bool stable = state.ConsecutiveFrames >= _options.StableFrameCount;
             bool forced = lookedAtUtc - state.SequenceStarted >= _options.MaximumWait;
             bool explicitlyRequested = result.ExecutionToken.IsManual;
