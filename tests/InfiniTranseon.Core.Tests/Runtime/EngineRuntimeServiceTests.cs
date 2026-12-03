@@ -135,8 +135,12 @@ public sealed class EngineRuntimeServiceTests
         await using var service = new EngineRuntimeService(
             Found(), harness.SessionFactory, harness.BackendFactory, FastRestart);
         var recorder = new StatusRecorder(service);
+        List<EngineDiagnostic> diagnostics = [];
+        service.DiagnosticRaised += (_, diagnostic) => diagnostics.Add(diagnostic);
         await service.StartAsync(TestContext.Current.CancellationToken);
 
+        // Releasing the dead backend fails too, as the real coordinator rethrows the faulted pump.
+        harness.Backends[0].DisposeFailure = new InvalidOperationException("teardown");
         harness.Backends[0].Fault(new IOException("engine crashed"));
         await recorder.WaitForAsync(
             statuses => statuses.Count(status => status == EngineRuntimeStatus.Running) == 2,
@@ -146,6 +150,12 @@ public sealed class EngineRuntimeServiceTests
         Assert.Equal(2, harness.Backends.Count);
         Assert.Equal(1, harness.Backends[1].StartCount);
         Assert.True(harness.Backends[0].Disposed);
+        EngineDiagnostic restarting = Assert.Single(diagnostics);
+        Assert.Equal("engine.runtime.restarting", restarting.ErrorCode);
+        Assert.Contains("engine crashed", restarting.MessageKey);
+        Assert.Contains("teardown", restarting.MessageKey);
+        await service.PauseAllAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(["pause"], harness.Controls[1].Calls);
     }
 
     [Fact]

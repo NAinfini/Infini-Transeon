@@ -15,6 +15,7 @@ Each release section below is also the release note on GitHub.
 - Translations are sized from the text they replace and no longer spill past it: a size measured from a button frame or an icon is replaced by the size of the lines around it, a single word is not drawn wider than its original, and a word in another colour (a link) is removed with the rest of its line.
 - Text read by the CPU while the graphics-card model was still loading is read again once that model is ready, also when the screen does not change.
 - A block of text that has not changed is no longer read again when something else on the screen changes, so its translation stays as it was.
+- When the EngineHost process died and releasing it also reported errors, it was not restarted and the app kept showing it as running while every command failed. It is now restarted (or shown as failed when it keeps dying), and Activity records both errors.
 
 ### 简体中文
 
@@ -26,6 +27,7 @@ Each release section below is also the release note on GitHub.
 - 译文按所替换文字的大小排布，不再超出原文范围：从按钮边框或图标测出的字号会改用周围各行的字号，单个词不会画得比原文更宽，颜色不同的词（链接）会和所在行的其余文字一起被擦除。
 - 显卡上的识别模型还在加载时由 CPU 读取的文字，会在该模型就绪后重新读取一次，即使画面没有变化。
 - 画面其他地方变化时，没有变化的文字块不再被重新读取，它的译文保持不变。
+- EngineHost 进程意外退出、且释放它时也报错时，它不会被重启，应用仍显示运行中，而每个操作都失败。现在会重启它（反复退出时显示为故障），两个错误都记录在“活动”中。
 
 ## 0.3.5
 

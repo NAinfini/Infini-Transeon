@@ -599,16 +599,28 @@ public sealed class EngineRuntimeService :
                 failure = exception;
             }
 
-            await DisposeCurrentAsync().ConfigureAwait(false);
+            // Releasing a backend that already died usually reports that death again (the faulted
+            // pump among the teardown failures). Letting it escape ended supervision with no
+            // restart and no status change, leaving the UI on Running with no backend.
+            Exception? teardownFailure = null;
+            try { await DisposeCurrentAsync().ConfigureAwait(false); }
+            catch (Exception exception) { teardownFailure = exception; }
             if (_stop.IsCancellationRequested)
             {
+                if (teardownFailure is not null)
+                {
+                    PublishRuntimeDiagnostic(
+                        "engine.runtime.stopTeardownFailed",
+                        RuntimeDiagnosticSeverity.Warning,
+                        teardownFailure);
+                }
                 return;
             }
 
             PublishRuntimeDiagnostic(
                 "engine.runtime.restarting",
                 RuntimeDiagnosticSeverity.Warning,
-                failure);
+                teardownFailure is null ? failure : new AggregateException(failure, teardownFailure));
             SetStatus(EngineRuntimeStatus.Restarting, "engine.runtime.restarting");
             if (!_restartBudget.TryReserve(_timeProvider.GetUtcNow(), out TimeSpan delay))
             {
