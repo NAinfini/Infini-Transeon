@@ -656,9 +656,9 @@ std::optional<ProcessingConfigurationCommand> parse_processing_configuration(
     constexpr std::size_t header_bytes = 72U;
     constexpr std::size_t region_bytes = 80U;
     constexpr std::uint32_t maximum_regions = 256U;
-    if (bytes.size() < header_bytes || read_u32(bytes, 0U) != 5U ||
+    if (bytes.size() < header_bytes || read_u32(bytes, 0U) != 6U ||
         std::to_integer<std::uint8_t>(bytes[64U]) > 1U ||
-        !reserved_zero(bytes.subspan(65U, 7U)))
+        !reserved_zero(bytes.subspan(65U, 3U)))
         return std::nullopt;
 
     const std::uint32_t region_count = read_u32(bytes, 4U);
@@ -670,6 +670,7 @@ std::optional<ProcessingConfigurationCommand> parse_processing_configuration(
     result.detection_long_edge = read_u32(bytes, 56U);
     result.remaining_area_interval_milliseconds = read_u32(bytes, 60U);
     result.scan_remaining_area = bytes[64U] == std::byte{1};
+    result.confirmation_delay_milliseconds = read_u32(bytes, 68U);
     if (region_count > maximum_regions || result.configuration_revision == 0U ||
         result.profile_revision == 0U || !nonzero(result.target_instance_id) ||
         !nonzero(result.profile_id) ||
@@ -677,7 +678,8 @@ std::optional<ProcessingConfigurationCommand> parse_processing_configuration(
         result.profile_revision > static_cast<std::uint64_t>(INT64_MAX) ||
         result.detection_long_edge < 320U || result.detection_long_edge > 1920U ||
         result.remaining_area_interval_milliseconds < 100U ||
-        result.remaining_area_interval_milliseconds > 3'600'000U)
+        result.remaining_area_interval_milliseconds > 3'600'000U ||
+        result.confirmation_delay_milliseconds > 3'600'000U)
         return std::nullopt;
 
     result.regions.reserve(region_count);

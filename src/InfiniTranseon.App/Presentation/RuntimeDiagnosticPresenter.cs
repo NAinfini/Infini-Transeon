@@ -64,6 +64,12 @@ public static class RuntimeDiagnosticPresenter
             "pipeline.translationFailed" => "RuntimeDiagnosticTranslationFailed",
             "pipeline.speechFailed" => "RuntimeDiagnosticSpeechFailed",
             "ocr.visionFallback.failed" => "RuntimeDiagnosticVisionFallbackFailed",
+            // OCR work the runtime dropped: a crop past its deadline, or a result EngineHost no
+            // longer wanted because its profile, region or generation had moved on.
+            "ocr.deadline.expired" or "ocr.result.rejected" or "ocr.result.targetMissing" or
+                "ocr.result.staleProfile" or "ocr.result.invalidArea" or
+                "ocr.result.unknownExecution" or "ocr.result.staleGeneration" =>
+                "RuntimeDiagnosticOcrWorkDropped",
             "overlay.backgroundRestoreFailed" or "overlay.capturedBackgroundUnavailable" => "RuntimeDiagnosticBackgroundRestoreFailed",
             "engine.runtime.restarting" => "RuntimeDiagnosticEngineRestarting",
             "engine.runtime.restartFailed" => "RuntimeDiagnosticEngineRestartFailed",
@@ -102,6 +108,7 @@ public static class RuntimeDiagnosticPresenter
         "RuntimeDiagnosticTranslationFailed",
         "RuntimeDiagnosticSpeechFailed",
         "RuntimeDiagnosticVisionFallbackFailed",
+        "RuntimeDiagnosticOcrWorkDropped",
         "RuntimeDiagnosticBackgroundRestoreFailed",
         "RuntimeDiagnosticTranslationLineCountMismatch",
         "RuntimeDiagnosticTranslationIncompleteBatch",

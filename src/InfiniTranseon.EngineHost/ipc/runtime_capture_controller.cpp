@@ -93,15 +93,55 @@ bool manual_ocr_target_available(
 bool ocr_signature_allows_dispatch(
     const bool manual_requested,
     const bool meaningfully_changed,
-    const std::size_t automatic_observations) noexcept
+    const std::size_t automatic_observations,
+    const bool settled) noexcept
 {
-    return manual_requested || meaningfully_changed || automatic_observations < 2U;
+    return manual_requested || meaningfully_changed || (automatic_observations < 2U && settled);
+}
+
+std::chrono::milliseconds ocr_next_look_delay(
+    const std::chrono::milliseconds interval,
+    const std::chrono::milliseconds confirmation_delay,
+    const std::size_t automatic_observations,
+    const std::chrono::milliseconds unchanged_for) noexcept
+{
+    return automatic_observations == 1U
+        ? (std::max)(interval, confirmation_delay - unchanged_for)
+        : interval;
 }
 
 namespace
 {
 using Microsoft::WRL::ComPtr;
 using target_key = std::array<std::byte, 16U>;
+
+[[nodiscard]] std::int64_t qpc_now() noexcept
+{
+    LARGE_INTEGER counter{};
+    QueryPerformanceCounter(&counter);
+    return counter.QuadPart;
+}
+
+[[nodiscard]] std::u16string joined_text(const std::vector<OcrResultLine>& lines)
+{
+    std::u16string text;
+    for (const OcrResultLine& line : lines)
+    {
+        if (!text.empty()) text.push_back(u'\n');
+        text += line.text;
+    }
+    return text;
+}
+
+[[nodiscard]] std::chrono::milliseconds qpc_elapsed(
+    const std::int64_t from,
+    const std::int64_t to) noexcept
+{
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    return std::chrono::milliseconds((std::max)(to - from, std::int64_t{0}) * 1000 /
+        frequency.QuadPart);
+}
 
 constexpr std::uint32_t state_available = 0U;
 constexpr std::uint32_t state_running = 1U;
@@ -480,6 +520,12 @@ struct RuntimeCaptureController::Implementation final
             std::optional<imaging::change_signature> last_dispatched_signature;
             std::size_t automatic_signature_observations{};
             bool pending_signature_changed{};
+            // When capture stamped the first frame sent with the last dispatched signature: the
+            // region has looked the same since then, whatever else in the window repainted.
+            std::int64_t signature_since_qpc{};
+            // The frame time of the last dispatched look and the text its result read.
+            std::int64_t dispatched_qpc{};
+            std::u16string read_text;
         };
 
         struct ScheduledOcrRegion final
@@ -922,7 +968,9 @@ struct RuntimeCaptureController::Implementation final
             const target_key& region_id,
             const OcrExecutionIdentity& token,
             const imaging::change_signature& signature,
-            const bool forced) noexcept
+            const bool forced,
+            const std::int64_t look_qpc,
+            const std::chrono::milliseconds confirmation_delay) noexcept
         {
             try
             {
@@ -942,7 +990,9 @@ struct RuntimeCaptureController::Implementation final
                 if (!ocr_signature_allows_dispatch(
                     forced,
                     changed,
-                    state->second.automatic_signature_observations))
+                    state->second.automatic_signature_observations,
+                    qpc_elapsed(state->second.signature_since_qpc, look_qpc) >=
+                        confirmation_delay))
                 {
                     state->second.outstanding_until = {};
                     ++unchanged_regions_skipped;
@@ -965,7 +1015,8 @@ struct RuntimeCaptureController::Implementation final
         void commit_signature(
             const target_key& region_id,
             const OcrExecutionIdentity& token,
-            imaging::change_signature signature) noexcept
+            imaging::change_signature signature,
+            const std::int64_t frame_qpc) noexcept
         {
             std::scoped_lock lock(gate);
             const auto state = ocr_regions.find(region_id);
@@ -974,7 +1025,8 @@ struct RuntimeCaptureController::Implementation final
                 state->second.ocr_run_id == token.ocr_run_id)
             {
                 // The managed text gate needs one unchanged automatic observation before native
-                // change detection can suppress this static image signature.
+                // change detection can suppress this static image signature; that look is sent
+                // only once the image has settled (ocr_signature_allows_dispatch).
                 state->second.automatic_signature_observations = token.manual
                     ? 2U
                     : state->second.pending_signature_changed
@@ -982,13 +1034,38 @@ struct RuntimeCaptureController::Implementation final
                         : (std::min)(
                             state->second.automatic_signature_observations + 1U,
                             std::size_t{2U});
+                if (state->second.pending_signature_changed)
+                    state->second.signature_since_qpc = frame_qpc;
+                state->second.dispatched_qpc = frame_qpc;
                 state->second.last_dispatched_signature = std::move(signature);
             }
+        }
+
+        // A text can change below what change detection sees (a closing full stop). The look that
+        // confirmed an unchanged signature then read a different text than the look before it,
+        // so it confirmed nothing: the region waits for one more settled look instead of being
+        // suppressed. Callers hold the gate.
+        static void record_read_text(
+            OcrRegionState& state,
+            const bool manual,
+            std::u16string text) noexcept
+        {
+            if (!manual && state.automatic_signature_observations == 2U &&
+                !state.pending_signature_changed && text != state.read_text)
+            {
+                state.automatic_signature_observations = 1U;
+                state.signature_since_qpc = state.dispatched_qpc;
+            }
+            state.read_text = std::move(text);
         }
 
         void process(std::shared_ptr<capture::captured_frame> frame) noexcept
         {
             const auto now = std::chrono::steady_clock::now();
+            // Capture offers the newest frame Windows delivered, again while no newer one
+            // arrives, so a region whose signature has not changed since a frame stamped at
+            // signature_since_qpc has looked the same from then until this look.
+            const std::int64_t look_qpc = qpc_now();
             std::vector<ScheduledOcrRegion> scheduled;
             std::shared_ptr<const ProcessingConfigurationCommand> active_configuration;
             bool forced_manual{};
@@ -1211,7 +1288,9 @@ struct RuntimeCaptureController::Implementation final
                     continue;
                 }
                 if (!should_process_signature(
-                    work.region.region_id, work.token, signature, work.forced))
+                    work.region.region_id, work.token, signature, work.forced, look_qpc,
+                    std::chrono::milliseconds(
+                        active_configuration->confirmation_delay_milliseconds)))
                 {
                     SecureZeroMemory(readback.image.pixels.data(),
                         readback.image.pixels.size());
@@ -1312,6 +1391,7 @@ struct RuntimeCaptureController::Implementation final
                         result.model_id = u"windows.media.ocr";
                         result.model_version = u"windows-11";
                         result.terminal_error_code = recognized.error_code;
+                        std::u16string read_text;
                         try
                         {
                             result.lines.reserve(recognized.lines.size());
@@ -1331,6 +1411,7 @@ struct RuntimeCaptureController::Implementation final
                                     line.vertical,
                                 });
                             }
+                            read_text = joined_text(result.lines);
                         }
                         catch (...)
                         {
@@ -1354,7 +1435,16 @@ struct RuntimeCaptureController::Implementation final
                                 state->second.generation == work.token.source_generation)
                                 state->second.outstanding_until = {};
                         }
-                        commit_signature(work.region.region_id, work.token, std::move(signature));
+                        commit_signature(
+                            work.region.region_id, work.token, std::move(signature), frame->qpc_timestamp);
+                        {
+                            std::scoped_lock lock(gate);
+                            auto state = ocr_regions.find(work.region.region_id);
+                            if (state != ocr_regions.end() &&
+                                state->second.generation == work.token.source_generation)
+                                record_read_text(
+                                    state->second, work.token.manual, std::move(read_text));
+                        }
                         continue;
                     }
                 }
@@ -1400,7 +1490,8 @@ struct RuntimeCaptureController::Implementation final
                         std::scoped_lock lock(gate);
                         ++local_requests_sent;
                     }
-                    commit_signature(work.region.region_id, work.token, std::move(signature));
+                    commit_signature(
+                        work.region.region_id, work.token, std::move(signature), frame->qpc_timestamp);
                     continue;
                 }
                 CloudOcrCropEvent event{
@@ -1427,7 +1518,8 @@ struct RuntimeCaptureController::Implementation final
                     std::scoped_lock lock(gate);
                     ++cloud_requests_sent;
                 }
-                commit_signature(work.region.region_id, work.token, std::move(signature));
+                commit_signature(
+                    work.region.region_id, work.token, std::move(signature), frame->qpc_timestamp);
             }
             if (!scheduled.empty())
             {
@@ -1438,8 +1530,19 @@ struct RuntimeCaptureController::Implementation final
                         // The same deadline controls source demand and OCR admission. Long jobs
                         // cannot immediately consume another frame; measured overload policy still
                         // controls the configured cadence, without a second wall-time multiplier.
+                        const auto state = ocr_regions.find(work.region.region_id);
+                        const auto delay = ocr_next_look_delay(
+                            work.interval,
+                            std::chrono::milliseconds(
+                                active_configuration->confirmation_delay_milliseconds),
+                            state == ocr_regions.end()
+                                ? 0U
+                                : state->second.automatic_signature_observations,
+                            state == ocr_regions.end()
+                                ? std::chrono::milliseconds{}
+                                : qpc_elapsed(state->second.signature_since_qpc, look_qpc));
                         auto& due = next_due[work.region.region_id];
-                        due = (std::max)(due, std::chrono::steady_clock::now() + work.interval);
+                        due = (std::max)(due, std::chrono::steady_clock::now() + delay);
                     }
             }
         }
@@ -1453,10 +1556,11 @@ struct RuntimeCaptureController::Implementation final
 
         [[nodiscard]] bool accept(
             const OcrExecutionIdentity& token,
-            const bool confirmed_clean) noexcept
+            const bool confirmed_clean,
+            std::u16string text) noexcept
         {
             std::chrono::steady_clock::time_point due{};
-            if (!accept_result(token, confirmed_clean, due)) return false;
+            if (!accept_result(token, confirmed_clean, std::move(text), due)) return false;
             // The region's next look (the one that confirms a new text) is asked for when it falls
             // due, instead of at the capture source's next tick after that.
             try
@@ -1479,6 +1583,7 @@ struct RuntimeCaptureController::Implementation final
         [[nodiscard]] bool accept_result(
             const OcrExecutionIdentity& token,
             const bool confirmed_clean,
+            std::u16string text,
             std::chrono::steady_clock::time_point& due) noexcept
         {
             std::scoped_lock lock(gate);
@@ -1501,6 +1606,7 @@ struct RuntimeCaptureController::Implementation final
                             state->first, latest, true));
                 }
                 state->second.outstanding_until = {};
+                record_read_text(state->second, token.manual, std::move(text));
                 if (const auto next = next_due.find(state->first); next != next_due.end())
                     due = next->second;
                 return true;
@@ -2403,7 +2509,8 @@ struct RuntimeCaptureController::Implementation final
         if (!value.processing_state->accept(
                 command.token,
                 command.stable && command.lines.empty() &&
-                    command.terminal_error_code.empty()))
+                    command.terminal_error_code.empty(),
+                joined_text(command.lines)))
             return {false, stale_generation, "ocr.result.unknownExecution"};
 
         const OcrTrackKey key{

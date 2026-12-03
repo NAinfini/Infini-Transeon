@@ -146,6 +146,7 @@ public sealed class RuntimeEngineEventDispatcherTests
         var nativeOcrReceived = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously);
         int cloudCalls = 0;
+        var dropped = new System.Collections.Concurrent.ConcurrentQueue<string>();
         var dispatcher = new RuntimeEngineEventDispatcher(
             async (runtimeEvent, cancellationToken) =>
             {
@@ -164,7 +165,8 @@ public sealed class RuntimeEngineEventDispatcherTests
                 return ValueTask.CompletedTask;
             },
             (_, _) => ValueTask.CompletedTask,
-            maximumConcurrentCloudOcr: 1);
+            maximumConcurrentCloudOcr: 1,
+            ocrWorkDropped: dropped.Enqueue);
         RuntimeEngineEvent Crop(DateTimeOffset deadline) => new(
             RuntimeMessageKind.CloudOcrCropRequest, Guid.NewGuid(), epoch, deadline, [1]);
         RuntimeEngineEvent[] runtimeEvents =
@@ -172,6 +174,7 @@ public sealed class RuntimeEngineEventDispatcherTests
             Crop(DateTimeOffset.UtcNow.AddSeconds(10)),
             Crop(DateTimeOffset.UtcNow.AddSeconds(10)),
             Crop(DateTimeOffset.UtcNow.AddMilliseconds(100)),
+            Crop(DateTimeOffset.UtcNow.AddSeconds(10)),
             new RuntimeEngineEvent(
                 RuntimeMessageKind.OcrResult,
                 Guid.NewGuid(),
@@ -184,7 +187,7 @@ public sealed class RuntimeEngineEventDispatcherTests
             Many(runtimeEvents),
             TestContext.Current.CancellationToken);
         await cloudStarted.Task.WaitAsync(TestContext.Current.CancellationToken);
-        // The only OCR slot is busy and two crops wait behind it; the result still arrives.
+        // The only OCR slot is busy and three crops wait behind it; the result still arrives.
         Task first = await Task.WhenAny(
             nativeOcrReceived.Task,
             Task.Delay(TimeSpan.FromMilliseconds(250), TestContext.Current.CancellationToken));
@@ -194,7 +197,11 @@ public sealed class RuntimeEngineEventDispatcherTests
         await pump;
 
         Assert.Same(nativeOcrReceived.Task, first);
-        Assert.Equal(2, cloudCalls);
+        Assert.Equal(3, cloudCalls);
+        // Each drop code reaches the runtime diagnostics once per run.
+        Assert.Equal(
+            ["ocr.deadline.expired", "ocr.result.staleProfile"],
+            dropped.Order(StringComparer.Ordinal));
         Assert.All(runtimeEvents, runtimeEvent => Assert.True(runtimeEvent.IsDisposed));
     }
 

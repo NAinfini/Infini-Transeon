@@ -63,10 +63,21 @@ using dxgi_interface_access =
     return description.AdapterLuid;
 }
 
-[[nodiscard]] std::int64_t qpc_now() noexcept {
-    LARGE_INTEGER value{};
-    QueryPerformanceCounter(&value);
-    return value.QuadPart;
+// Shortest time between two frames Windows 11 24H2 may deliver. Frames are only parked or copied
+// on demand, but their capture times tell the runtime how long the screen has stayed unchanged
+// (the confirmation delay, 150 ms by default), so they must arrive well within that. Windows
+// rounds the interval up to its own pacing: on the test machine 100 ms delivered a frame every
+// 153 ms while the window repainted every 18 ms, 33 ms or no limit every 77 ms.
+constexpr std::chrono::milliseconds arrival_interval{33};
+
+// Windows stamps each frame with the performance counter time it was captured, in 100 ns units.
+[[nodiscard]] std::int64_t qpc_of(const winrt::Windows::Foundation::TimeSpan time) noexcept {
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    constexpr std::int64_t units_per_second = 10'000'000;
+    const auto units = time.count();
+    return units / units_per_second * frequency.QuadPart +
+        units % units_per_second * frequency.QuadPart / units_per_second;
 }
 
 } // namespace
@@ -180,7 +191,11 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
             return;
         }
         try {
-            if (last && demanded()) emit_frame(std::move(last));
+            // A newer frame being copied supersedes the last output; offering that again would
+            // show the consumer a screen that has already changed.
+            if (last && last->identity.frame_sequence == latest_requested_sequence.load() &&
+                demanded())
+                emit_frame(std::move(last));
         } catch (...) {
             notify_lifecycle(capture_lifecycle::unsupported);
         }
@@ -322,7 +337,7 @@ struct windows_capture_source::implementation final : std::enable_shared_from_th
             const std::uint32_t dpi = descriptor.kind == capture_source_kind::window
                 ? GetDpiForWindow(descriptor.window)
                 : 96U;
-            const auto timestamp = qpc_now();
+            const auto timestamp = qpc_of(frame.SystemRelativeTime());
             auto copy_lease = std::make_shared<frame_lease>(identity, [owned_frame = frame]() mutable {
                 owned_frame.Close();
             });
@@ -431,10 +446,10 @@ void windows_capture_source::start(frame_callback on_frame, lifecycle_callback o
             3,
             impl_->pool_size);
         impl_->session = impl_->frame_pool.CreateCaptureSession(impl_->item);
-        // Windows 11 24H2 can throttle capture at the OS, before frame delivery. Older supported
-        // Windows versions still use the same bounded copy admission below.
+        // Windows 11 24H2 can throttle capture at the OS, before frame delivery. Copies keep their
+        // own bounded admission below on every supported Windows version.
         if (const auto paced = impl_->session.try_as<IGraphicsCaptureSession5>())
-            paced.MinUpdateInterval(capture_copy_admission::interval);
+            paced.MinUpdateInterval(arrival_interval);
         impl_->session.IsCursorCaptureEnabled(false);
         bool border_required{};
         try {
