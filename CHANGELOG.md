@@ -8,6 +8,7 @@ Each release section below is also the release note on GitHub.
 ### English
 
 **Fixes**
+- With a data folder a little deep (a path of about 130 characters), the local model process for translation and text recognition did not start (local.workerStartFailed): its temporary folder was named after every model package it loads, and the path went past 260 characters. The temporary folder now has a short name; when a path is still too long, the running page says the data folder is too deep (local.workerPathTooLong).
 - Installed with the installer (in Program Files), local translation never started: the local model process could not be launched there and every line failed. It now starts. When the local model process cannot start, the running page says that local translation failed, instead of claiming that no usable graphics card was found; Activity names the cause.
 - Local text recognition no longer shows formula markup: raised, lowered or underlined text (footnote marks, underlined titles) that PaddleOCR-VL wrote as `\(^{[a]}\)` or `\(\underline{\text{…}}\)` is now plain text.
 - Text below the 64th line of an area was never translated, with nothing logged. Every line is translated now; only beyond the 256 lines an area's overlay carries are lines left out, and Activity says so once.
@@ -37,6 +38,7 @@ Each release section below is also the release note on GitHub.
 ### 简体中文
 
 **修复**
+- 数据文件夹稍深时（例如路径约 130 个字符），本地翻译和本地文字识别的模型进程无法启动（local.workerStartFailed）：它的临时文件夹以全部模型包名称命名，路径超过了 260 个字符。现在临时文件夹用一个短名称；路径实在太长时，运行页面会说明数据文件夹太深（local.workerPathTooLong）。
 - 用安装程序安装（位于 Program Files）时，本地翻译从未启动：本地模型进程在那里无法启动，每一行都翻译失败。现在可以正常启动。本地模型进程无法启动时，运行页面会说明本地翻译失败，而不再声称没有找到可用的显卡；原因记录在“活动”中。
 - 本地文字识别不再显示公式标记：PaddleOCR-VL 把上标、下标或带下划线的文字（脚注标记、带下划线的标题）写成 `\(^{[a]}\)`、`\(\underline{\text{…}}\)`，现在会转为普通文字。
 - 一个区域第 64 行以下的文字从未被翻译，也没有任何记录。现在每一行都会翻译；只有超出区域覆盖层可容纳的 256 行时才会略去，并在“活动”中记录一次。
