@@ -60,6 +60,7 @@ struct restore_tuning final {
     float block_em_similarity{};
     float region_pad_line_heights{};
     float region_pad_pixels{};
+    [[nodiscard]] friend bool operator==(const restore_tuning&, const restore_tuning&) = default;
 };
 
 struct restore_tuning_value final {

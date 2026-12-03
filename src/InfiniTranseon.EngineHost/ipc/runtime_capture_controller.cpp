@@ -600,6 +600,26 @@ struct RuntimeCaptureController::Implementation final
             auto next = std::make_shared<const ProcessingConfigurationCommand>(
                 std::move(command));
             std::scoped_lock lock(gate);
+            // A region's captured background stays valid while the region keeps its place: the
+            // overlay redrawn under the new configuration restores over it at once instead of
+            // waiting for a fresh look. Only a moved, resized or removed region loses its pixels.
+            if (configuration)
+            {
+                for (const auto& old : configuration->regions)
+                {
+                    const auto kept = std::ranges::find_if(next->regions, [&](const ProcessingRegion& region)
+                    {
+                        return region.region_id == old.region_id && region.area_mode == old.area_mode &&
+                            region.x == old.x && region.y == old.y &&
+                            region.width == old.width && region.height == old.height;
+                    });
+                    if (kept != next->regions.end()) continue;
+                    background_cache.erase(old.region_id);
+                    if (non_user_background_key == old.region_id) non_user_background_key.reset();
+                }
+                if (!(configuration->background_restore == next->background_restore))
+                    background_restores.clear();
+            }
             configuration = std::move(next);
             next_due.clear();
             // A region whose crop is still being read keeps that crop outstanding until its read
@@ -621,10 +641,6 @@ struct RuntimeCaptureController::Implementation final
             manual_reserved = false;
             manual_requested = false;
             reserved_manual_frame.reset();
-            background_cache.clear();
-            background_blurs.clear();
-            background_restores.clear();
-            non_user_background_key.reset();
         }
 
         void apply_policy(std::map<target_key, std::uint8_t> actions)

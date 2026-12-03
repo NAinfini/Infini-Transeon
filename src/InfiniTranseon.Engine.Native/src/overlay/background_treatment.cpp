@@ -430,6 +430,10 @@ std::size_t background_frame_cache::retained_bytes() const noexcept {
     return total;
 }
 
+void background_frame_cache::erase(const identity& key) noexcept {
+    entries_.erase(key);
+}
+
 void background_frame_cache::clear() noexcept {
     entries_.clear();
     access_ = 0U;

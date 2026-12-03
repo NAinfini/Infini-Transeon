@@ -42,6 +42,8 @@ public sealed class OverlayStateCoordinator
     private readonly TimeProvider _timeProvider;
     private readonly Dictionary<Guid, RegionState> _regions = [];
     private readonly Dictionary<SourceGenerationToken, Guid> _sourceRegions = [];
+    // What a region showed before a profile change, drawn until the region's new state is ready.
+    private readonly Dictionary<Guid, OverlayRegionSnapshot> _held = [];
     private long _revision;
     private long _lastAcknowledgedRevision;
 
@@ -124,12 +126,13 @@ public sealed class OverlayStateCoordinator
     {
         lock (_gate)
         {
-            if (!_regions.Remove(regionId, out RegionState? removed))
+            bool held = _held.Remove(regionId);
+            if (!_regions.Remove(regionId, out RegionState? removed) && !held)
             {
                 state = null;
                 return false;
             }
-            _sourceRegions.Remove(removed.Source);
+            if (removed is not null) _sourceRegions.Remove(removed.Source);
             AdvanceRevision();
             state = SnapshotUnsafe();
             return true;
@@ -154,17 +157,28 @@ public sealed class OverlayStateCoordinator
         }
     }
 
-    public bool Clear(out OverlayDesiredState? state)
+    /// <summary>
+    /// Starts a new profile revision without blanking the screen: each region <paramref name="keep"/>
+    /// accepts goes on showing what it shows now until its state under the new revision is ready;
+    /// the others are removed. A state is returned only when a region was removed.
+    /// </summary>
+    public bool Hold(Func<Guid, bool> keep, out OverlayDesiredState? state)
     {
+        ArgumentNullException.ThrowIfNull(keep);
         lock (_gate)
         {
-            if (_regions.Count == 0)
+            Dictionary<Guid, OverlayRegionSnapshot> shown = SnapshotUnsafe().Regions
+                .ToDictionary(region => region.RegionId);
+            _regions.Clear();
+            _sourceRegions.Clear();
+            _held.Clear();
+            foreach ((Guid regionId, OverlayRegionSnapshot region) in shown)
+                if (keep(regionId)) _held.Add(regionId, region);
+            if (_held.Count == shown.Count)
             {
                 state = null;
                 return false;
             }
-            _regions.Clear();
-            _sourceRegions.Clear();
             AdvanceRevision();
             state = SnapshotUnsafe();
             return true;
@@ -268,18 +282,27 @@ public sealed class OverlayStateCoordinator
 
     private void AdvanceRevision() => _revision = checked(_revision + 1);
 
-    private OverlayDesiredState SnapshotUnsafe() => new(
-        _runtimeEpoch,
-        _target,
-        _revision,
-        _regions.Values
-            .OrderBy(item => item.RegionId)
-            .Select(region => new OverlayRegionSnapshot(
-                region.RegionId,
-                region.Bounds,
-                region.Style,
-                SnapshotSlots(region)))
-            .ToArray());
+    private OverlayDesiredState SnapshotUnsafe()
+    {
+        // A held region gives way once its new state has something other than waiting slots.
+        foreach (RegionState region in _regions.Values)
+            if (region.Slots.Values.All(slot => slot.State != OverlaySlotState.Waiting))
+                _held.Remove(region.RegionId);
+        return new(
+            _runtimeEpoch,
+            _target,
+            _revision,
+            _regions.Values
+                .Where(region => !_held.ContainsKey(region.RegionId))
+                .Select(region => new OverlayRegionSnapshot(
+                    region.RegionId,
+                    region.Bounds,
+                    region.Style,
+                    SnapshotSlots(region)))
+                .Concat(_held.Values)
+                .OrderBy(item => item.RegionId)
+                .ToArray());
+    }
 
     /// <summary>
     /// Places a slot's translation on the pixels it replaces. A region carrying a single channel

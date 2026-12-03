@@ -31,6 +31,7 @@ Each release section below is also the release note on GitHub.
 - In a window with a title bar (a browser, a windowed game), the window's own title was read and translated like game text. Only the window's content is captured now, also when the window draws its title bar itself; translations stay where the text is. Borderless and fullscreen games are unchanged.
 - In a caption next to a picture (a figure caption on a web page), parts of the original text stayed visible around the translation, a link most of all, and the picture's colours were smeared into the restored background. The edge of a picture, a frame line or a neighbouring line beside a box no longer counts as the background the text is erased to; the caption's own plain background does.
 - Small text drawn with coloured sub-pixel edges (common at 125 % display scale) was translated in the colour of those edges, such as orange or light blue, instead of its own. The text colour is now the one that accounts for most of the glyphs' ink, edges included.
+- After every settings change while translating, the translations disappeared and came back about 2 seconds later: the overlay was cleared, the captured background the original text is erased against was thrown away, and every line was translated again before anything was drawn. The translations now stay on screen until the new ones are ready, and the captured background is kept for every text area that did not move.
 
 ### 简体中文
 
@@ -58,6 +59,7 @@ Each release section below is also the release note on GitHub.
 - 带标题栏的窗口（浏览器、窗口模式的游戏）里，窗口自己的标题会被当作游戏文字识别并翻译。现在只截取窗口内容，窗口自绘的标题栏也不算在内；译文位置不变。无边框和全屏游戏不受影响。
 - 图片旁的说明文字（网页上的图注）翻译后，周围仍露出部分原文，链接尤其明显，图片的颜色也被抹进还原的背景里。现在框旁的图片边缘、边框线或相邻的行不再被当作擦除原文所用的背景，改用说明文字本身的纯色背景。
 - 带彩色亚像素边缘的小号文字（显示缩放为 125% 时常见）的译文曾被画成这些边缘的颜色，如橙色或浅蓝色，而不是文字本身的颜色。现在文字颜色取能解释字形大部分墨迹（含边缘）的那一种。
+- 翻译过程中每次修改设置后，译文都会消失约 2 秒才重新出现：覆盖层被清空，用来擦除原文的已截取背景被丢弃，所有行都要重新翻译后才会绘制。现在译文会一直保留到新译文就绪，没有移动的文字区域也会保留已截取的背景。
 
 ## 0.3.5
 
