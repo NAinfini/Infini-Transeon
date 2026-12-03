@@ -88,14 +88,9 @@ public sealed class ModelPackageService
             return Snapshot(ModelPackageState.NotInstalled);
         }
 
-        string markerPath = Path.Combine(packageDirectory, MarkerFileName);
         try
         {
-            InstallationMarker marker = JsonSerializer.Deserialize<InstallationMarker>(
-                File.ReadAllBytes(markerPath), JsonOptions) ??
-                throw new InvalidDataException("Model installation marker is empty.");
-            if (marker.Files is null)
-                throw new InvalidDataException("Model installation marker has no file inventory.");
+            InstallationMarker marker = ReadMarker(packageDirectory);
             Dictionary<string, InstalledFile> markerFiles = marker.Files.ToDictionary(
                 file => file.RelativePath,
                 StringComparer.Ordinal);
@@ -113,12 +108,11 @@ public sealed class ModelPackageService
                         installed.Sha256,
                         file.Sha256,
                         StringComparison.OrdinalIgnoreCase));
-            bool filesMatch = markerMatches && model.Files.All(file =>
-            {
-                string path = ModelPathPolicy.ResolveManagedPath(packageDirectory, file.RelativePath);
-                return File.Exists(path) && new FileInfo(path).Length == file.ByteSize;
-            });
-            if (!filesMatch)
+            if (!markerMatches || FileProblem(
+                    _managedRoot,
+                    packageDirectory,
+                    model.Files.Select(file =>
+                        new InstalledFile(file.RelativePath, file.ByteSize, file.Sha256))) is not null)
             {
                 return Snapshot(ModelPackageState.Corrupt);
             }
@@ -141,6 +135,68 @@ public sealed class ModelPackageService
             downloadBytes,
             packageDirectory,
             state);
+    }
+
+    /// <summary>
+    /// Whether <c>packages/{modelId}/{version}</c> under <paramref name="managedRoot"/> holds a
+    /// complete installation: its marker names that package and every file the marker lists is
+    /// present with the recorded size and SHA-256. This is the check a reader without the signed
+    /// catalog can make; <see cref="Inspect"/> also binds the marker to the catalog. Hashes come
+    /// from <see cref="ModelFileDigests"/>, so a file is read in full only after it changed.
+    /// <paramref name="problem"/> says why a package fails.
+    /// </summary>
+    public static bool IsInstalledIntact(
+        string managedRoot,
+        string modelId,
+        string version,
+        out string? problem)
+    {
+        string root = Path.GetFullPath(managedRoot);
+        string packageDirectory = Path.Combine(root, "packages", modelId, version);
+        try
+        {
+            InstallationMarker marker = ReadMarker(packageDirectory);
+            problem = marker.SchemaVersion != 2 ||
+                !string.Equals(marker.ModelId, modelId, StringComparison.Ordinal) ||
+                !string.Equals(marker.Version, version, StringComparison.Ordinal)
+                    ? "its installation marker does not name this package"
+                    : FileProblem(root, packageDirectory, marker.Files);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or JsonException or
+                InvalidDataException or ArgumentException)
+        {
+            problem = exception.Message;
+        }
+        return problem is null;
+    }
+
+    private static InstallationMarker ReadMarker(string packageDirectory)
+    {
+        InstallationMarker marker = JsonSerializer.Deserialize<InstallationMarker>(
+            File.ReadAllBytes(Path.Combine(packageDirectory, MarkerFileName)), JsonOptions) ??
+            throw new InvalidDataException("Model installation marker is empty.");
+        if (marker.Files is null)
+            throw new InvalidDataException("Model installation marker has no file inventory.");
+        return marker;
+    }
+
+    /// <summary>The first file that is missing, has another size or another SHA-256, or null.</summary>
+    private static string? FileProblem(
+        string managedRoot,
+        string packageDirectory,
+        IEnumerable<InstalledFile> files)
+    {
+        ModelFileDigests digests = ModelFileDigests.For(managedRoot);
+        foreach (InstalledFile file in files)
+        {
+            var info = new FileInfo(ModelPathPolicy.ResolveManagedPath(packageDirectory, file.RelativePath));
+            if (!info.Exists || info.Length != file.ByteSize)
+                return $"{file.RelativePath} is missing or has another size than recorded";
+            if (!string.Equals(digests.Sha256(info), file.Sha256, StringComparison.OrdinalIgnoreCase))
+                return $"{file.RelativePath} does not match its recorded SHA-256";
+        }
+        return null;
     }
 
     public IReadOnlyList<ManagedModelPackage> ListManagedPackages()
@@ -470,4 +526,109 @@ public sealed class ModelPackageService
         {
         }
     }
+}
+
+/// <summary>
+/// SHA-256 digests of installed model files, remembered by path, length and last write time in
+/// <c>file-digests.json</c> under the managed root. The installed models are gigabytes, so a file is
+/// read in full once after it changes, not on every start. A file changed without changing its
+/// length or last write time is not re-read.
+/// </summary>
+internal sealed class ModelFileDigests
+{
+    private const string FileName = "file-digests.json";
+    private const int ReadBufferBytes = 1 << 20;
+    private static readonly Dictionary<string, ModelFileDigests> Roots = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly object _gate = new();
+    private readonly string _root;
+    private readonly string _path;
+    private readonly Dictionary<string, Entry> _entries;
+
+    private ModelFileDigests(string root)
+    {
+        _root = root;
+        _path = Path.Combine(root, FileName);
+        _entries = Load(_path);
+    }
+
+    /// <summary>The digests of the files under <paramref name="managedRoot"/>, shared in this process.</summary>
+    public static ModelFileDigests For(string managedRoot)
+    {
+        string root = Path.GetFullPath(managedRoot);
+        lock (Roots)
+        {
+            if (!Roots.TryGetValue(root, out ModelFileDigests? digests))
+                Roots.Add(root, digests = new ModelFileDigests(root));
+            return digests;
+        }
+    }
+
+    /// <summary>The file's SHA-256 as lowercase hex, hashed only when it changed since last time.</summary>
+    public string Sha256(FileInfo file)
+    {
+        string key = Path.GetRelativePath(_root, file.FullName);
+        long length = file.Length;
+        long lastWrite = file.LastWriteTimeUtc.Ticks;
+        lock (_gate)
+        {
+            if (_entries.TryGetValue(key, out Entry? known) &&
+                known.Length == length && known.LastWriteUtcTicks == lastWrite)
+                return known.Sha256;
+        }
+
+        string digest;
+        using (var stream = new FileStream(
+                   file.FullName, FileMode.Open, FileAccess.Read,
+                   FileShare.ReadWrite | FileShare.Delete, ReadBufferBytes, FileOptions.SequentialScan))
+            digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(stream));
+        lock (_gate)
+        {
+            _entries[key] = new Entry(length, lastWrite, digest);
+            Save();
+        }
+        return digest;
+    }
+
+    private static Dictionary<string, Entry> Load(string path)
+    {
+        try
+        {
+            return File.Exists(path)
+                ? new Dictionary<string, Entry>(
+                    JsonSerializer.Deserialize<Dictionary<string, Entry>>(File.ReadAllBytes(path)) ?? [],
+                    StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or JsonException)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"InfiniTranseon models: {path} could not be read ({exception.Message}); " +
+                "installed model files are hashed again.");
+            return new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>Writes the digests of files that still exist; a failed write only costs a re-hash.</summary>
+    private void Save()
+    {
+        string temporary = _path + ".tmp";
+        try
+        {
+            Dictionary<string, Entry> present = _entries
+                .Where(item => File.Exists(Path.Combine(_root, item.Key)))
+                .ToDictionary(item => item.Key, item => item.Value);
+            File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(present));
+            File.Move(temporary, _path, overwrite: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"InfiniTranseon models: {_path} could not be written ({exception.Message}); " +
+                "the files are hashed again next start.");
+        }
+    }
+
+    private sealed record Entry(long Length, long LastWriteUtcTicks, string Sha256);
 }

@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using InfiniTranseon.Core.Ocr;
 
 namespace InfiniTranseon.Core.Tests.Ocr;
@@ -75,8 +78,7 @@ public sealed class PaddleOcrModelCatalogTests : IDisposable
             ManagedPaddleOcrModelCatalog.PackageIdsFor(PaddleOcrTier.Accurate, "ko"));
 
         string vision = Path.Combine(_root, "packages", ManagedPaddleOcrModelCatalog.VisionModelId, "1");
-        Directory.CreateDirectory(vision);
-        File.WriteAllText(Path.Combine(vision, "model.gguf"), "not a real model");
+        Install(ManagedPaddleOcrModelCatalog.VisionModelId, "1", "model.gguf");
         Assert.True(catalog.TryResolve("ja", PaddleOcrTier.Accurate, out PaddleOcrModelSet? accurate));
         Assert.Equal(vision, accurate!.VisionPackageDirectory);
         Assert.Equal(japanese.RecognitionModelPath, accurate.RecognitionModelPath);
@@ -84,10 +86,11 @@ public sealed class PaddleOcrModelCatalogTests : IDisposable
 
     /// <summary>
     /// An approved update publishes the new version before retiring the old one, so both are on disk
-    /// for a moment. The app must already be running the new files by then.
+    /// for a moment. The app must already be running the new files by then. A newer copy whose model
+    /// was changed (same size, other bytes) or never finished is not used; the older intact one is.
     /// </summary>
     [Fact]
-    public void PrefersTheNewestVersionWhileAnOldCopyIsStillPresent()
+    public void PrefersTheNewestIntactVersionWhileAnOldCopyIsStillPresent()
     {
         Install("ppocr-v6-small-det", "6.0.0");
         Install("ppocr-v6-small-det", "6.10.0");
@@ -96,6 +99,13 @@ public sealed class PaddleOcrModelCatalogTests : IDisposable
         Assert.True(new ManagedPaddleOcrModelCatalog(_root)
             .TryResolve("en", PaddleOcrTier.Balanced, out PaddleOcrModelSet? resolved));
         Assert.Equal(Model("ppocr-v6-small-det", "6.10.0"), resolved!.DetectionModelPath);
+
+        File.WriteAllText(Model("ppocr-v6-small-det", "6.10.0"), "not a real modeL");
+        Directory.CreateDirectory(Path.GetDirectoryName(Model("ppocr-v6-small-det", "6.11.0"))!);
+        File.WriteAllText(Model("ppocr-v6-small-det", "6.11.0"), "not a real model");
+        Assert.True(new ManagedPaddleOcrModelCatalog(_root)
+            .TryResolve("en", PaddleOcrTier.Balanced, out resolved));
+        Assert.Equal(Model("ppocr-v6-small-det", "6.0.0"), resolved!.DetectionModelPath);
     }
 
     /// <summary>
@@ -143,9 +153,35 @@ public sealed class PaddleOcrModelCatalogTests : IDisposable
     private string Model(string modelId, string version) =>
         Path.Combine(_root, "packages", modelId, version, ManagedPaddleOcrModelCatalog.ModelFileName);
 
-    private void Install(string modelId, string version)
+    /// <summary>A package as the installer leaves it: the file and the marker that lists it.</summary>
+    private void Install(
+        string modelId,
+        string version,
+        string fileName = ManagedPaddleOcrModelCatalog.ModelFileName,
+        string content = "not a real model")
     {
-        string model = Model(modelId, version);
-        Directory.CreateDirectory(Path.GetDirectoryName(model)!);
-        File.WriteAllText(model, "not a real model");
+        string directory = Path.Combine(_root, "packages", modelId, version);
+        Directory.CreateDirectory(directory);
+        byte[] bytes = Encoding.UTF8.GetBytes(content);
+        File.WriteAllBytes(Path.Combine(directory, fileName), bytes);
+        File.WriteAllText(
+            Path.Combine(directory, "installation.json"),
+            JsonSerializer.Serialize(new
+            {
+                schemaVersion = 2,
+                catalogSequence = 1,
+                modelId,
+                version,
+                runtime = "test",
+                installedAtUtc = DateTimeOffset.UtcNow,
+                files = new[]
+                {
+                    new
+                    {
+                        relativePath = fileName,
+                        byteSize = bytes.LongLength,
+                        sha256 = Convert.ToHexString(SHA256.HashData(bytes)),
+                    },
+                },
+            }));
     }}

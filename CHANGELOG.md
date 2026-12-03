@@ -23,6 +23,8 @@ Each release section below is also the release note on GitHub.
 - Switching the profile while translating, or text recognition falling behind, restarted EngineHost and blanked the translations for a few seconds: a recognition result that no longer matched the current profile, or a crop that waited past its deadline, ended the event loop. Such work is now dropped and logged once per reason, and window and recognition events keep flowing while all recognition slots are busy.
 - Lines of program code (an assignment such as `spam = 1`, a method call, a prompt) were joined with each other and with the prose around them into one paragraph. They now stay lines of their own; they are still translated.
 - A line whose box also held a solid shape (a filled marker, an icon, a highlight) took its weight and face from that shape and was drawn in a heavy serif face with broken strokes. Such a shape no longer sets the weight or the face.
+- Local text recognition used the newest installed copy of each recognition model without checking it, so an unfinished newer copy hid a working older one, and a model file changed in place to other bytes of the same size was still loaded (and still shown as installed). Each model file is now checked against its recorded SHA-256 (once after it changes, not on every start); a copy that fails is not used, the newest intact one is, and the failing copy shows as damaged.
+- When the overlay kept rejecting the final translation of each batch, one error per batch was held in memory and the problem appeared only when translation stopped. It is now reported the first time it happens, repeats are counted under one entry, and stopping no longer reports it again.
 
 ### 简体中文
 
@@ -42,6 +44,8 @@ Each release section below is also the release note on GitHub.
 - 翻译时切换配置，或文字识别跟不上时，EngineHost 会被重启，译文消失几秒：与当前配置不再对应的识别结果，或等待超过时限的截图，会结束事件循环。现在这类工作会被丢弃，每种原因记录一次；所有识别槽都在忙时，窗口和识别事件也照常处理。
 - 程序代码行（如 `spam = 1` 这样的赋值、方法调用、提示符）曾被彼此合并、或与周围正文合并成一个段落。现在它们各自保持为单独的行；它们仍会被翻译。
 - 文字框里同时有实心图形（实心标记、图标、高亮）的行，会从该图形取粗细和字体，被画成笔画断裂的粗衬线字体。现在这类图形不再决定粗细和字体。
+- 本地文字识别直接使用每个识别模型最新安装的副本而不做核对，因此未装完的新副本会遮住可用的旧副本，被原地改成同样大小、不同内容的模型文件也照常加载（并仍显示为已安装）。现在每个模型文件都按记录的 SHA-256 核对（文件改动后核对一次，而不是每次启动都核对）；核对不通过的副本不会被使用，改用最新的完好副本，该副本显示为已损坏。
+- 覆盖层持续拒收每批的最终译文时，每批的错误都会留在内存中，问题直到停止翻译时才显示。现在第一次出现时就会报告，重复出现只在同一条记录下计数，停止时不再重复报告。
 
 ## 0.3.5
 

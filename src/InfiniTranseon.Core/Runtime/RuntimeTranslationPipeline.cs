@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using InfiniTranseon.Contracts.Runtime;
 using InfiniTranseon.Core.Ocr;
@@ -262,7 +261,7 @@ public sealed class RuntimeTranslationPipeline :
     private readonly Dictionary<ExecutionKey, IncrementalTranslationRegion> _incremental = [];
     private readonly HashSet<Guid> _pausedTargets = [];
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _droppedLinesReported = new();
-    private readonly ConcurrentQueue<Exception> _observerFailures = new();
+    private readonly Dictionary<(Guid Target, string Code), ObserverFailure> _observerFailures = [];
     private readonly RuntimeTranslationContextLedger _contextLedger = new();
     private readonly RecentTranslationBuffer _recent = new();
     private bool _historyPanelVisible;
@@ -718,9 +717,7 @@ public sealed class RuntimeTranslationPipeline :
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception exception)
             {
-                try { await ReportAsync("pipeline.overlayUpdateFailed", source, exception, cancellationToken)
-                    .ConfigureAwait(false); }
-                catch (Exception reportingFailure) { _observerFailures.Enqueue(reportingFailure); }
+                await ReportOverlayFailureAsync(source, exception, cancellationToken).ConfigureAwait(false);
             }
         }
     }
@@ -800,8 +797,8 @@ public sealed class RuntimeTranslationPipeline :
             if (active.Length == 0) break;
             await Task.WhenAll(active).WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        if (!_observerFailures.IsEmpty)
-            throw new AggregateException(_observerFailures);
+        if (UnreportedObserverFailures() is { Length: > 0 } unreported)
+            throw new AggregateException(unreported);
     }
 
     public async ValueTask DisposeAsync()
@@ -835,16 +832,7 @@ public sealed class RuntimeTranslationPipeline :
             _shutdown.Dispose();
             _overlayWrites.Dispose();
         }
-        while (_observerFailures.TryDequeue(out Exception? observerFailure))
-        {
-            foreach (Exception exception in observerFailure is AggregateException aggregate
-                         ? aggregate.Flatten().InnerExceptions
-                         : [observerFailure])
-            {
-                if (!failures.Contains(exception, ReferenceEqualityComparer.Instance))
-                    failures.Add(exception);
-            }
-        }
+        failures.AddRange(UnreportedObserverFailures());
         if (failures.Count > 0) throw new AggregateException(failures);
     }
 
@@ -1032,7 +1020,11 @@ public sealed class RuntimeTranslationPipeline :
             if (final is not null)
                 try { await ApplyOverlayAsync(final, cancellationToken).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-                catch (Exception exception) { _observerFailures.Enqueue(exception); }
+                catch (Exception exception)
+                {
+                    await ReportOverlayFailureAsync(generation.SourceToken, exception, _shutdown.Token)
+                        .ConfigureAwait(false);
+                }
         }
     }
 
@@ -1226,7 +1218,11 @@ public sealed class RuntimeTranslationPipeline :
     private async Task ObserveCompletionAsync(ExecutionKey key, ActiveExecution execution)
     {
         try { await execution.Task.ConfigureAwait(false); }
-        catch (Exception exception) { _observerFailures.Enqueue(exception); }
+        catch (Exception exception)
+        {
+            // RunAsync reports its own failures; it throws only when that report failed.
+            CountObserverFailure(key.TargetInstanceId, "pipeline.translationFailed", exception);
+        }
         finally
         {
             lock (_gate)
@@ -1237,6 +1233,68 @@ public sealed class RuntimeTranslationPipeline :
                 _workers.Remove(execution);
             }
             execution.Cancellation.Dispose();
+        }
+    }
+
+    private sealed class ObserverFailure
+    {
+        public int Count { get; set; } = 1;
+        public Exception? Unreported { get; set; }
+    }
+
+    /// <summary>
+    /// Reports an overlay write that failed outside a translation attempt the first time it happens
+    /// for its target; repeats are only counted, so a host that keeps rejecting snapshots costs one
+    /// report and one entry. A failure that could not be reported is kept for
+    /// <see cref="DrainAsync"/> and disposal.
+    /// </summary>
+    private async ValueTask ReportOverlayFailureAsync(
+        SourceGenerationToken source,
+        Exception exception,
+        CancellationToken cancellationToken)
+    {
+        const string errorCode = "pipeline.overlayUpdateFailed";
+        if (!CountObserverFailure(source.TargetInstanceId.Value, errorCode, unreported: null)) return;
+        try
+        {
+            await ReportAsync(errorCode, source, exception, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception reportingFailure)
+        {
+            lock (_observerFailures)
+                _observerFailures[(source.TargetInstanceId.Value, errorCode)].Unreported =
+                    new AggregateException(exception, reportingFailure);
+        }
+    }
+
+    /// <summary>
+    /// Counts a failure under its target and code, keeping one entry per pair however often it
+    /// repeats; true for the first occurrence.
+    /// </summary>
+    private bool CountObserverFailure(Guid target, string errorCode, Exception? unreported)
+    {
+        lock (_observerFailures)
+        {
+            if (_observerFailures.TryGetValue((target, errorCode), out ObserverFailure? seen))
+            {
+                seen.Count++;
+                return false;
+            }
+            _observerFailures.Add((target, errorCode), new ObserverFailure { Unreported = unreported });
+            return true;
+        }
+    }
+
+    private Exception[] UnreportedObserverFailures()
+    {
+        lock (_observerFailures)
+        {
+            return [.. _observerFailures
+                .Where(item => item.Value.Unreported is not null)
+                .Select(item => new AggregateException(
+                    $"{item.Key.Code} on target {item.Key.Target} could not be reported " +
+                        $"({item.Value.Count} occurrences).",
+                    item.Value.Unreported!))];
         }
     }
 
