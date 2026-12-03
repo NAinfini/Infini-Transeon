@@ -51,6 +51,9 @@ public sealed record ProcessedOcrText(
 {
     /// <summary>Lines past the overlay's per-region limit, in reading order, left out.</summary>
     public int DroppedLineCount { get; init; }
+
+    /// <summary>Lines of program code, left untranslated as they are on screen.</summary>
+    public int CodeLineCount { get; init; }
 }
 
 /// <summary>The paragraph grouping values in <c>paragraph-lines.json</c>; see that file for units and meaning.</summary>
@@ -88,6 +91,7 @@ public sealed partial class LineLayoutProcessor
             }
             processed.Add(new ProcessedOcrLine(line.Text, normalized, line.Bounds, line.Confidence, line.IsVertical));
         }
+        int codeLines = RemoveCode(processed);
         if (policy.Mode != LineBreakMode.KeyValueRows)
             processed = JoinParagraphLines(processed, ParagraphTuning.Default);
         // Every line becomes one entry of the region's overlay slot, which carries at most this many.
@@ -124,7 +128,34 @@ public sealed partial class LineLayoutProcessor
             new TextDiagnosticSummary(sensitive.Length, sensitive.Sha256))
         {
             DroppedLineCount = dropped,
+            CodeLineCount = codeLines,
         };
+    }
+
+    /// <summary>
+    /// Leaves program code as it is on screen: code lines are neither translated nor drawn over. What
+    /// a program printed belongs to its code: a line set close under a code line (no further than
+    /// half that line's height: the lines of a code block sit tight, the prose after it a line
+    /// apart) is code when it holds no letter, and any line is when it is the one right under an
+    /// interactive prompt (<c>&gt;&gt;&gt;</c>).
+    /// </summary>
+    private static int RemoveCode(List<ProcessedOcrLine> lines)
+    {
+        var code = lines.Where(line => IsCode(line.NormalizedText)).ToHashSet();
+        foreach (ProcessedOcrLine line in lines.OrderBy(line => line.Bounds.Y))
+        {
+            ProcessedOcrLine? above = lines
+                .Where(other => other.Bounds.Y < line.Bounds.Y &&
+                    other.Bounds.X < line.Bounds.X + line.Bounds.Width &&
+                    line.Bounds.X < other.Bounds.X + other.Bounds.Width)
+                .MaxBy(other => other.Bounds.Y);
+            if (above is null || !code.Contains(above) ||
+                line.Bounds.Y - (above.Bounds.Y + above.Bounds.Height) > above.Bounds.Height / 2)
+                continue;
+            if (Prompt().IsMatch(above.NormalizedText) || !line.NormalizedText.Any(char.IsLetter))
+                code.Add(line);
+        }
+        return lines.RemoveAll(code.Contains);
     }
 
     /// <summary>
@@ -163,7 +194,7 @@ public sealed partial class LineLayoutProcessor
         // heading, a bulleted entry, a menu entry behind a chevron).
         if (above.IsVertical || below.IsVertical || below.NormalizedText.Length == 0 ||
             char.IsDigit(below.NormalizedText[0]) || IsListMarker(below.NormalizedText[0]) ||
-            EndsSentence(above.NormalizedText) || IsCode(above.NormalizedText) || IsCode(below.NormalizedText))
+            EndsSentence(above.NormalizedText))
             return false;
         NormalizedRect a = above.Bounds, b = below.Bounds;
         double smaller = Math.Min(a.Height, b.Height);
@@ -194,15 +225,19 @@ public sealed partial class LineLayoutProcessor
     }
 
     /// <summary>
-    /// A line of program code: a prompt, an assignment or comparison (<c>name = value</c>), a method
-    /// call, or a block opened or closed by a brace. Code lines are not prose wrapped at a width, so
-    /// they neither join a paragraph nor take a line into one.
+    /// A line of program code: a prompt, a comment, an assignment or comparison (<c>name = value</c>),
+    /// a method call or a line that is one call, a statement ending in a semicolon, a Python
+    /// definition, or a block opened or closed by a brace.
     /// </summary>
-    private static bool IsCode(string text) => CodeLine().IsMatch(text);
+    private static bool IsCode(string text) => Prompt().IsMatch(text) || CodeLine().IsMatch(text);
 
     [System.Text.RegularExpressions.GeneratedRegex(
-        @"^\s*(>>>|\$ )|(^|\s)[A-Za-z_][\w.\[\]]*\s*[-+*/%|&]?==?\s*\S|\w\.\w+\(|{\s*$|^\s*}")]
+        @"^\s*(\$ |#\s|//)|(^|\s)[A-Za-z_][\w.\[\]]*\s*[-+*/%|&]?==?\s*\S|\w\.\w+\(|^\s*[\w.$]+\([^)]*\)\s*;?\s*$|" +
+        @"^(?=.*[*=(){}\[\]<>+]).*[\w)\]'""]\s*;\s*$|^\s*(def|class)\s+\w+.*:\s*$|{\s*$|^\s*}")]
     private static partial System.Text.RegularExpressions.Regex CodeLine();
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"(^|\s)>>>(\s|$)")]
+    private static partial System.Text.RegularExpressions.Regex Prompt();
 
     private static bool IsListMarker(char character) =>
         character is '>' or '\u203A' or '\u00BB' or '\u2022' or '\u00B7' or '\u25AA' or '\u2023' or '\u25E6' or

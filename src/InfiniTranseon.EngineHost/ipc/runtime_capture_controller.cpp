@@ -602,7 +602,22 @@ struct RuntimeCaptureController::Implementation final
             std::scoped_lock lock(gate);
             configuration = std::move(next);
             next_due.clear();
-            ocr_regions.clear();
+            // A region whose crop is still being read keeps that crop outstanding until its read
+            // answers: the application holds the crop's pixels meanwhile, and a second crop of the
+            // region handed out at once overran its in-flight budget, which ended the session.
+            const auto now = std::chrono::steady_clock::now();
+            std::map<target_key, OcrRegionState> reading;
+            for (const auto& [id, state] : ocr_regions)
+                if (state.outstanding_until > now)
+                {
+                    OcrRegionState kept{};
+                    kept.text_track_id = state.text_track_id;
+                    kept.ocr_run_id = state.ocr_run_id;
+                    kept.generation = state.generation;
+                    kept.outstanding_until = state.outstanding_until;
+                    reading.emplace(id, std::move(kept));
+                }
+            ocr_regions = std::move(reading);
             manual_reserved = false;
             manual_requested = false;
             reserved_manual_frame.reset();
@@ -1577,6 +1592,22 @@ struct RuntimeCaptureController::Implementation final
             return true;
         }
 
+        // A read of a crop handed out under an earlier configuration answers that crop, so its
+        // region may be looked at again.
+        void release(const OcrExecutionIdentity& token) noexcept
+        {
+            std::scoped_lock lock(gate);
+            const auto state = std::ranges::find_if(ocr_regions,
+                [&](const auto& entry)
+                {
+                    return entry.second.text_track_id == token.text_track_id;
+                });
+            if (state != ocr_regions.end() &&
+                state->second.generation == token.source_generation &&
+                state->second.ocr_run_id == token.ocr_run_id)
+                state->second.outstanding_until = {};
+        }
+
         [[nodiscard]] bool accept_result(
             const OcrExecutionIdentity& token,
             const bool confirmed_clean,
@@ -2490,7 +2521,10 @@ struct RuntimeCaptureController::Implementation final
         if (!value.processing_configuration.has_value() ||
             command.token.profile_revision !=
                 value.processing_configuration->profile_revision)
+        {
+            value.processing_state->release(command.token);
             return {false, stale_profile, "ocr.result.staleProfile"};
+        }
 
         const ProcessingConfigurationCommand& configuration =
             *value.processing_configuration;

@@ -606,11 +606,12 @@ public sealed class RuntimeEngineHostSession : IRuntimeEngineHostSession
             }
             catch (OperationCanceledException)
             {
-                if (_pending.TryRemove(requestId, out _))
-                {
-                    if (_expiredRequests.Count >= 64) _expiredRequests.Clear();
-                    _expiredRequests.TryAdd(requestId, 0);
-                }
+                // Marked expired before it stops being pending: a response arriving in between was
+                // taken for one to an unknown request, which ended the session.
+                if (_expiredRequests.Count >= 64) _expiredRequests.Clear();
+                _expiredRequests.TryAdd(requestId, 0);
+                if (!_pending.TryRemove(requestId, out _))
+                    _expiredRequests.TryRemove(requestId, out _);
                 throw;
             }
             finally

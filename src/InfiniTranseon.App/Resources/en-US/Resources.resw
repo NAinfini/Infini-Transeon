@@ -154,6 +154,7 @@
   <data name="RuntimeDiagnosticRegionBinding" xml:space="preserve"><value>A region no longer matches the running profile, so its text was skipped</value></data>
   <data name="RuntimeDiagnosticOcrPostProcessingFailed" xml:space="preserve"><value>Recognized text could not be cleaned up and was skipped</value></data>
   <data name="RuntimeDiagnosticOcrLinesOverOverlayLimit" xml:space="preserve"><value>An area holds more text lines than its overlay can show (256); the lines past that are not translated. Split the area into smaller ones.</value></data>
+  <data name="RuntimeDiagnosticOcrCodeLinesLeft" xml:space="preserve"><value>An area holds program code; the code is left as it is on screen and not translated.</value></data>
   <data name="RuntimeDiagnosticChannelsInvalid" xml:space="preserve"><value>A region has no usable translation channel. Check its channels.</value></data>
   <data name="RuntimeDiagnosticOverlayFailed" xml:space="preserve"><value>The overlay could not be updated; what you see on screen may be out of date</value></data>
   <data name="RuntimeDiagnosticTranslationFailed" xml:space="preserve"><value>Translation failed for one region. Check the provider and its key.</value></data>
