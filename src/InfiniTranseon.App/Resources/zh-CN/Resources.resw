@@ -154,6 +154,7 @@
   <data name="RuntimeDiagnosticRegionBinding" xml:space="preserve"><value>某个区域与正在运行的档案不再匹配,已跳过其文字</value></data>
   <data name="RuntimeDiagnosticOcrPostProcessingFailed" xml:space="preserve"><value>识别文字无法整理,已跳过</value></data>
   <data name="RuntimeDiagnosticOcrLinesOverOverlayLimit" xml:space="preserve"><value>某个区域的文字行数超过了覆盖层能显示的 256 行,超出的行不会翻译。请把该区域拆成较小的区域。</value></data>
+  <data name="RuntimeDiagnosticOcrCodeLinesLeft" xml:space="preserve"><value>某个区域里有程序代码；代码保持屏幕原样，不翻译。</value></data>
   <data name="RuntimeDiagnosticChannelsInvalid" xml:space="preserve"><value>某个区域没有可用的翻译通道,请检查该区域的通道设置。</value></data>
   <data name="RuntimeDiagnosticOverlayFailed" xml:space="preserve"><value>叠加层未能刷新,屏幕上显示的内容可能已过期</value></data>
   <data name="RuntimeDiagnosticTranslationFailed" xml:space="preserve"><value>某个区域翻译失败,请检查服务商及其密钥。</value></data>

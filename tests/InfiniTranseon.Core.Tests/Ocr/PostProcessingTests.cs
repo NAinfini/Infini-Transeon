@@ -54,17 +54,22 @@ public sealed class PostProcessingTests
             At("Numbers", 0.3, 0.2, 0.1),
             At("spam = 1 # and this is the second comment", 0.3, 0.25, 0.6),
             At("# ... and now a third", 0.3, 0.3, 0.3),
+            At(">>> 2 + 2", 0.3, 0.35, 0.1),
+            At("4", 0.3, 0.4, 0.02),
+            At("2024", 0.05, 0.45, 0.05),
         ];
 
         ProcessedOcrText result = new LineLayoutProcessor().Process(
             lines, new LineBreakPolicy(LineBreakMode.PreserveLines));
 
+        // Code and the printed result under it stay as they are on screen; a number elsewhere is kept.
         Assert.Equal(
             ["Contents",
              "Let's try some simple Python commands. Start the interpreter and (It shouldn't take long.) " +
                 "The interpreter acts as a simple calculator: you can type in Python expressions and it will write the value.",
-             "Origins", "Numbers", "spam = 1 # and this is the second comment", "# ... and now a third"],
+             "Origins", "Numbers", "2024"],
             result.Lines.Select(line => line.NormalizedText));
+        Assert.Equal(4, result.CodeLineCount);
         ProcessedOcrLine paragraph = result.Lines[1];
         Assert.Equal(3, paragraph.LineCount);
         Assert.Equal(

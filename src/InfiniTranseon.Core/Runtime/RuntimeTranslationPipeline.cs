@@ -261,6 +261,7 @@ public sealed class RuntimeTranslationPipeline :
     private readonly Dictionary<ExecutionKey, IncrementalTranslationRegion> _incremental = [];
     private readonly HashSet<Guid> _pausedTargets = [];
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _droppedLinesReported = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _codeLinesReported = new();
     private readonly Dictionary<(Guid Target, string Code), ObserverFailure> _observerFailures = [];
     private readonly RuntimeTranslationContextLedger _contextLedger = new();
     private readonly RecentTranslationBuffer _recent = new();
@@ -355,7 +356,8 @@ public sealed class RuntimeTranslationPipeline :
             foreach (ExecutionKey key in _incremental.Keys.Where(key =>
                          key.TargetInstanceId == target.TargetInstanceId.Value).ToArray())
                 _incremental.Remove(key);
-            foreach (var region in coordinator.Snapshot().Regions)
+            // A target that has drawn nothing yet (just restarted) has no regions to reset.
+            foreach (var region in coordinator.SnapshotOrNull()?.Regions ?? [])
                 _progress?.Invoke(new(target.RuntimeEpoch, target.TargetInstanceId, region.RegionId,
                     TranslationFlowPhase.Scanning, 0, 0, null));
             _targets[target.TargetInstanceId.Value] = target;
@@ -642,6 +644,9 @@ public sealed class RuntimeTranslationPipeline :
                 $"{generation.DroppedLineCount} OCR lines past the overlay's " +
                 $"{RuntimeOverlayDesiredStatePayloadCodec.MaxLinesPerSlot} lines per region are not translated."),
                 cancellationToken).ConfigureAwait(false);
+        // Code is left as it is on screen; that a region holds some is noted once per region.
+        if (generation.CodeLineCount > 0 && _codeLinesReported.TryAdd(region.RegionId, 0))
+            _activity?.Invoke("pipeline.ocr.codeLinesLeftUntranslated");
 
         _contextLedger.ObserveRole(
             target.Profile.ProfileId,

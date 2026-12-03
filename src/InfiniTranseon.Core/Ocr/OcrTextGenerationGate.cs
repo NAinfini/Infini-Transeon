@@ -182,6 +182,7 @@ public sealed class OcrTextGenerationGate
                 frameSequence)
             {
                 DroppedLineCount = processed.DroppedLineCount,
+                CodeLineCount = processed.CodeLineCount,
             };
             return true;
         }

@@ -243,6 +243,9 @@ public sealed record TextGeneration(
 
     /// <summary>OCR lines left out because the region's overlay carries no more lines.</summary>
     public int DroppedLineCount { get; init; }
+
+    /// <summary>OCR lines of program code, left untranslated as they are on screen.</summary>
+    public int CodeLineCount { get; init; }
 }
 
 public enum TranslationStage
