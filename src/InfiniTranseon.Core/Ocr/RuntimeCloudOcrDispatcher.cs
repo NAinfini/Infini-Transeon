@@ -30,9 +30,13 @@ public sealed class RuntimeEngineHostOcrResultSink : IRuntimeOcrResultSink
         RuntimeOcrResultAcknowledgement acknowledgement =
             await _session.SubmitOcrResultAsync(result, _timeout, cancellationToken)
                 .ConfigureAwait(false);
-        if (!acknowledgement.Accepted)
-            throw new InvalidOperationException(
-                acknowledgement.ErrorCode ?? "ocr.result.rejected");
+        if (acknowledgement.Accepted) return;
+        string code = acknowledgement.ErrorCode ?? "ocr.result.rejected";
+        // A result EngineHost no longer wants (a profile change, a removed region or target, a
+        // newer generation) belongs to work that has moved on; only its own failure is fatal.
+        if (acknowledgement.Status == RuntimeOcrResultApplyStatus.RuntimeFailure)
+            throw new InvalidOperationException(code);
+        throw new RuntimeOcrWorkDroppedException(code);
     }
 }
 
@@ -71,7 +75,7 @@ public sealed class RuntimeCloudOcrDispatcher
             throw new OcrRoutingException(
                 "ocr.runtime.unexpectedMessage", "Runtime event is not a cloud OCR crop request.");
         if (runtimeEvent.DeadlineUtc <= DateTimeOffset.UtcNow)
-            throw new OcrRoutingException("ocr.deadline.expired", "Cloud OCR runtime event has expired.");
+            throw new RuntimeOcrWorkDroppedException("ocr.deadline.expired");
 
         CloudOcrCropRequest crop;
         try

@@ -4,7 +4,7 @@ using InfiniTranseon.Core.Updates;
 
 namespace InfiniTranseon.App.Presentation.Services;
 
-public sealed class RealAppUpdateService : IAppUpdateService
+public sealed class RealAppUpdateService : IAppUpdateService, IDisposable
 {
     private readonly IReleaseUpdateClient _client;
     private readonly ISettingsService _settings;
@@ -14,6 +14,9 @@ public sealed class RealAppUpdateService : IAppUpdateService
     private readonly AppStatusLog? _statusLog;
     private readonly SemaphoreSlim _operation = new(1, 1);
     private UpdateArtifact? _installer;
+    // The installer checked after download, held open so its bytes cannot change before the
+    // installer process (which inherits this handle) has finished with them.
+    private FileStream? _verifiedInstaller;
 
     public RealAppUpdateService(
         IReleaseUpdateClient client,
@@ -175,19 +178,22 @@ public sealed class RealAppUpdateService : IAppUpdateService
                 InstallerPath = null,
                 ErrorCode = null,
             });
+            _verifiedInstaller?.Dispose();
+            _verifiedInstaller = null;
             string updateDirectory = Path.Combine(
                 _options.UpdateDownloadDirectory,
                 Snapshot.AvailableVersion);
             string destination = Path.Combine(updateDirectory, _installer.FileName);
-            string verifiedPath = await _client.DownloadApprovedAsync(
+            string downloadedPath = await _client.DownloadApprovedAsync(
                 _installer,
                 destination,
                 userApproved: true,
                 cancellationToken).ConfigureAwait(false);
+            _verifiedInstaller = GitHubReleaseUpdateService.OpenVerifiedInstaller(downloadedPath, _installer);
             Publish(Snapshot with
             {
                 Status = AppUpdateStatus.ReadyToInstall,
-                InstallerPath = verifiedPath,
+                InstallerPath = _verifiedInstaller.Name,
                 ErrorCode = null,
             });
             Record(
@@ -259,6 +265,8 @@ public sealed class RealAppUpdateService : IAppUpdateService
             SignatureVerificationException signature => signature.Code,
             _ => fallback,
         };
+
+    public void Dispose() => _verifiedInstaller?.Dispose();
 
     private static string DisplayVersion(Version version) =>
         version.Build >= 0

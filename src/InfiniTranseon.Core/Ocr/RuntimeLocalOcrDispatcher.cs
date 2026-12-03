@@ -36,7 +36,7 @@ public sealed class RuntimeLocalOcrDispatcher
         if (runtimeEvent.MessageKind != RuntimeMessageKind.LocalOcrCropRequest)
             throw new RuntimeProtocolException(RuntimeProtocolError.UnexpectedMessageKind);
         if (runtimeEvent.DeadlineUtc <= DateTimeOffset.UtcNow)
-            throw new RuntimeProtocolException(RuntimeProtocolError.DeadlineExpired);
+            throw new RuntimeOcrWorkDroppedException("ocr.deadline.expired");
 
         LocalOcrCropRequest crop;
         try

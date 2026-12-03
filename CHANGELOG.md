@@ -20,6 +20,8 @@ Each release section below is also the release note on GitHub.
 - A translation or recognition cancelled while the local model process was answering could leave the connection to it misaligned, or hold it for good so that later recognition and translation waited forever. The answer is now read in full and thrown away; a model process that does not answer within 60 s is restarted.
 - One failure of the local model process no longer moved text recognition to the CPU for the rest of the session: once the process is running again, the graphics-card model reads again. A block the model cannot read is read on the CPU on its own, and Activity says so once.
 - A block whose recognised text was cut off in the middle of a character failed as an invalid answer; the incomplete last character is now dropped and the rest of the text is kept.
+- A downloaded update installer is checked again against the signed release once it is in place and then stays locked until the installer has finished with it, so the file cannot be swapped before it is installed; a changed file is refused and Activity says so.
+- Switching the profile while translating, or text recognition falling behind, restarted EngineHost and blanked the translations for a few seconds: a recognition result that no longer matched the current profile, or a crop that waited past its deadline, ended the event loop. Such work is now dropped and logged once per reason, and window and recognition events keep flowing while all recognition slots are busy.
 
 ### 简体中文
 
@@ -36,6 +38,8 @@ Each release section below is also the release note on GitHub.
 - 本地模型进程正在回答时取消一次翻译或识别，可能让与它的连接错位，或一直占住连接，使之后的识别和翻译永远等待。现在会把回答完整读完再丢弃；60 秒内不回答的模型进程会被重启。
 - 本地模型进程出错一次后，文字识别不再在本次会话余下的时间里一直改用 CPU：进程重新运行后，显卡上的模型会重新读取。模型读不出的单个文字块会单独改用 CPU 读取，并在“活动”中记录一次。
 - 识别出的文字在一个字符中间被截断时，该文字块会被当作无效回答而失败；现在会去掉不完整的最后一个字符，保留其余文字。
+- 下载的更新安装程序放到位后会再次按签名发布信息核对，之后一直锁定到安装程序用完为止，安装前无法被替换；文件被改动时会拒绝安装，并记录在“活动”中。
+- 翻译时切换配置，或文字识别跟不上时，EngineHost 会被重启，译文消失几秒：与当前配置不再对应的识别结果，或等待超过时限的截图，会结束事件循环。现在这类工作会被丢弃，每种原因记录一次；所有识别槽都在忙时，窗口和识别事件也照常处理。
 
 ## 0.3.5
 
