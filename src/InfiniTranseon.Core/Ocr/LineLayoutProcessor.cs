@@ -155,6 +155,17 @@ public sealed partial class LineLayoutProcessor
             if (Prompt().IsMatch(above.NormalizedText) || !line.NormalizedText.Any(char.IsLetter))
                 code.Add(line);
         }
+        // What the reader boxed apart to the right of a prompt line, level with it, is that line's
+        // comment, even when the space after its '#' was lost ("#2 to the power of 7"). A '#' with a
+        // digit elsewhere stays text ("#1 Fan").
+        foreach (ProcessedOcrLine line in lines)
+        {
+            double middle = line.Bounds.Y + line.Bounds.Height / 2;
+            if (lines.Any(prompt => prompt.Bounds.X + prompt.Bounds.Width <= line.Bounds.X &&
+                    Math.Abs(prompt.Bounds.Y + prompt.Bounds.Height / 2 - middle) <= prompt.Bounds.Height / 2 &&
+                    Prompt().IsMatch(prompt.NormalizedText)))
+                code.Add(line);
+        }
         return lines.RemoveAll(code.Contains);
     }
 
@@ -227,14 +238,15 @@ public sealed partial class LineLayoutProcessor
     /// <summary>
     /// A line of program code: a prompt, a comment, an assignment or comparison (<c>name = value</c>),
     /// a method call or a line that is one call with code arguments (a menu choice such as
-    /// <c>はい(Y)</c> is text), a statement ending in a semicolon, a Python
-    /// definition, or a block opened or closed by a brace.
+    /// <c>はい(Y)</c> is text), a statement ending in a semicolon (with an operator, or after
+    /// <c>return</c>, <c>let</c>, <c>const</c> or <c>var</c>), a Python definition, or a block
+    /// opened or closed by a brace.
     /// </summary>
     private static bool IsCode(string text) => Prompt().IsMatch(text) || CodeLine().IsMatch(text);
 
     [System.Text.RegularExpressions.GeneratedRegex(
         @"^\s*(\$ |#\s|//)|(^|\s)[A-Za-z_][\w.\[\]]*\s*[-+*/%|&]?==?\s*\S|\w\.\w+\(|^\s*[A-Za-z_$][\w.$]*\(([^)]*[\d,'""=][^)]*)?\)\s*;?\s*$|" +
-        @"^(?=.*[*=(){}\[\]<>+]).*[\w)\]'""]\s*;\s*$|^\s*(def|class)\s+\w+.*:\s*$|{\s*$|^\s*}")]
+        @"^(?=.*[*=(){}\[\]<>+]).*[\w)\]'""]\s*;\s*$|^\s*(return|let|const|var)\s[^;]*;\s*$|^\s*(def|class)\s+\w+.*:\s*$|{\s*$|^\s*}")]
     private static partial System.Text.RegularExpressions.Regex CodeLine();
 
     [System.Text.RegularExpressions.GeneratedRegex(@"(^|\s)>>>(\s|$)")]

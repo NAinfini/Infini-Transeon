@@ -653,12 +653,16 @@ public sealed class AppBridge : IStartupUpdateDialog
             AppOcrBackend.Windows => "fast",
             AppOcrBackend.Local => "balanced",
             AppOcrBackend.LocalAccurate => "accurate",
-            // Never chosen: the vision model where a PP-OCR package set covers the language, else
-            // Windows when it can read it.
-            _ => !automaticLanguage && ManagedPaddleOcrModelCatalog.PackageIdsFor(PaddleOcrTier.Accurate, language) is not null
-                ? "accurate"
-                : OcrRuntimeBackendResolver.Resolve(Core.Settings.OcrBackendPreference.Automatic, _s.OcrLanguages, language) ==
-                    RuntimeOcrBackend.Windows ? "fast" : "balanced",
+            // Never chosen: the runtime's automatic rule, with only the GPU checked, so the accurate
+            // tier's packages are offered before they are installed and never without a GPU.
+            _ => OcrRuntimeBackendResolver.Route(
+                    Core.Settings.OcrBackendPreference.Automatic, _s.OcrLanguages, language,
+                    _ => EngineRuntimeComposition.HasUsableGpu() ? null : PaddleOcrUnavailableException.VisionNoGpuCode) switch
+                {
+                    { Backend: RuntimeOcrBackend.Windows } => "fast",
+                    { Tier: PaddleOcrTier.Accurate } => "accurate",
+                    _ => "balanced",
+                },
         };
         if (tier is not ("fast" or "balanced" or "accurate"))
             throw new BridgeException("ocr.tier.unsupported", tier);

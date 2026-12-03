@@ -121,6 +121,10 @@ public static class EngineRuntimeComposition
     /// <summary>The GPU every model worker of this process runs on, picked once before any launch.</summary>
     private static readonly Lazy<GpuAdapterChoice?> PreferredGpu =
         new(() => LocalModelRuntimeAvailability.PreferredGpu(InstallDirectory.Path));
+
+    /// <summary>Whether the model worker has a GPU to run the vision OCR model on.</summary>
+    public static bool HasUsableGpu() => PreferredGpu.Value is not null;
+
     public static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(10);
     public static readonly TimeSpan AttemptTimeout = TimeSpan.FromSeconds(30);
     public const int MaximumOutputCharacters = 8_192;
@@ -363,15 +367,33 @@ public static class EngineRuntimeComposition
         var paddleCatalog = appData is null || localModels is null
             ? null
             : new ManagedPaddleOcrModelCatalog(appData.ModelDirectory, localModels.SignedPackageProblem);
+        var ocrAvailability = new WindowsOcrLanguageAvailability(
+            installedModelLanguages: () => paddleCatalog?.InstalledLanguageTags ?? []);
+        // Each language's route is settled once per launch, because the vision model loads with the
+        // worker now or not at all; a language automatic could not read with the accurate tier is
+        // logged once, with the reason.
+        Func<string, string?> accurateProblem = OcrRuntimeBackendResolver.AccurateProblem(paddleCatalog, HasUsableGpu);
+        var routes = new Dictionary<string, OcrRoute>(StringComparer.OrdinalIgnoreCase);
+        OcrRoute RouteFor(string? language)
+        {
+            lock (routes)
+            {
+                if (routes.TryGetValue(language ?? string.Empty, out OcrRoute route)) return route;
+                route = OcrRuntimeBackendResolver.Route(ocrBackend, ocrAvailability, language, accurateProblem);
+                routes[language ?? string.Empty] = route;
+                if (route.AccurateProblem is { } problem)
+                    onLocalModels?.Invoke(new LocalModelReport(null, problem));
+                return route;
+            }
+        }
         // The accurate OCR tier reads with the vision model, which loads into the same worker as the
         // local translator so the two share one GPU context.
-        string? vision = OcrRuntimeBackendResolver.LocalTier(ocrBackend) == PaddleOcrTier.Accurate
+        string? vision = EnabledRegions(binding.Profile).Any(region => !region.Ocr.UseCloudOcr &&
+                RouteFor(region.Ocr.RecognitionLanguage) is { Backend: RuntimeOcrBackend.Local, Tier: PaddleOcrTier.Accurate })
             ? paddleCatalog?.FindVisionPackage()
             : null;
         LocalProviderResources local = CreateLocalProviders(binding, localModels, appData, vision, onLocalModels);
         bool strictOffline = binding.Profile.StrictOffline;
-        var ocrAvailability = new WindowsOcrLanguageAvailability(
-            installedModelLanguages: () => paddleCatalog?.InstalledLanguageTags ?? []);
         OnlineProviderService? providers = null;
         try
         {
@@ -410,15 +432,12 @@ public static class EngineRuntimeComposition
                         },
                     },
                     ReducedMotion = reducedMotion,
-                    OcrBackendResolver = language => OcrRuntimeBackendResolver.Resolve(
-                        ocrBackend,
-                        ocrAvailability,
-                        language),
+                    OcrBackendResolver = language => RouteFor(language).Backend,
                     LocalOcrProbeFactory = paddleCatalog is null
                         ? null
                         : () => new PaddleOcrProbe(
                             new ManagedPaddleOcrModelCatalog(appData!.ModelDirectory, localModels!.SignedPackageProblem),
-                            () => OcrRuntimeBackendResolver.LocalTier(ocrBackend),
+                            language => RouteFor(language).Tier,
                             modelSet => AcquirePaddleOcrUsage(localModels!, modelSet),
                             local.VisionWorker is { } worker ? VisionReader(worker) : null,
                             code => OnVisionFallback(local.VisionWorker, code, onLocalModels),
@@ -561,14 +580,17 @@ public static class EngineRuntimeComposition
     }
 
     private static IEnumerable<ProfileTranslationChannel> EnabledTranslationChannels(
-        ProfileDocument profile) => profile.Targets
+        ProfileDocument profile) => EnabledRegions(profile)
+        .Where(region => region.TranslationEnabled)
+        .SelectMany(region => region.TranslationChannels)
+        .Where(channel => channel.Enabled);
+
+    private static IEnumerable<ProfileRegion> EnabledRegions(ProfileDocument profile) => profile.Targets
         .Where(target => target.Enabled)
         .SelectMany(target => target.Regions.Concat(target.RemainingAreaRegion is null
             ? []
             : [target.RemainingAreaRegion]))
-        .Where(region => region.Enabled && region.TranslationEnabled)
-        .SelectMany(region => region.TranslationChannels)
-        .Where(channel => channel.Enabled);
+        .Where(region => region.Enabled);
 
     private static LocalProviderResources CreateLocalProviders(
         RuntimeProfileBinding binding,

@@ -129,7 +129,7 @@ public sealed class RuntimeLocalOcrDispatcherTests
         OcrExecutionToken token = Token();
         using var probe = new PaddleOcrProbe(
             new ThrowingCatalog(new InvalidDataException("duplicate models")),
-            () => PaddleOcrTier.Balanced);
+            _ => PaddleOcrTier.Balanced);
         var sink = new RecordingSink();
         var dispatcher = new RuntimeLocalOcrDispatcher(probe, sink);
         using RuntimeEngineEvent runtimeEvent = Event(token);
@@ -170,7 +170,7 @@ public sealed class RuntimeLocalOcrDispatcherTests
         OcrExecutionToken token = Token();
         using var probe = new PaddleOcrProbe(
             new FixedCatalog(),
-            () => PaddleOcrTier.Balanced,
+            _ => PaddleOcrTier.Balanced,
             _ => throw new PaddleOcrUnavailableException(
                 PaddleOcrUnavailableException.ModelBusyCode,
                 "The model is being removed."));

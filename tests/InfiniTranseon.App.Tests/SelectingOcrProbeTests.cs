@@ -2,6 +2,7 @@ using InfiniTranseon.App.Presentation;
 using InfiniTranseon.App.Presentation.Services;
 using InfiniTranseon.Contracts.Probes;
 using InfiniTranseon.Contracts.Runtime;
+using InfiniTranseon.Core.Ocr;
 using InfiniTranseon.Core.Settings;
 
 namespace InfiniTranseon.App.Tests;
@@ -53,20 +54,29 @@ public sealed class SelectingOcrProbeTests
         Assert.Same(local, localOnly.Select("ja"));
     }
 
+    /// <summary>
+    /// Automatic reads with the accurate tier wherever it can run, even a language Windows reads;
+    /// when it cannot, Windows reads what it can and the balanced tier the rest, and the route says why.
+    /// </summary>
     [Fact]
-    public void RuntimeResolverUsesTheSameSelectionRulesAsTheProbe()
+    public void AutomaticTakesTheAccurateTierWhereverItCanRun()
     {
         var availability = new WindowsOcrLanguageAvailability(() => ["en-US"]);
+        Func<string, string?> ready = _ => null;
 
-        Assert.Equal(RuntimeOcrBackend.Windows, OcrRuntimeBackendResolver.Resolve(
-            OcrBackendPreference.Local, availability, "auto"));
-        Assert.Equal(RuntimeOcrBackend.Windows, OcrRuntimeBackendResolver.Resolve(
-            OcrBackendPreference.Automatic, availability, "en"));
-        Assert.Equal(RuntimeOcrBackend.Local, OcrRuntimeBackendResolver.Resolve(
-            OcrBackendPreference.Automatic, availability, "ja-JP"));
-        Assert.Equal(RuntimeOcrBackend.Local, OcrRuntimeBackendResolver.Resolve(
-            OcrBackendPreference.Local, availability, "en"));
+        Assert.Equal(new OcrRoute(RuntimeOcrBackend.Windows, PaddleOcrTier.Balanced, null),
+            OcrRuntimeBackendResolver.Route(OcrBackendPreference.Local, availability, "auto", ready));
+        Assert.Equal(new OcrRoute(RuntimeOcrBackend.Local, PaddleOcrTier.Accurate, null),
+            OcrRuntimeBackendResolver.Route(OcrBackendPreference.Automatic, availability, "en", ready));
+        Assert.Equal(new OcrRoute(RuntimeOcrBackend.Windows, PaddleOcrTier.Balanced, NoGpu),
+            OcrRuntimeBackendResolver.Route(OcrBackendPreference.Automatic, availability, "en", _ => NoGpu));
+        Assert.Equal(new OcrRoute(RuntimeOcrBackend.Local, PaddleOcrTier.Balanced, NoGpu),
+            OcrRuntimeBackendResolver.Route(OcrBackendPreference.Automatic, availability, "ja-JP", _ => NoGpu));
+        Assert.Equal(new OcrRoute(RuntimeOcrBackend.Local, PaddleOcrTier.Balanced, null),
+            OcrRuntimeBackendResolver.Route(OcrBackendPreference.Local, availability, "en", ready));
     }
+
+    private const string NoGpu = PaddleOcrUnavailableException.VisionNoGpuCode;
 
     /// <summary>
     /// Both sides change while the app is open — the user can add a Windows language pack, and an
@@ -84,7 +94,8 @@ public sealed class SelectingOcrProbeTests
             windows,
             local,
             new WindowsOcrLanguageAvailability(() => windowsTags),
-            () => backend);
+            () => backend,
+            _ => NoGpu);
 
         Assert.Same(local, probe.Select("ja"));
         windowsTags.Add("ja-JP");
@@ -104,7 +115,8 @@ public sealed class SelectingOcrProbeTests
                 windows,
                 local,
                 new WindowsOcrLanguageAvailability(() => windowsRecognizerTags),
-                () => backend),
+                () => backend,
+                _ => NoGpu),
             windows,
             local);
     }
