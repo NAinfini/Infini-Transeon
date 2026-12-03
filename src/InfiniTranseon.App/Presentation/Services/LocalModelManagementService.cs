@@ -97,6 +97,7 @@ public sealed class LocalModelManagementService : IManagedModelGateway
     private readonly AppStatusLog? _statusLog;
     private readonly ModelUsageTracker? _usage;
     private readonly SemaphoreSlim _mutation = new(1, 1);
+    private readonly HashSet<(string ModelId, string Version, string Problem)> _reportedCorrupt = [];
 
     public LocalModelManagementService(
         ModelCatalogService catalogs,
@@ -144,6 +145,14 @@ public sealed class LocalModelManagementService : IManagedModelGateway
             usage);
     }
 
+    /// <summary>
+    /// <see cref="GetSnapshot"/> on the thread pool. The first snapshot after a model file changed
+    /// reads that file in full to check its SHA-256 (gigabytes for a vision model), so callers on
+    /// the UI thread use this one.
+    /// </summary>
+    public Task<LocalModelCatalogView> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
+        Task.Run(GetSnapshot, cancellationToken);
+
     public LocalModelCatalogView GetSnapshot()
     {
         if (!File.Exists(_catalogPath))
@@ -167,11 +176,11 @@ public sealed class LocalModelManagementService : IManagedModelGateway
             LocalModelPackageView[] catalogPackages = catalog.Models
                 .Select(model => ToView(
                     model,
-                    _packages.Inspect(
+                    ReportCorrupt(_packages.Inspect(
                         catalog,
                         model.ModelId,
                         model.Version,
-                        _isRuntimeReady(model))))
+                        _isRuntimeReady(model)))))
                 .ToArray();
             var known = catalogPackages
                 .Select(model => (model.ModelId, model.Version))
@@ -325,6 +334,20 @@ public sealed class LocalModelManagementService : IManagedModelGateway
         }
     }
 
+    /// <summary>Records a damaged package once per package and reason, so the activity feed says why.</summary>
+    private ModelPackageSnapshot ReportCorrupt(ModelPackageSnapshot package)
+    {
+        if (package.Problem is { } problem)
+        {
+            bool first;
+            lock (_reportedCorrupt)
+                first = _reportedCorrupt.Add((package.ModelId, package.Version, problem));
+            if (first)
+                Record("model.package.corrupt", StatusEventSeverity.Warning, package.ModelId, package.Version, problem);
+        }
+        return package;
+    }
+
     private VerifiedModelCatalog LoadCatalog() =>
         _catalogs.LoadVerified(File.ReadAllBytes(_catalogPath));
 
@@ -430,20 +453,25 @@ public sealed class LocalModelManagementService : IManagedModelGateway
         string behaviorCode,
         StatusEventSeverity severity,
         string? modelId,
-        string? version) =>
+        string? version,
+        string? reason = null)
+    {
+        var arguments = new Dictionary<string, StatusArgument>();
+        if (modelId is not null && version is not null)
+        {
+            arguments["modelId"] = StatusArgument.Id(modelId);
+            arguments["version"] = StatusArgument.Id(version);
+        }
+        if (reason is not null)
+            arguments["reason"] = StatusArgument.Id(reason);
         _statusLog?.Record(new StatusEvent(
             DateTimeOffset.UtcNow,
             "app.model",
             behaviorCode,
             "status.app.model",
             severity,
-            modelId is null || version is null
-                ? new Dictionary<string, StatusArgument>()
-                : new Dictionary<string, StatusArgument>
-                {
-                    ["modelId"] = StatusArgument.Id(modelId),
-                    ["version"] = StatusArgument.Id(version),
-                }));
+            arguments));
+    }
 
     private sealed class DirectProgress<T>(Action<T> report) : IProgress<T>
     {

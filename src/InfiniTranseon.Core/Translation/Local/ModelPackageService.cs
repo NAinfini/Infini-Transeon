@@ -19,6 +19,14 @@ public sealed record ModelPackageSnapshot(
     ModelPackageState State)
 {
     public bool IsSelectable => State == ModelPackageState.Installed;
+
+    /// <summary>
+    /// Why a <see cref="ModelPackageState.Corrupt"/> package is: <c>marker</c> (its installation
+    /// marker does not match the catalog), <c>unreadable</c> (the marker or a file could not be
+    /// read), <c>size</c> (a file is missing or has another size) or <c>sha256</c> (a file has other
+    /// bytes); null otherwise.
+    /// </summary>
+    public string? Problem { get; init; }
 }
 
 public sealed record ModelPackageInstallRequest(
@@ -108,20 +116,22 @@ public sealed class ModelPackageService
                         installed.Sha256,
                         file.Sha256,
                         StringComparison.OrdinalIgnoreCase));
-            if (!markerMatches || FileProblem(
+            if (!markerMatches)
+                return Snapshot(ModelPackageState.Corrupt) with { Problem = "marker" };
+            if (FileProblem(
                     _managedRoot,
                     packageDirectory,
                     model.Files.Select(file =>
-                        new InstalledFile(file.RelativePath, file.ByteSize, file.Sha256))) is not null)
+                        new InstalledFile(file.RelativePath, file.ByteSize, file.Sha256))) is { } problem)
             {
-                return Snapshot(ModelPackageState.Corrupt);
+                return Snapshot(ModelPackageState.Corrupt) with { Problem = problem.Code };
             }
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or JsonException or
                 InvalidDataException or ArgumentException)
         {
-            return Snapshot(ModelPackageState.Corrupt);
+            return Snapshot(ModelPackageState.Corrupt) with { Problem = "unreadable" };
         }
 
         return Snapshot(runtimeReady
@@ -160,7 +170,7 @@ public sealed class ModelPackageService
                 !string.Equals(marker.ModelId, modelId, StringComparison.Ordinal) ||
                 !string.Equals(marker.Version, version, StringComparison.Ordinal)
                     ? "its installation marker does not name this package"
-                    : FileProblem(root, packageDirectory, marker.Files);
+                    : FileProblem(root, packageDirectory, marker.Files)?.Message;
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or JsonException or
@@ -181,8 +191,11 @@ public sealed class ModelPackageService
         return marker;
     }
 
-    /// <summary>The first file that is missing, has another size or another SHA-256, or null.</summary>
-    private static string? FileProblem(
+    /// <summary>
+    /// The first file that is missing, has another size or another SHA-256 (code <c>size</c> or
+    /// <c>sha256</c>), or null.
+    /// </summary>
+    private static (string Code, string Message)? FileProblem(
         string managedRoot,
         string packageDirectory,
         IEnumerable<InstalledFile> files)
@@ -192,9 +205,9 @@ public sealed class ModelPackageService
         {
             var info = new FileInfo(ModelPathPolicy.ResolveManagedPath(packageDirectory, file.RelativePath));
             if (!info.Exists || info.Length != file.ByteSize)
-                return $"{file.RelativePath} is missing or has another size than recorded";
+                return ("size", $"{file.RelativePath} is missing or has another size than recorded");
             if (!string.Equals(digests.Sha256(info), file.Sha256, StringComparison.OrdinalIgnoreCase))
-                return $"{file.RelativePath} does not match its recorded SHA-256";
+                return ("sha256", $"{file.RelativePath} does not match its recorded SHA-256");
         }
         return null;
     }

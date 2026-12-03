@@ -850,9 +850,9 @@ public sealed class LocalModelTests
         string modelPath = Path.Combine(installed.PackageDirectory, "model.bin");
         await File.WriteAllBytesAsync(
             modelPath, [.. first.Reverse()], TestContext.Current.CancellationToken);
-        Assert.Equal(
-            ModelPackageState.Corrupt,
-            reopened.Inspect(newerCatalog, model.ModelId, model.Version, runtimeReady: true).State);
+        ModelPackageSnapshot changed =
+            reopened.Inspect(newerCatalog, model.ModelId, model.Version, runtimeReady: true);
+        Assert.Equal((ModelPackageState.Corrupt, "sha256"), (changed.State, changed.Problem));
         await File.WriteAllBytesAsync(modelPath, first, TestContext.Current.CancellationToken);
 
         string markerPath = Path.Combine(installed.PackageDirectory, "installation.json");

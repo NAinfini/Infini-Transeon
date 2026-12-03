@@ -589,7 +589,7 @@ public sealed class AppBridge : IStartupUpdateDialog
     private async Task<LocalModelsDto> ModelsAsync(CancellationToken cancellationToken)
     {
         bool strictOffline = (await _s.Settings.GetSettingsAsync(cancellationToken).ConfigureAwait(true)).StrictOffline;
-        LocalModelCatalogView catalog = _s.Models.GetSnapshot();
+        LocalModelCatalogView catalog = await _s.Models.GetSnapshotAsync(cancellationToken).ConfigureAwait(true);
         return new LocalModelsDto(
             catalog.State,
             catalog.Problem,
@@ -625,6 +625,13 @@ public sealed class AppBridge : IStartupUpdateDialog
     private async Task<OcrPlanDto> OcrPlanAsync(OcrPlanParams parameters, CancellationToken cancellationToken)
     {
         ApplicationSettings settings = await _s.Settings.GetSettingsAsync(cancellationToken).ConfigureAwait(true);
+        // Which models are installed is known only after their files are checked, which reads them
+        // in full once after they change: never on the UI thread.
+        return await Task.Run(() => OcrPlan(parameters, settings), cancellationToken).ConfigureAwait(true);
+    }
+
+    private OcrPlanDto OcrPlan(OcrPlanParams parameters, ApplicationSettings settings)
+    {
         string language = parameters.SourceLanguage;
         bool automaticLanguage = string.IsNullOrWhiteSpace(language) || language == LanguageCatalog.AutoDetectCode;
         string tier = parameters.Tier ?? settings.OcrBackend switch
