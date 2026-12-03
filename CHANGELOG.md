@@ -3,6 +3,18 @@
 Each release section below is also the release note on GitHub.
 以下每个版本小节同时作为 GitHub Release 的发布说明。
 
+## 0.3.6
+
+### English
+
+**Fixes**
+- Installed with the installer (in Program Files), local translation never started: the local model process could not be launched there and every line failed. It now starts. When the local model process cannot start, the running page says that local translation failed, instead of claiming that no usable graphics card was found; Activity names the cause.
+
+### 简体中文
+
+**修复**
+- 用安装程序安装（位于 Program Files）时，本地翻译从未启动：本地模型进程在那里无法启动，每一行都翻译失败。现在可以正常启动。本地模型进程无法启动时，运行页面会说明本地翻译失败，而不再声称没有找到可用的显卡；原因记录在“活动”中。
+
 ## 0.3.5
 
 ### English

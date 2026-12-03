@@ -1,13 +1,39 @@
 using System.ComponentModel;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using InfiniTranseon.Contracts.Translation;
 using InfiniTranseon.Core.Runtime;
 using Microsoft.Win32.SafeHandles;
 
 namespace InfiniTranseon.Core.Translation.Local;
+
+/// <summary>
+/// The local model worker did not start. <see cref="Code"/> names the stage that failed and
+/// <see cref="NativeError"/> carries the Windows error, when the cause was one.
+/// </summary>
+public sealed class LocalWorkerStartException(string code, Exception inner)
+    : Exception($"The local model worker could not start ({code}): {inner.Message}", inner)
+{
+    /// <summary>Launching, handshaking with or loading the models in the worker process failed.</summary>
+    public const string StartFailedCode = "local.workerStartFailed";
+
+    /// <summary>The worker's folder needed a grant for the sandbox that the user may not give.</summary>
+    public const string FolderAccessCode = "local.workerFolderAccess";
+
+    public string Code { get; } = code;
+
+    public int? NativeError { get; } = inner switch
+    {
+        Win32Exception win32 => win32.NativeErrorCode,
+        ExternalException external => external.HResult,
+        _ => null,
+    };
+}
 
 public interface ILocalWorkerSession : IAsyncDisposable
 {
@@ -81,9 +107,6 @@ public static class LocalWorkerSandboxLauncher
             throw new PlatformNotSupportedException("The local worker sandbox requires Windows 11 build 22621 or later.");
         string host = Path.GetFullPath(options.HostExecutablePath);
         string? assembly = options.WorkerAssemblyPath is null ? null : Path.GetFullPath(options.WorkerAssemblyPath);
-        if (!File.Exists(host)) throw new FileNotFoundException("Local worker host was not found.", host);
-        if (assembly is not null && !File.Exists(assembly))
-            throw new FileNotFoundException("Local worker assembly was not found.", assembly);
 
         IntPtr appContainerSid = IntPtr.Zero;
         SafeFileHandle? bootstrapRead = null;
@@ -95,6 +118,9 @@ public static class LocalWorkerSandboxLauncher
         Guid epoch = Guid.NewGuid();
         try
         {
+            if (!File.Exists(host)) throw new FileNotFoundException("Local worker host was not found.", host);
+            if (assembly is not null && !File.Exists(assembly))
+                throw new FileNotFoundException("Local worker assembly was not found.", assembly);
             appContainerSid = GetOrCreateAppContainerSid(options.AppContainerName);
             string sid = SidToString(appContainerSid);
             foreach (string directory in options.ModelDirectories)
@@ -104,7 +130,11 @@ public static class LocalWorkerSandboxLauncher
             }
             Directory.CreateDirectory(options.SandboxScratchDirectory);
             ApplyDirectoryAcl(options.SandboxScratchDirectory, sid, "GA");
-            GrantDirectoryReadExecute(Path.GetDirectoryName(assembly ?? host)!, appContainerSid);
+            // An installed copy lives under Program Files, which already lets every AppContainer read
+            // and run it and does not let the user change its ACL; only a copy elsewhere (a build
+            // output, a portable folder) needs the container's own grant.
+            if (!ContainerCanReadAndExecute(assembly ?? host, new SecurityIdentifier(sid)))
+                GrantDirectoryReadExecute(Path.GetDirectoryName(assembly ?? host)!, appContainerSid);
 
             string pipeName = "InfiniTranseon.ModelWorker." + Guid.NewGuid().ToString("N");
             pipe = CreateSecurePipe(pipeName, sid);
@@ -208,7 +238,7 @@ public static class LocalWorkerSandboxLauncher
             job = null;
             return session;
         }
-        catch
+        catch (Exception exception)
         {
             if (pipe is not null) await pipe.DisposeAsync().ConfigureAwait(false);
             job?.Dispose();
@@ -218,7 +248,10 @@ public static class LocalWorkerSandboxLauncher
                 _ = RuntimeProcessNative.WaitForSingleObject(process, 5_000U);
                 process.Dispose();
             }
-            throw;
+            if (exception is LocalWorkerStartException ||
+                (exception is OperationCanceledException && cancellationToken.IsCancellationRequested))
+                throw;
+            throw new LocalWorkerStartException(LocalWorkerStartException.StartFailedCode, exception);
         }
         finally
         {
@@ -272,11 +305,36 @@ public static class LocalWorkerSandboxLauncher
         finally { _ = LocalWorkerSandboxNative.LocalFree(descriptor); }
     }
 
+    /// <summary>
+    /// Whether the file's own ACL already lets the container read and run it: an allow for ALL
+    /// APPLICATION PACKAGES (as Program Files gives every file installed there) or for the container
+    /// itself, not taken away again by a deny for either.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    internal static bool ContainerCanReadAndExecute(string file, SecurityIdentifier container)
+    {
+        var packages = new SecurityIdentifier(AllApplicationPackagesSid);
+        FileSystemRights allowed = 0;
+        FileSystemRights denied = 0;
+        foreach (FileSystemAccessRule rule in new FileInfo(file).GetAccessControl()
+                     .GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
+            if (!rule.IdentityReference.Equals(packages) && !rule.IdentityReference.Equals(container)) continue;
+            if (rule.AccessControlType == AccessControlType.Allow) allowed |= rule.FileSystemRights;
+            else denied |= rule.FileSystemRights;
+        }
+        return (allowed & ~denied & FileSystemRights.ReadAndExecute) == FileSystemRights.ReadAndExecute;
+    }
+
+    internal const string AllApplicationPackagesSid = "S-1-15-2-1";
+
     private static void GrantDirectoryReadExecute(string path, IntPtr appContainerSid)
     {
         uint result = LocalWorkerSandboxNative.GetNamedSecurityInfo(
             path, 1, 4U, out _, out _, out IntPtr oldDacl, out _, out IntPtr securityDescriptor);
-        if (result != 0U) throw new Win32Exception(checked((int)result));
+        if (result != 0U)
+            throw new LocalWorkerStartException(
+                LocalWorkerStartException.FolderAccessCode, new Win32Exception(checked((int)result)));
         IntPtr trusteeSid = appContainerSid;
         var access = new LocalWorkerSandboxNative.ExplicitAccess
         {
@@ -298,7 +356,9 @@ public static class LocalWorkerSandboxLauncher
             {
                 result = LocalWorkerSandboxNative.SetNamedSecurityInfo(
                     path, 1, 4U, IntPtr.Zero, IntPtr.Zero, newDacl, IntPtr.Zero);
-                if (result != 0U) throw new Win32Exception(checked((int)result));
+                if (result != 0U)
+                    throw new LocalWorkerStartException(
+                        LocalWorkerStartException.FolderAccessCode, new Win32Exception(checked((int)result)));
             }
             finally { _ = LocalWorkerSandboxNative.LocalFree(newDacl); }
         }

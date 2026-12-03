@@ -1,6 +1,7 @@
 using InfiniTranseon.App.State;
 using InfiniTranseon.Contracts.Probes;
 using InfiniTranseon.Contracts.Runtime;
+using InfiniTranseon.Core.Ocr;
 using InfiniTranseon.Core.Privacy;
 using InfiniTranseon.Core.Profiles;
 using InfiniTranseon.Core.Runtime;
@@ -92,6 +93,7 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
     private bool _isPaused;
     private bool _isOverlayVisible = true;
     private volatile bool _localModelsOnCpu;
+    private volatile string? _localModelsError;
 
     public RealRuntimeControlService(
         ProfileRepository profiles,
@@ -179,19 +181,31 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
                 OnLocalModels));
     }
 
-    public bool LocalModelsOnCpu => _engine is not null && _localModelsOnCpu;
+    // A worker that did not start is not a worker on the CPU: the page shows the failure instead.
+    public bool LocalModelsOnCpu => _engine is not null && _localModelsOnCpu && _localModelsError is null;
+
+    public string? LocalModelsError => _engine is null ? null : _localModelsError;
 
     /// <summary>
-    /// Records where the local models run, once per worker launch and once per OCR fallback, and
-    /// tells the page when they run on the CPU. The device description is reduced to a log-safe
-    /// token: it names hardware, never user content.
+    /// Records where the local models run, once per worker launch and once per OCR fallback, or why
+    /// the worker did not start, and tells the page when they run on the CPU or failed. The device
+    /// description is reduced to a log-safe token: it names hardware, never user content.
     /// </summary>
     private void OnLocalModels(LocalModelReport report)
     {
-        // While the models load, OCR reads on the CPU: the page says so until the ready report.
-        _localModelsOnCpu = report.Ready is not { UsesGpu: true };
+        // The page's CPU notice says no usable graphics card was found, which is not true while the
+        // models still load onto one; only a report that settles where they run changes it.
+        if (report.VisionFallbackCode != PaddleOcrUnavailableException.VisionLoadingCode)
+            _localModelsOnCpu = report.Ready is not { UsesGpu: true };
+        if (report.WorkerFailure is not null) _localModelsError = report.WorkerFailure.Code;
+        else if (report.Ready is not null) _localModelsError = null;
         var arguments = new Dictionary<string, StatusArgument>(StringComparer.Ordinal);
-        if (report.Ready is { } ready)
+        if (report.WorkerFailure is { } failure)
+        {
+            arguments["reason"] = StatusArgument.Id(failure.Code);
+            arguments["nativeError"] = failure.NativeError;
+        }
+        else if (report.Ready is { } ready)
         {
             arguments["gpu"] = ready.UsesGpu;
             arguments["device"] = StatusArgument.Id(LogToken(ready.Device));
@@ -217,9 +231,11 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
         _statusLog?.Record(new StatusEvent(
             DateTimeOffset.UtcNow,
             "app.model",
-            report.Ready is null ? "localModels.visionFallback" : "localModels.ready",
+            report.WorkerFailure is not null ? "localModels.workerFailed"
+                : report.Ready is null ? "localModels.visionFallback" : "localModels.ready",
             "status.app.model",
-            _localModelsOnCpu ? StatusEventSeverity.Warning : StatusEventSeverity.Information,
+            report.WorkerFailure is not null ? StatusEventSeverity.Error
+                : _localModelsOnCpu ? StatusEventSeverity.Warning : StatusEventSeverity.Information,
             arguments));
         TargetsChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -343,6 +359,7 @@ public sealed class RealRuntimeControlService : IRuntimeControlService, IAsyncDi
                 CreateHistorySink(profile, applicationSettings);
 
             _localModelsOnCpu = false;
+            _localModelsError = null;
             IEngineRuntime engine = _engineFactory(
                 profile,
                 binding,

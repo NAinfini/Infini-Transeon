@@ -13,14 +13,16 @@ using InfiniTranseon.Core.Translation.Rest;
 namespace InfiniTranseon.App.Presentation.Services;
 
 /// <summary>
-/// What the local model worker reported once its models loaded, or why local OCR stopped reading
-/// with the vision model; exactly one of the two is set. <c>Gpu</c> is the adapter the worker was
-/// given and the Vulkan drivers it was kept from loading, on reports about a worker launch.
+/// What the local model worker reported once its models loaded, why local OCR stopped reading
+/// with the vision model, or why the worker did not start; exactly one of the three is set.
+/// <c>Gpu</c> is the adapter the worker was given and the Vulkan drivers it was kept from loading,
+/// on reports about a worker launch.
 /// </summary>
 public sealed record LocalModelReport(
     LocalWorkerReady? Ready,
     string? VisionFallbackCode,
-    GpuAdapterChoice? Gpu = null);
+    GpuAdapterChoice? Gpu = null,
+    LocalWorkerStartException? WorkerFailure = null);
 
 /// <summary>
 /// Locally installed models held open in one worker process: a translator wired as a provider, the
@@ -45,7 +47,7 @@ public sealed class LocalWorkerLease : IDisposable
         Sessions = sessions;
         HostsVision = hostsVision;
         _usage = usage;
-        _warm = WarmAsync(sessions, hostsVision, onReport);
+        _warm = WarmAsync(sessions, onReport);
     }
 
     /// <summary>The translation provider this worker serves; null for an OCR-only worker.</summary>
@@ -60,12 +62,11 @@ public sealed class LocalWorkerLease : IDisposable
     /// This lease exists because something is about to use the models, so the worker is launched
     /// either way; starting it here moves the multi-gigabyte model read and the GPU warm-up off the
     /// first line instead of leaving the first line of a session seconds behind every later one.
-    /// A failure is not reported here because nothing has been read yet: the first request repeats
-    /// the same launch and surfaces the real error code through the provider or the OCR reader.
+    /// A worker that does not start is reported once here, with its cause, so the page can say that
+    /// local translation failed rather than leave every line to fail on its own.
     /// </summary>
     private static async Task WarmAsync(
         LocalWorkerSessionManager sessions,
-        bool hostsVision,
         Action<LocalModelReport>? onReport)
     {
         try
@@ -74,12 +75,11 @@ public sealed class LocalWorkerLease : IDisposable
             if (sessions.Ready is { } ready)
                 onReport?.Invoke(new LocalModelReport(ready, null));
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            // Local OCR waits for this worker's ready report, so a worker that never starts would
-            // leave it on the CPU recognizer without a word; say so once.
-            if (hostsVision)
-                onReport?.Invoke(new LocalModelReport(null, PaddleOcrUnavailableException.VisionWorkerFailedCode));
+            onReport?.Invoke(new LocalModelReport(null, null, WorkerFailure:
+                exception as LocalWorkerStartException ??
+                new LocalWorkerStartException(LocalWorkerStartException.StartFailedCode, exception)));
         }
     }
 

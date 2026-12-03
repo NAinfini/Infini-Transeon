@@ -130,6 +130,33 @@ public sealed class LocalModelTests
     }
 
     /// <summary>
+    /// An installed copy sits under Program Files, whose ACL the user may not change but which
+    /// already lets every AppContainer read and run the worker. Granting it anyway stopped the
+    /// worker from ever starting there, so the launcher has to see that access, and still has to
+    /// see when it is missing and the folder needs the container's own grant.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void SandboxSeesWhetherAppContainersMayAlreadyRunTheWorker()
+    {
+        using var folder = new TempDirectory();
+        var worker = new FileInfo(Path.Combine(folder.Path, "worker.exe"));
+        File.WriteAllBytes(worker.FullName, [1]);
+        var container = new SecurityIdentifier("S-1-15-2-1000-2000-3000-4000-5000-6000-7000");
+
+        Assert.False(LocalWorkerSandboxLauncher.ContainerCanReadAndExecute(worker.FullName, container));
+
+        FileSecurity security = worker.GetAccessControl();
+        security.AddAccessRule(new FileSystemAccessRule(
+            new SecurityIdentifier(LocalWorkerSandboxLauncher.AllApplicationPackagesSid),
+            FileSystemRights.ReadAndExecute,
+            AccessControlType.Allow));
+        worker.SetAccessControl(security);
+
+        Assert.True(LocalWorkerSandboxLauncher.ContainerCanReadAndExecute(worker.FullName, container));
+    }
+
+    /// <summary>
     /// A caption is superseded whenever the screen changes, which cancels the translation in flight.
     /// Treating that as a broken session tore down a worker holding a multi-gigabyte model, so every
     /// screen change paid the model load again before it could show anything. The session has to

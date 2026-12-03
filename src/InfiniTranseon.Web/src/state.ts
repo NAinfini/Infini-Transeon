@@ -27,6 +27,7 @@ export const stoppedRuntime: RuntimeState = {
   errorCode: null,
   targetClosed: false,
   localModelsOnCpu: false,
+  localModelsError: null,
 };
 
 export function isActive(runtime: RuntimeState) {

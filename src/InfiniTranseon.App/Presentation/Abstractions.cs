@@ -211,6 +211,9 @@ public interface IRuntimeControlService
     // back from the GPU vision model to the CPU recognizer.
     bool LocalModelsOnCpu => false;
 
+    // Why the local model worker did not start (a local.* error code), while that is the case.
+    string? LocalModelsError => null;
+
     event EventHandler<EngineRuntimeStatusChange>? StatusChanged;
 
     // Raised whenever the running capture-target set or its user-visible control state changes.

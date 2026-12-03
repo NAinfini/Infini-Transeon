@@ -982,7 +982,7 @@ function Running() {
         </button>
       </div>
       <p className="subtle hint">{t('running.translateNowHint')}</p>
-      <ErrorNotice code={error ?? runtime.errorCode} />
+      <ErrorNotice code={error ?? runtime.errorCode ?? runtime.localModelsError} />
     </section>
   );
 }

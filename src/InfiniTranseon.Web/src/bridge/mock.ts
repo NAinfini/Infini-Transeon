@@ -171,7 +171,7 @@ export function createMockTransport(): Transport {
   }
 
   const glossaries = new Map<string, GlossaryView>();
-  let runtime: RuntimeState = { phase: 'stopped', paused: false, overlayVisible: true, profileId: null, profileName: null, errorCode: null, targetClosed: false, localModelsOnCpu: false };
+  let runtime: RuntimeState = { phase: 'stopped', paused: false, overlayVisible: true, profileId: null, profileName: null, errorCode: null, targetClosed: false, localModelsOnCpu: false, localModelsError: null };
   let update: UpdateState = { status: 'idle', currentVersion: '0.2.0', availableVersion: null, signed: false, errorCode: null };
 
   function makeProfile(

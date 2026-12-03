@@ -336,6 +336,8 @@ export interface RuntimeState {
   targetClosed: boolean;
   /** Local models run on the CPU: no usable GPU, or local OCR fell back from the GPU vision model. */
   localModelsOnCpu: boolean;
+  /** Why the local model worker did not start (an error code); local translation fails until then. */
+  localModelsError: string | null;
 }
 
 export interface HistoryItem {

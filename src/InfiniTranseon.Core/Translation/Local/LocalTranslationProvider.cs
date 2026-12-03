@@ -54,6 +54,10 @@ public sealed class LocalTranslationProvider : ITranslationProvider
         {
             failure = new ProviderWireCancelled("provider.cancelled");
         }
+        catch (LocalWorkerStartException exception)
+        {
+            failure = new ProviderWireFailure(exception.Code, false);
+        }
         catch (Exception exception) when (exception is IOException or InvalidDataException or InvalidOperationException)
         {
             failure = new ProviderWireFailure("local.workerUnavailable", true);

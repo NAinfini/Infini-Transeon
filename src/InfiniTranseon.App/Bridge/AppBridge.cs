@@ -1104,7 +1104,8 @@ public sealed class AppBridge : IStartupUpdateDialog
             active ? runtime.GetRunningTargets().FirstOrDefault()?.ProfileName ?? _activeProfileName : null,
             errorCode,
             phase == "running" && runtime.IsTargetClosed,
-            active && runtime.LocalModelsOnCpu);
+            active && runtime.LocalModelsOnCpu,
+            active ? runtime.LocalModelsError : null);
     }
 
     private void PublishRuntimeState() => _host.Post(BridgeDispatcher.Event("runtime.state", RuntimeState()));
