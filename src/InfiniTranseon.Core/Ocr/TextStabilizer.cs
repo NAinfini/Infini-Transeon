@@ -1,5 +1,9 @@
 namespace InfiniTranseon.Core.Ocr;
 
+/// <param name="MinimumDelay">
+/// The least time between a changed crop and the look that confirms it. The live runtime passes it
+/// to EngineHost as the confirmation delay, which schedules that look.
+/// </param>
 public sealed record TextStabilizerOptions(
     int StableFrameCount,
     TimeSpan MinimumDelay,

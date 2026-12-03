@@ -174,7 +174,13 @@ public static class EngineRuntimeBackendAssembler
                         return ValueTask.CompletedTask;
                     },
                     localOcr: localOcr is null ? null : localOcr.DispatchAsync,
-                    ocrBackendResolver: options.OcrBackendResolver);
+                    ocrBackendResolver: options.OcrBackendResolver,
+                    // Native change detection takes the look that confirms a changed text; the
+                    // text gate only compares the two reads.
+                    confirmationDelay: options.Stabilizer.MinimumDelay,
+                    ocrWorkDropped: code => publisher.PublishDiagnostic(new EngineDiagnostic(
+                        code, "ocr.work.dropped", RuntimeDiagnosticSeverity.Warning,
+                        DateTimeOffset.UtcNow)));
                 var control = new DefaultEngineRuntimeControl(
                     pipeline,
                     overlayGate,

@@ -98,6 +98,14 @@ bool ocr_signature_allows_dispatch(
     return manual_requested || meaningfully_changed || automatic_observations < 2U;
 }
 
+std::chrono::milliseconds ocr_next_look_delay(
+    const std::chrono::milliseconds interval,
+    const std::chrono::milliseconds confirmation_delay,
+    const std::size_t automatic_observations) noexcept
+{
+    return automatic_observations == 1U ? (std::max)(interval, confirmation_delay) : interval;
+}
+
 namespace
 {
 using Microsoft::WRL::ComPtr;
@@ -974,7 +982,8 @@ struct RuntimeCaptureController::Implementation final
                 state->second.ocr_run_id == token.ocr_run_id)
             {
                 // The managed text gate needs one unchanged automatic observation before native
-                // change detection can suppress this static image signature.
+                // change detection can suppress this static image signature; that look is taken
+                // the confirmation delay after the change at the earliest (ocr_next_look_delay).
                 state->second.automatic_signature_observations = token.manual
                     ? 2U
                     : state->second.pending_signature_changed
@@ -1438,8 +1447,16 @@ struct RuntimeCaptureController::Implementation final
                         // The same deadline controls source demand and OCR admission. Long jobs
                         // cannot immediately consume another frame; measured overload policy still
                         // controls the configured cadence, without a second wall-time multiplier.
+                        const auto state = ocr_regions.find(work.region.region_id);
+                        const auto delay = ocr_next_look_delay(
+                            work.interval,
+                            std::chrono::milliseconds(
+                                active_configuration->confirmation_delay_milliseconds),
+                            state == ocr_regions.end()
+                                ? 0U
+                                : state->second.automatic_signature_observations);
                         auto& due = next_due[work.region.region_id];
-                        due = (std::max)(due, std::chrono::steady_clock::now() + work.interval);
+                        due = (std::max)(due, std::chrono::steady_clock::now() + delay);
                     }
             }
         }

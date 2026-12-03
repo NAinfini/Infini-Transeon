@@ -335,11 +335,13 @@ public sealed class ProfileTests
             new TargetInstanceId(Guid.NewGuid()),
             configurationRevision: 8,
             profileId: Guid.NewGuid(),
-            profileRevision: 3);
+            profileRevision: 3,
+            confirmationDelay: TimeSpan.FromMilliseconds(150));
 
         Assert.Equal(1600, configuration.DetectionLongEdge);
         Assert.True(configuration.ScanRemainingArea);
         Assert.Equal(2000, configuration.RemainingAreaIntervalMilliseconds);
+        Assert.Equal(150, configuration.ConfirmationDelayMilliseconds);
         Assert.Equal(2, configuration.Regions.Count);
         RuntimeProcessingRegion region = Assert.Single(
             configuration.Regions, item => item.AreaMode == CaptureAreaKind.UserRegion);
@@ -369,7 +371,8 @@ public sealed class ProfileTests
             new TargetInstanceId(Guid.NewGuid()),
             configurationRevision: 1,
             profileId: Guid.NewGuid(),
-            profileRevision: 1));
+            profileRevision: 1,
+            confirmationDelay: TimeSpan.FromMilliseconds(150)));
 
         ProfileTarget cloudTarget = target with
         {
@@ -390,7 +393,8 @@ public sealed class ProfileTests
             new TargetInstanceId(Guid.NewGuid()),
             configurationRevision: 1,
             profileId: Guid.NewGuid(),
-            profileRevision: 1);
+            profileRevision: 1,
+            confirmationDelay: TimeSpan.FromMilliseconds(150));
         Assert.True(Assert.Single(cloudConfiguration.Regions).UseCloudOcr);
 
         ProfileTarget localTarget = ProfileTarget.Create("Local", CaptureTargetKind.Window);
@@ -406,6 +410,7 @@ public sealed class ProfileTests
                 configurationRevision: 1,
                 profileId: Guid.NewGuid(),
                 profileRevision: 1,
+                TimeSpan.FromMilliseconds(150),
                 _ => RuntimeOcrBackend.Local);
         Assert.Equal(
             RuntimeOcrBackend.Local,

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <array>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -30,6 +31,14 @@ namespace infini::runtime
 [[nodiscard]] bool ocr_signature_allows_dispatch(
     bool manual_requested,
     bool meaningfully_changed,
+    std::size_t automatic_observations) noexcept;
+// When a region looks again after a send. A changed image sent once (one automatic observation)
+// is confirmed by the next look, and suppressed from the look after; that confirming look is
+// taken at least the confirmation delay after the change, so a line still being drawn cannot be
+// confirmed.
+[[nodiscard]] std::chrono::milliseconds ocr_next_look_delay(
+    std::chrono::milliseconds interval,
+    std::chrono::milliseconds confirmation_delay,
     std::size_t automatic_observations) noexcept;
 
 struct AdapterGpuBudget final

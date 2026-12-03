@@ -153,6 +153,8 @@ struct ProcessingConfigurationCommand final
     std::array<std::byte, 16U> target_instance_id{};
     std::uint32_t detection_long_edge{};
     std::uint32_t remaining_area_interval_milliseconds{};
+    // Least time between a changed crop and the look that confirms it.
+    std::uint32_t confirmation_delay_milliseconds{};
     bool scan_remaining_area{};
     std::vector<ProcessingRegion> regions;
 };

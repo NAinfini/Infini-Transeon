@@ -248,7 +248,7 @@ std::vector<std::byte> valid_processing_configuration()
     std::vector<std::byte> payload(
         72U + 80U + provider.size() + language.size() + pipeline.size());
     const auto bytes = std::span<std::byte>(payload);
-    write_u32(bytes, 0U, 5U);
+    write_u32(bytes, 0U, 6U);
     write_u32(bytes, 4U, 1U);
     write_u64(bytes, 8U, 9U);
     write_u64(bytes, 16U, 4U);
@@ -257,6 +257,7 @@ std::vector<std::byte> valid_processing_configuration()
     write_u32(bytes, 56U, 1920U);
     write_u32(bytes, 60U, 1000U);
     bytes[64U] = std::byte{1};
+    write_u32(bytes, 68U, 150U);
     constexpr std::size_t region = 72U;
     bytes[region] = std::byte{7};
     write_f64(bytes, region + 16U, 0.1);
@@ -361,6 +362,16 @@ int main()
     require(!infini::runtime::ocr_signature_allows_dispatch(false, false, 2U));
     require(infini::runtime::ocr_signature_allows_dispatch(false, false, 1U));
     require(infini::runtime::ocr_signature_allows_dispatch(true, false, 2U));
+    // A changed image is sent once and confirmed by one more look before change detection
+    // suppresses it; that look waits the confirmation delay even when the region's interval is
+    // shorter, so it cannot confirm a line still being drawn. Other looks keep the interval.
+    using std::chrono::milliseconds;
+    require(infini::runtime::ocr_next_look_delay(milliseconds(50), milliseconds(150), 1U) ==
+        milliseconds(150));
+    require(infini::runtime::ocr_next_look_delay(milliseconds(250), milliseconds(150), 1U) ==
+        milliseconds(250));
+    require(infini::runtime::ocr_next_look_delay(milliseconds(50), milliseconds(150), 2U) ==
+        milliseconds(50));
 
     std::vector<std::byte> bytes = valid_bootstrap();
     const auto parsed = infini::runtime::parse_bootstrap(bytes);
@@ -562,6 +573,7 @@ int main()
     require(processing->profile_revision == 4U);
     require(processing->detection_long_edge == 1920U);
     require(processing->scan_remaining_area);
+    require(processing->confirmation_delay_milliseconds == 150U);
     require(processing->regions.size() == 1U);
     require(processing->regions.front().ocr_provider_id == "ocr.windows.media");
     require(processing->regions.front().recognition_language == "ja-JP");
