@@ -8,6 +8,7 @@
 #include "infini/overlay/background_treatment.hpp"
 #include "infini/overlay/overlay_compositor.hpp"
 #include "infini/overlay/text_layout.hpp"
+#include "restore_tuning_data.hpp"
 
 #include <windows.h>
 
@@ -34,6 +35,8 @@
 using namespace infini::overlay;
 
 namespace {
+
+const restore_tuning tuning = shipped_restore_tuning();
 
 struct rgb8 final {
     float r{};
@@ -270,7 +273,7 @@ struct scenario_result final {
     const auto clean_frame = to_frame(clean);
     const restore_box box = box_for(*live_frame, bounds, line_height);
     const restore_result result = restore_text_background(
-        *live_frame, with_clean ? clean_frame.get() : nullptr, {&box, 1U}, 64U * 1024U * 1024U);
+        *live_frame, with_clean ? clean_frame.get() : nullptr, {&box, 1U}, tuning, 64U * 1024U * 1024U);
     assert(result.patch && result.boxes.size() == 1U);
     return {result.boxes.front(), psnr(composite(*live_frame, *result.patch), clean, ink)};
 }
@@ -437,7 +440,7 @@ void evidence_scene(const std::filesystem::path& directory, const std::string& n
     const auto live_frame = to_frame(live);
     const rect_f extent{0, 0, static_cast<float>(live.width), static_cast<float>(live.height)};
     region value = region_for(lines, *live_frame);
-    const auto reports = restore_region_background(value, *live_frame, extent, nullptr, {}, 64U * 1024U * 1024U);
+    const auto reports = restore_region_background(value, *live_frame, extent, nullptr, {}, tuning, 64U * 1024U * 1024U);
     assert(value.background_pixels && value.background_extent && reports.size() == lines.size());
     // Place the patch (cropped around the region) back into the full frame for viewing.
     image restored = live;
@@ -573,7 +576,7 @@ int typeface_and_grain(const std::filesystem::path* const evidence_directory) {
     const auto live_frame = to_frame(live);
     region value = region_for(lines, *live_frame);
     const rect_f extent{0, 0, static_cast<float>(width), static_cast<float>(height)};
-    const auto reports = restore_region_background(value, *live_frame, extent, nullptr, {}, 64U * 1024U * 1024U);
+    const auto reports = restore_region_background(value, *live_frame, extent, nullptr, {}, tuning, 64U * 1024U * 1024U);
     assert(reports.size() == lines.size() && value.background_pixels);
     const auto& placed = value.ordered_slots.front().lines;
     for (std::size_t index{}; index < placed.size(); ++index) {
@@ -638,7 +641,7 @@ void timing(const int box_width, const int box_height) {
     std::vector<double> samples;
     for (int run{}; run < 21; ++run) {
         const auto start = std::chrono::steady_clock::now();
-        const auto result = restore_text_background(*frame, nullptr, {&box, 1U}, 256U * 1024U * 1024U);
+        const auto result = restore_text_background(*frame, nullptr, {&box, 1U}, tuning, 256U * 1024U * 1024U);
         samples.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         assert(result.patch);
     }

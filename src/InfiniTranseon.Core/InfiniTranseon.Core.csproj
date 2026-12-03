@@ -16,6 +16,7 @@
     <EmbeddedResource Include="Ocr\vision-ocr.json" LogicalName="InfiniTranseon.Core.Ocr.vision-ocr.json" />
     <EmbeddedResource Include="Ocr\paragraph-lines.json" LogicalName="InfiniTranseon.Core.Ocr.paragraph-lines.json" />
     <EmbeddedResource Include="Translation\Local\local-worker.json" LogicalName="InfiniTranseon.Core.Translation.Local.local-worker.json" />
+    <EmbeddedResource Include="Runtime\background-restore.json" LogicalName="InfiniTranseon.Core.Runtime.background-restore.json" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\InfiniTranseon.Contracts\InfiniTranseon.Contracts.csproj" />

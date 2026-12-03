@@ -27,6 +27,7 @@ Each release section below is also the release note on GitHub.
 - Local text recognition used the newest installed copy of each recognition model without checking it, so an unfinished newer copy hid a working older one, and a model file changed in place to other bytes of the same size was still loaded (and still shown as installed). Each model file is now checked against its recorded SHA-256 (once after it changes, not on every start); a copy that fails is not used, the newest intact one is, and the failing copy shows as damaged, with Activity saying once why. The check reads the files in the background, so the window stays responsive meanwhile.
 - PaddleOCR-VL sometimes answered a block holding a symbol it has no character for (an icon, a box) with bytes that are not text, such as a lone piece of a character; the block failed as an invalid answer and its area was read again on the CPU. The model now continues only with tokens that keep the text valid, so it gives its likeliest readable answer instead.
 - When the overlay kept rejecting the final translation of each batch, one error per batch was held in memory and the problem appeared only when translation stopped. It is now reported the first time it happens, repeats are counted under one entry, and stopping no longer reports it again.
+- In a window with a title bar (a browser, a windowed game), the window's own title was read and translated like game text. Only the window's content is captured now, also when the window draws its title bar itself; translations stay where the text is. Borderless and fullscreen games are unchanged.
 
 ### 简体中文
 
@@ -50,6 +51,7 @@ Each release section below is also the release note on GitHub.
 - 本地文字识别直接使用每个识别模型最新安装的副本而不做核对，因此未装完的新副本会遮住可用的旧副本，被原地改成同样大小、不同内容的模型文件也照常加载（并仍显示为已安装）。现在每个模型文件都按记录的 SHA-256 核对（文件改动后核对一次，而不是每次启动都核对）；核对不通过的副本不会被使用，改用最新的完好副本，该副本显示为已损坏，并在“活动”中记录一次原因。核对在后台读取文件，期间窗口保持响应。
 - PaddleOCR-VL 读到它没有对应字符的符号（图标、方框）时，有时会返回不是文字的字节，例如一个字符的残片；该文字块会被当作无效回答而失败，所在区域改由 CPU 重新读取。现在模型只会接着生成能保持文字有效的词元，因此会给出它认为最可能的可读结果。
 - 覆盖层持续拒收每批的最终译文时，每批的错误都会留在内存中，问题直到停止翻译时才显示。现在第一次出现时就会报告，重复出现只在同一条记录下计数，停止时不再重复报告。
+- 带标题栏的窗口（浏览器、窗口模式的游戏）里，窗口自己的标题会被当作游戏文字识别并翻译。现在只截取窗口内容，窗口自绘的标题栏也不算在内；译文位置不变。无边框和全屏游戏不受影响。
 
 ## 0.3.5
 

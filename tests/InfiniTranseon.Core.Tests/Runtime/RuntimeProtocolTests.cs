@@ -316,7 +316,10 @@ public sealed class RuntimeProtocolTests
                 recognitionLanguage: "ja-JP",
                 preprocessingPipeline: "grayscale|threshold",
                 onDemand: true,
-                visionFallback: true)]);
+                visionFallback: true)])
+        {
+            BackgroundRestoreTuning = [KeyValuePair.Create("emRatioTolerance", 0.15f)],
+        };
 
         RuntimeProcessingConfiguration decoded = RuntimeProcessingConfigurationPayloadCodec.Decode(
             RuntimeProcessingConfigurationPayloadCodec.Encode(value));
@@ -330,6 +333,7 @@ public sealed class RuntimeProtocolTests
         Assert.Equal(value.RemainingAreaIntervalMilliseconds, decoded.RemainingAreaIntervalMilliseconds);
         Assert.Equal(value.ConfirmationDelayMilliseconds, decoded.ConfirmationDelayMilliseconds);
         Assert.Equal(value.Regions, decoded.Regions);
+        Assert.Equal(value.BackgroundRestoreTuning, decoded.BackgroundRestoreTuning);
         Assert.True(decoded.Regions[0].OnDemand);
         Assert.True(decoded.Regions[0].VisionFallback);
         byte[] invalidFlags = RuntimeProcessingConfigurationPayloadCodec.Encode(value);
